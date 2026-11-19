@@ -234,6 +234,31 @@ void main() {
       expect(find.textContaining('quota'), findsNothing);
     });
 
+    for (final scenario in {
+      'quota_account_disabled': '用户账户已停用，请联系管理员',
+      'quota_no_entitlement': '尚未获得该资源的使用额度，请充值或联系管理员',
+      'quota_exceeded': '用户或群组的资源额度已用尽，请充值、清理文件或联系管理员',
+    }.entries) {
+      testWidgets('远程额度拒绝 ${scenario.key} 显示对应原因', (tester) async {
+        mockTimeline();
+        await startController(tester);
+        adapter.onPost(
+          '/users/usr_1/chat/messages',
+          (server) => server.reply(
+            scenario.key == 'quota_account_disabled' ? 403 : 429,
+            {'error': '中心额度拒绝', 'code': scenario.key},
+          ),
+          data: Matchers.any,
+        );
+        await pumpPage(tester);
+        await tester.enterText(find.byType(TextField), '继续');
+        await tester.pump();
+        await tester.tap(find.byKey(const ValueKey('composer-send')));
+        await tester.pumpAndSettle();
+        expect(find.text(scenario.value), findsOneWidget);
+      });
+    }
+
     testWidgets('429 workspace_quota_exceeded 提示清理工作区', (tester) async {
       mockTimeline();
       await startController(tester);

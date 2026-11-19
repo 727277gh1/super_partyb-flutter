@@ -680,3 +680,9 @@ turn 与一个回填出来仍在跑的 turn，归约结果**完全一致**
 
 **调用方注意**：`lastTurnRunState` 等查询的 `terminalTurnIds` 参数**不可省**（生产路径）。
 省略时终态信息丢失，会把所有历史 turn 判成可能在跑（有一条测试专门钉住这个陷阱）。
+
+### 独立额度服务拒绝（2026-11）
+
+启用远程额度后，准入沿用裸 JSON 错误结构：`quota_exceeded`（HTTP 429，用户或 Group 的任一资源超限）、`quota_no_entitlement`（HTTP 429，无可用权益）、`quota_account_disabled`（HTTP 403，额度账户或 IdP 用户停用）。直接准入响应可带 `reason_code`、`scope`、`metric`、`period`、`used`、`limit`；客户端不能再一律提示“等待本群日额度重置”。远程服务不可用或采集 revision 未追平沿用 `token_quota_unavailable`（HTTP 503）。
+
+执行中的 turn 沿用 SSE `error.code=quota_exceeded`，额外携带 `reason_code`、`scope`、`metric`，展示服务端 message；不新增 SSE 事件类型。周期检查发现停用/超额会取消当前 turn，`quota_unavailable` 表示暂时无法核验。

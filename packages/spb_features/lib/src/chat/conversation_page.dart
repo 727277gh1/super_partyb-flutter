@@ -2361,6 +2361,12 @@ class _ConversationPageState extends State<ConversationPage>
         case 'workspace_quota_exceeded':
           // 工作区空间/文件配额已满，需要清理工作区或联系管理员调整配额。
           detail = '群工作区已达到空间配额，请清理文件后再发送';
+        case 'quota_account_disabled':
+          detail = '用户账户已停用，请联系管理员';
+        case 'quota_no_entitlement':
+          detail = '尚未获得该资源的使用额度，请充值或联系管理员';
+        case 'quota_exceeded':
+          detail = '用户或群组的资源额度已用尽，请充值、清理文件或联系管理员';
         case 'group_token_quota_exceeded':
           detail = '本群 token 配额已用尽，请等待额度周期重置';
         case 'workspace_usage_reconciling':
