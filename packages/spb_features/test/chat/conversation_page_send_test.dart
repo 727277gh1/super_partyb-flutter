@@ -234,7 +234,7 @@ void main() {
       expect(find.textContaining('quota'), findsNothing);
     });
 
-    testWidgets('429 workspace_quota_exceeded 同样映射为等待语义', (tester) async {
+    testWidgets('429 workspace_quota_exceeded 提示清理工作区', (tester) async {
       mockTimeline();
       await startController(tester);
       adapter.onPost(
@@ -252,7 +252,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('composer-send')));
       await tester.pumpAndSettle();
 
-      expect(find.text('同时运行的任务已达上限，请稍后再试'), findsOneWidget);
+      expect(find.text('群工作区已达到空间配额，请清理文件后再发送'), findsOneWidget);
     });
   });
 
