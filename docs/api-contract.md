@@ -686,3 +686,36 @@ turn 与一个回填出来仍在跑的 turn，归约结果**完全一致**
 启用远程额度后，准入沿用裸 JSON 错误结构：`quota_exceeded`（HTTP 429，用户或 Group 的任一资源超限）、`quota_no_entitlement`（HTTP 429，无可用权益）、`quota_account_disabled`（HTTP 403，额度账户或 IdP 用户停用）。直接准入响应可带 `reason_code`、`scope`、`metric`、`period`、`used`、`limit`；客户端不能再一律提示“等待本群日额度重置”。远程服务不可用或采集 revision 未追平沿用 `token_quota_unavailable`（HTTP 503）。
 
 执行中的 turn 沿用 SSE `error.code=quota_exceeded`，额外携带 `reason_code`、`scope`、`metric`，展示服务端 message；不新增 SSE 事件类型。周期检查发现停用/超额会取消当前 turn，`quota_unavailable` 表示暂时无法核验。
+
+## 站内通知契约（PWA / SPBF 共用）
+
+真源：`super_partyb/apps/go-api/internal/notices/store.go` 与 `internal/notify/matrix.go`。
+
+| 操作 | 契约 |
+|---|---|
+| `GET /me/notices?limit=200` | `{notices, unread}`；按 `updated_at DESC, id DESC`，最多 200 条；已读与未读均返回 |
+| `GET /me/notices/unread-count` | `{unread}`，仅作角标；数量不变不能证明内容未变 |
+| `POST /me/notices/read` | `{ids:[...]}` 或 `{all:true}`；`{updated, missing?}`；404 表示记录失效，重新刷新 |
+
+DTO 保持 snake_case：`id, kind, severity, title, body, data, group_id, created_at, updated_at, read_at`。
+`kind` 未知仍展示；深链取 `data.group_id`，其次 `group_id`，路径段必须转义。
+服务端复用 ID 时更新 `updated_at` 并清空 `read_at`，故客户端按 ID + 版本判重。
+确认卡 `data.expires_at` 仅表示卡片失效，不能用来删除历史通知。
+展示/关闭/导航不自动已读；显式 ack 的唯一真源是服务端 `read_at`。
+平台机制与实现边界见 §6.99，通知接口不改变聊天 SSE 契约。
+
+维护时运行：
+
+```bash
+# 在 super_partyb/apps/go-api
+UPDATE_NOTIFICATION_CONTRACT=1 go test ./internal/notices -run TestClientNotificationContract
+# 在 super_partyb-flutter
+bash tools/sync_notification_contract.sh
+(cd packages/spb_models && dart test test/notification_contract_test.dart)
+# 在 super_partyb/apps/webapp
+pnpm exec vitest run src/lib/notices.test.ts
+```
+
+Go 测试由真实 DTO/能力矩阵生成 `docs/notification-contract.json`，PWA 直接读取，
+SPBF 的 `packages/spb_models/fixtures/notification-contract.json` 为离线 CI 副本。
+新增通知类型只改服务端类型/文案，客户端无需再增加专用发通知分支。

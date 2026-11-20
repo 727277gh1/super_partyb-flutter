@@ -22,6 +22,9 @@
 
 ### M1+：功能实现（**大部分已完成**）
 
+- [x] PWA / SPBF 站内通知对齐（[#120](https://git.atjog.com/dever/super_partyb-flutter/issues/120)）：桌面/移动应用级接入、共享通知中心/前台提示、完成与失败通知、持久版本判重、跨端已读与 Go 契约样本；实现已落地，验证结果见该 issue，Windows/macOS 真机与发布仍独立验收。
+
+
 - [x] OIDC 登录（自实现 PKCE + loopback，非 `flutter_appauth`）
 - [x] 账号安全入口（Passkey / 双因素）：设置页跳系统浏览器打开 IdP `/dashboard/security`，客户端不做 WebAuthn ceremony（见 [§6.103](design-decisions/auth.md)；原生 passkey 评估见 id-provider#40）
 - [x] 两端切账号身份与离线缓存归属失效（[issue #103](https://git.atjog.com/dever/super_partyb-flutter/issues/103)，见 [§6.90](design-decisions/auth.md)；本地修复与自动化回归）
