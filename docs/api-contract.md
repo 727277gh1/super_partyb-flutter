@@ -10,6 +10,28 @@
 
 ## 5. 与 Go API 的契约（**最重要**）
 
+### 普通对话附件
+
+真源：`internal/server/workspace_sync.go::ufsUpload`、`chat_stream.go::sendMessage`
+与 `chat_file_context.go::prepareFileContext`。
+
+1. `POST /chat/groups/:group_id/workspace-sync/ufs-upload`，multipart 字段为
+   `file`、`relative_path`。客户端为每条消息分配独立的 `uploads/{request_id}/`
+   目录，避免覆盖同名文件；从响应的 `file.id` 取 UFS 标识，并核对 `group_id`。
+2. `POST /users/:user_id/chat/messages` 携带当前 `group_id`、`routing.mode=manual`、
+   `file_context:[{"file_id":"..."}]` 和稳定的 `request_id`，沿用当前选择的 Agent。
+   一次最多 10 个文件；只有附件时客户端补充 `input="请查看附件。"`，因为服务端
+   仍要求非空 input。文件大小、格式及文本索引限制由服务端判定，错误原样反馈。
+3. 上传或提交失败保留草稿；未修改草稿的重试复用已上传文件和 request_id。
+   当前离线队列仅存文字，因此附件失败不进入该队列，避免重发时静默丢附件。
+
+`user_message.payload.attachments` 按服务端 `user_message_attachments.go` 读取
+`name/ufs_file_id/mime_type/size_bytes/note`，用户气泡保留附件并复用 UFS 预览。
+仅附件、没有文字的历史消息同样显示；不读取服务器内部的 path/text 字段。
+
+全局快速对话仍走 `/me/quick-capture/attachments` → `/me/quick-capture/enqueue`，
+不携带 group_id。Android 外部分享要求全部附件上传成功才投递，失败保留临时页。
+
 ### 可视化交付偏好
 
 `GET/PUT /me/preferences` 新增 `spec_json: bool`（自动可视化引导，缺省关）和
