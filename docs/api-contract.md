@@ -426,7 +426,7 @@ payload 分三种形态，靠 `phase` 区分（同一个事件类型发多条帧
 | 情形 | 出口 |
 |---|---|
 | 不认识 ∧ **落库** ∧ 不像控制事件 | 一行弱化文本「未知事件：`<type>`（×N）（客户端可能需要升级）」，按 `(turnId, eventType)` 合并计数、**不透传 payload** |
-| 增量帧 / 服务端标 `diagnostic` / 登记在 `EventTypes.diagnosticOnly`（12 个） | 静默（只记日志） |
+| 增量帧 / 服务端标 `diagnostic` / 登记在 `EventTypes.diagnosticOnly` | 静默（只记日志） |
 
 判据实现是 `EventTypes.shouldSurfaceUnknown`，理由见
 [§6.107](design-decisions/chat.md)（控制类若也渲染，每次执行都会多几行噪声——
@@ -435,6 +435,12 @@ logs-collector 里它是**一条带类型名的信号**而不是一片噪声。
 
 **对服务端的期待**：新增时间线事件时把它写进目录的 `timeline: true`——本仓的
 `test/event_catalog_test.dart` 会在下次同步时红，带上类型名。
+
+`skills_skipped` 是 pigo 技能加载失败的非致命诊断，payload 为
+`{count, skills:[{name,path,reason}], truncated?}`。服务端收到后按诊断开关落库、
+不广播；历史回放也不进入对话时间线，不改变 turn 终态。`count` 为明细截断前的
+条数，明细经凭证打码，最多保留 128 条、每字段 2048 字符；截断时标记 `truncated`。
+没有该事件不表示所有预期技能已加载。
 
 #### 5.4.1c `follow_up_suggested` 与正文的**顺序**（2026-11-18 起）
 
