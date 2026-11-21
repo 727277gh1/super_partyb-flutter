@@ -100,6 +100,18 @@ class LocalNotificationSink implements NotificationSink {
   /// 是否已 [initialize]。未初始化时 [show] 静默跳过（记日志）。
   bool _initialized = false;
 
+  /// 上一次 [_showInternal] 抛出的异常摘要（null = 上次没抛）。
+  ///
+  /// ## 为什么要把异常留一手
+  ///
+  /// 失败时 [NotificationSelfTestReport] 的 `error` 字段是**用户念给我们听**
+  /// 的那半句话。此前 `show` 的异常只进 `debugPrint`，于是自检结论停在
+  /// 「通知发送失败」——四种成因（图标资源 / 渠道被关 / 系统拦截 / 插件通
+  /// 道）看起来一模一样，等于把 #90 想解决的问题原样留给了下一次排查。
+  ///
+  /// 只存字符串、只在自检里读出，不进任何落盘或网络路径。
+  String? _lastShowError;
+
   /// 已确认的权限结果（避免重复调用插件）。
   bool? _permissionGranted;
 
@@ -284,10 +296,15 @@ class LocalNotificationSink implements NotificationSink {
         notificationDetails: _details(expiresAt: notification.expiresAt),
         payload: notification.payload,
       );
+      _lastShowError = null;
       return true;
     } catch (e) {
       // 发送失败（无 D-Bus、被系统拒绝）不该影响业务逻辑。
-      debugPrint('[notifications] 发送失败（已忽略）：$e');
+      //
+      // 走 SpbLog 而不是只 debugPrint：前台 engine 的环形缓冲会带上这条，
+      // 「导出诊断日志」才有证据（后台 engine 另说，见 §6.111 的验证边界）。
+      _lastShowError = '$e';
+      SpbLog.warn('[notifications] 发送失败（已忽略）', {'error': '$e'});
       return false;
     }
   }
@@ -358,6 +375,9 @@ class LocalNotificationSink implements NotificationSink {
         initialized: true,
         permissionGranted: true,
         shown: false,
+        // 把真实异常带进结论：只报「发送失败」时，图标资源、渠道被关、
+        // 系统拦截、插件通道四种成因无法区分。
+        error: _lastShowError,
       );
     }
 
