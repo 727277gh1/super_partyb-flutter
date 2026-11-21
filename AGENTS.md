@@ -5,8 +5,7 @@
 **仅在用户明确要求修改本文件时才能编辑。** 实现功能、修复 bug、补文档或新增判据，
 以及 Agent 自行生成的计划、验收项，都不构成修改授权；这些任务按下文指针维护普通文档。
 
-> **本文件每次请求都会被全文注入上下文**（它是提示词，不是 wiki）：只放「现在就要
-> 遵守的判据 + 去哪找细节」。体积由 `tools/check_agents_size.sh` 守着——别把它写回成变更日志。
+> 本文件只维护当前协作边界、必要命令和文档入口。体积由 `tools/check_agents_size.sh` 限制在 20 KiB 内，连同上级与子目录规则不超过 32 KiB。
 
 > 姊妹仓库 `super_partyb`（Go API + Next.js webapp + Taro 小程序，**未公开**）：**本仓库只做
 > 客户端**，业务真源永远是 `super_partyb/apps/go-api`。下文出现的 `super_partyb/...`、
@@ -26,52 +25,19 @@
 
 ## 2. 常用命令
 
-```bash
-# 依赖（workspace 根执行，所有包共享一份 lockfile；CI 用 --enforce-lockfile，
-# 改依赖要把根 pubspec.lock 一起提交——否则构建不可复现）
-flutter pub get
-# 升级依赖只能走这一条（Dependabot 不管 pub：它的 lock 被 flutter_test 的
-# 精确 pin 判死，见 §6.93）。先 `flutter upgrade` 到 FLUTTER_VERSION 再升级。
-# 两个故意锁住的 major 及升级触发条件见 §6.101（别顺手升、也别当欠债）。
-flutter pub upgrade
+从 workspace 根执行；依赖使用根 `pubspec.lock`，升级按 [开发指南](docs/development.md) 核对 Flutter 版本与锁定依赖。
 
-# 静态分析 / 格式化
+```bash
+flutter pub get
 dart analyze .
 dart format .
-
-# 全部仓库守卫（逐个用途见 §3；改某个守卫时必跑它的 *_selftest.sh）
-for f in tools/check_*.sh; do bash "$f" || break; done
-
-# 测试
-cd apps/spb_desktop && flutter test   # 桌面端
-cd apps/spb_mobile  && flutter test   # 移动端
-dart test                             # 纯 Dart 包（spb_core/models/api/domain）
-cd packages/spb_data && flutter test  # ⚠️ 依赖链含 Flutter，dart test 会报 dart:ui 不可用
-
-# 覆盖率（逐包采集汇总，默认剔除生成代码；用法见 tools/coverage.sh 文件头）
-bash tools/coverage.sh [包名] [--summary-only]
-
-# golden 基线——更新前先确认 diff 是你有意改的！
-cd packages/spb_ui && flutter test --update-goldens test/golden_test.dart
-cd packages/spb_features && flutter test --update-goldens test/chat/golden_test.dart
-
-# 构建
-cd apps/spb_desktop && flutter build linux --release
-cd apps/spb_mobile  && flutter build apk --release
-
-# Linux 分发包（必须：把非系统依赖库打进 bundle，见 §7）
-bash tools/bundle_linux_deps.sh
-
-# 代码生成（drift：spb_data 的 database.g.dart）
-# ⚠️ 必须 cd 进包目录（根目录跑静默空转），跑完必须 format——见 tools/check_codegen.sh 文件头
-cd packages/spb_data && dart run build_runner build && dart format lib && cd ../..
+(cd apps/spb_desktop && flutter test)
+(cd apps/spb_mobile && flutter test)
+(cd packages/spb_data && flutter test)
+(set -e; for f in tools/check_*.sh; do bash "$f"; done)
 ```
 
-### Melos（可选）
-
-`melos run analyze|layering|gen|build:linux|...` 等价上面的命令，清单见 `melos.yaml`。
-
----
+纯 Dart 包在各自目录运行 `dart test`。构建、覆盖率、golden 和 drift 生成流程见开发指南；修改守卫脚本时运行对应 selftest，更新 golden 前检查 diff。
 
 ## 3. 仓库结构
 
@@ -166,7 +132,7 @@ spb_design / spb_models / spb_core → 无包内依赖
 | 6.7 | 无归属入口两端**只有一条路径**：`OverlayQuickCapturePage` → enqueue |
 | 6.9 | 「有意不做的管理面端点族」**是决策不是缺口**——不要补（逐项依据见 runtime-and-ops.md） |
 | 6.10 | 两端 UI 面板族不对称是**有意保留**的差异，不要「统一」 |
-| 6.12 | i18n **当前不做**，文案保持硬编码中文（重开阈值见 runtime-and-ops.md） |
+| 6.12 | i18n **当前不做**，文案保持硬编码中文（重开阈值见设计决策索引） |
 | 6.13 | golden 只给「稳定 + 纯展示 + 改错代价高」的组件加 |
 | 6.42 | 交付物同步的既有语义**必须保持**：单向 / 增量游标 / 只凭 `deleted_at` 感知远端删除 / `.part` + rename 原子写 / 路径穿越防御 / 失败项不写状态 / 全 group 与选中共用 `__workspace__` 单状态键（见 sync.md） |
 | 6.66 | 选 Agent 是**纯本地**的（对齐 webapp）：点选不发请求、不弹确认，`agent_id` 随下一条消息发出；`/sessions/switch` 只给「同 Agent 开新会话」（见 chat.md） |
@@ -181,38 +147,19 @@ spb_design / spb_models / spb_core → 无包内依赖
 
 ## 8. 构建平台限制
 
-| 平台 | 本机可构建 | 在哪出包 | 备注 |
-|---|---|---|---|
-| Linux | ✅ | 本地 / CI | 需 GTK 开发库 + `bundle_linux_deps.sh` |
-| Android | ✅ | 本地 / CI | **模拟器不可用**（无 `/dev/kvm`），回归与验签一律走 CI，见 `super_partyb#30`（已决） |
-| Windows | ❌ | GitHub `windows-2022` | 无代码签名（运行弹 SmartScreen） |
-| macOS | ❌ | GitHub `macos-14`（**仅 tag**，10× 计费） | 未公证（首开需绕过 Gatekeeper） |
-| iOS | ❌ | 未出包 | 需 Apple Developer 账号 |
-
-为什么（MSVC runner / Gatekeeper / 三个 Windows 坑 / `ditto` 打包）见
-[`build-and-release.md`](docs/design-decisions/build-and-release.md) §8。
+正式产物只由 GitHub Actions 构建发布；本地构建用于调试验证。平台与签名限制见 [构建与发布](docs/design-decisions/build-and-release.md)，本机能力见 [开发环境](docs/development.md)。
 
 ## 9. 开发环境
 
-见 [`docs/development.md`](docs/development.md)：本机是 **Debian 12 LXC 容器**（无 `DISPLAY`、
-无真机），「无头测试能证明什么、不能证明什么」在那里写清了。
+工具链、模拟器与无头验证边界维护在开发指南；GUI 行为须用有桌面环境或真机验证，不能以进程存活替代交互验证。
 
 ## 10. 待办与里程碑
 
-见 [`docs/roadmap.md`](docs/roadmap.md)（勾选状态是**事实记录**，不是计划）。**本节只放指针**：
-进展、闭环状态、待验证项都写 roadmap 与对应 issue，不在这里留散文——写了就要维护，
-而它每次请求都被全文注入（同一个道理见 §6 前言）。
+任务进展与待验证项维护在 [roadmap](docs/roadmap.md) 和对应 issue。
 
-## 11. 已知问题
+## 11. 问题与功能边界
 
-**未修项只存在于 issue 跟踪器**（`git.atjog.com/dever/super_partyb-flutter`，用 `type/` +
-`priority/` + `area/` 标签筛）。**已修项的根因与反向验证不另设清单**——它们写在
-`docs/design-decisions/` 的对应 §6.x 小节里（改代码前读那里），只与代码绑定、无独立小节的写在源码文档注释里
-（例：`apps/*/lib/providers.dart` 的 `notificationSinkProvider`）。
-
-> `docs/known-issues.md`（60 余条已修项汇总表）已于 2026-11 删除：它与 §6.x 是**同一份内容的两个副本**，
-> 维护两份必然漂移——它自称「全表」，却漏掉了后来发现的两个通知缺口（冷启动不导航、不撤销陈旧通知）。
-> 规则改为：**未修先开 issue，修完把根因写进 §6.x / 源码注释，不再回填汇总表。**
+未修问题维护在 issue 跟踪器；长期有效的决策维护在 `docs/design-decisions/` 对应主题，局部实现原因写源码注释。不把已修问题清单或任务验收记录追加到本文件。
 
 下面只留**有意不做**的（环境限制见 §8）：
 
@@ -222,7 +169,7 @@ spb_design / spb_models / spb_core → 无包内依赖
 | **不删** `sqlite3_flutter_libs`（零 Dart import） | 原生插件，drift 移动端运行时需要；已在 `tools/check_unused_deps.sh` 豁免 |
 | **不接**四项检索面板（语义 / 图谱 / 两个「演化」） | 数据面为空 / 数据源在 Go 时代已停写，前置是服务端先恢复写入（§6.9.6） |
 | **不上提**两端 `providers.dart` 的百个同名 provider | 独立重构；装配留各 app，一致性由 §6.17 守卫 |
-| **不扩大**通知事件范围：除确认卡（及其撤销）外一律不发（回复完成 / 轮次失败 / 同步失败 / 后台任务），托盘 `unreadCount` 恒 0 | 混渠道会把用户训练成忽略所有通知；移动端后台无推送（`#88`）、前台已不打扰。判据与重评估触发见 [§6.99](docs/design-decisions/runtime-and-ops.md) |
+| **不扩大**通知事件范围：除确认卡（及其撤销）外一律不发（回复完成 / 轮次失败 / 同步失败 / 后台任务），托盘 `unreadCount` 恒 0 | 混渠道会把用户训练成忽略所有通知；移动端后台无推送、前台只处理确认卡。判据与重评估触发见 [§6.99](docs/design-decisions/runtime-and-ops.md) |
 
 ## 12. 提交约定
 

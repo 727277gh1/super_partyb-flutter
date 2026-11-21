@@ -46,3 +46,69 @@ export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
 - ✅ Impeller 初始化（日志 `Using the Impeller rendering backend`）
 
 **需真机/有桌面环境手测**：多窗口、托盘、`Alt+Space`、OIDC 登录回跳、交付物同步。
+
+## 常用命令
+
+以下命令从 workspace 根执行，纯 Dart 测试在对应包目录运行。§6.x 见 [设计决策索引](design-decisions/README.md)，分层与验证入口见 [项目规则](../AGENTS.md)。
+
+```bash
+# 依赖（workspace 根执行，所有包共享一份 lockfile；CI 用 --enforce-lockfile，
+# 改依赖要把根 pubspec.lock 一起提交——否则构建不可复现）
+flutter pub get
+# 升级依赖只能走这一条（Dependabot 不管 pub：它的 lock 被 flutter_test 的
+# 精确 pin 判死，见 §6.93）。先 `flutter upgrade` 到 FLUTTER_VERSION 再升级。
+# 两个故意锁住的 major 及升级触发条件见 §6.101（别顺手升、也别当欠债）。
+flutter pub upgrade
+
+# 静态分析 / 格式化
+dart analyze .
+dart format .
+
+# 全部仓库守卫（用途见 tools/README.md；改某个守卫时必跑它的 *_selftest.sh）
+(set -e; for f in tools/check_*.sh; do bash "$f"; done)
+
+# 测试
+(cd apps/spb_desktop && flutter test)   # 桌面端
+(cd apps/spb_mobile && flutter test)   # 移动端
+dart test                             # 纯 Dart 包（spb_core/models/api/domain）
+(cd packages/spb_data && flutter test)  # ⚠️ 依赖链含 Flutter，dart test 会报 dart:ui 不可用
+
+# 覆盖率（逐包采集汇总，默认剔除生成代码；用法见 tools/coverage.sh 文件头）
+bash tools/coverage.sh [包名] [--summary-only]
+
+# golden 基线——更新前先确认 diff 是你有意改的！
+(cd packages/spb_ui && flutter test --update-goldens test/golden_test.dart)
+(cd packages/spb_features && flutter test --update-goldens test/chat/golden_test.dart)
+
+# 构建
+(cd apps/spb_desktop && flutter build linux --release)
+(cd apps/spb_mobile && flutter build apk --release)
+
+# Linux 分发包（必须：把非系统依赖库打进 bundle，见 §7）
+bash tools/bundle_linux_deps.sh
+
+# 代码生成（drift：spb_data 的 database.g.dart）
+# ⚠️ 必须 cd 进包目录（根目录跑静默空转），跑完必须 format——见 tools/check_codegen.sh 文件头
+(cd packages/spb_data && dart run build_runner build && dart format lib)
+```
+
+### Melos（可选）
+
+`melos run analyze|layering|gen|build:linux|...` 等价上面的命令，清单见 `melos.yaml`。
+
+---
+
+正式发布只使用 GitHub Actions 产物；以下本机能力用于调试验证。
+
+## 本机构建能力
+
+| 平台 | 本机可构建 | 调试构建环境 | 备注 |
+|---|---|---|---|
+| Linux | ✅ | 本地 / CI 调试 | 需 GTK 开发库 + `bundle_linux_deps.sh` |
+| Android | ✅ | 本地 / CI 调试 | **模拟器不可用**（无 `/dev/kvm`），回归与验签一律走 CI，依据见上方环境限制 |
+| Windows | ❌ | GitHub `windows-2022` | 无代码签名（运行弹 SmartScreen） |
+| macOS | ❌ | GitHub `macos-14`（**仅 tag**，10× 计费） | 未公证（首开需绕过 Gatekeeper） |
+| iOS | ❌ | 未出包 | 需 Apple Developer 账号 |
+
+为什么（MSVC runner / Gatekeeper / 三个 Windows 坑 / `ditto` 打包）见
+[`build-and-release.md`](design-decisions/build-and-release.md) §8。
