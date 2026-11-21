@@ -140,3 +140,4 @@
 | §6.111 | 移动端后台检查（`WorkManager`）：定位是「尽力而为」的兜底而非推送（15 分钟下限 / Doze / force-stop 都在）；必补三件事（跨 engine 判重、凭证与通知联动、稳定通知 id）；设置页给出「跑没跑」三态读数；刻意不做开关（2026-11，issue #88） | [`runtime-and-ops.md`](runtime-and-ops.md) |
 | §6.112 | Windows 通知初始化：`InitializationSettings.windows` 必填（缺了插件抛 `ArgumentError`，被 catch 吞成「装配/平台通道问题」）；GUID 写死、AUMID 对齐 Runner.rc、设置抽成可测 getter、失败日志走 `SpbLog`；非 MSIX 下 `cancel()` 是空操作（2026-11） | [`runtime-and-ops.md`](runtime-and-ops.md) |
 | §6.113 | 普通对话附件与 Android 全局快速对话：系统分享、选中文字、临时 Activity 返回来源（2026-11） | [`chat.md`](chat.md) |
+| §6.114 | release 的资源压缩会删掉只被 Dart 字符串引用的 `ic_notification`：debug 包通知正常、CI 包一律抛 `invalid_icon`；修法 = `res/raw/keep.xml` 的 `tools:keep` + 产物级守卫（2026-11） | [`build-and-release.md`](build-and-release.md) |

@@ -925,6 +925,73 @@ major PR，CI 都红，PR 已关闭并 `@dependabot ignore this major version`�
 - `apps/spb_mobile/android/app/build.gradle.kts` 仍是 `compileSdk = flutter.compileSdkVersion`（36），
   没有为 23.x 私自改成 37——那次试探若做，必须连同 AGP 版本与 CI 的 `android-37` 平台一起验。
 
+### 6.114 release 的资源压缩删掉了通知小图标：debug 能弹、CI 包一律「通知发送失败」（2026-11）
+
+用户报「装新版本后通知栏从来没有通知，只有应用内样式」。追下去不是通知链路没实现，而是
+**发布包缺一张 drawable**：`ic_notification`。
+
+#### 症状为什么看起来像「功能没实现」
+
+| 观察 | 真相 |
+|---|---|
+| 应用内横幅正常 | 那条路不经过插件（`NoticeCenter` 直接渲染），与 drawable 无关 |
+| 「通知自检」报「通知发送失败」 | 四步里 `initialize` 与 `requestPermission` 都过了，挂在 `show()` |
+| debug 包一切正常 | debug **不压缩资源**；release 才压 |
+| 构建、安装、CI 全绿 | 删资源不是错误，压缩器认为它「没人用」 |
+
+#### 根因（两条事实相乘）
+
+1. **这张图只被 Dart 以字符串引用**：
+   `AndroidNotificationDetails(icon: 'ic_notification')`。Java/XML 里没有任何引用
+   ——对比 `ic_launcher`（清单）、`launch_logo`（`launch_background.xml`）、
+   `ic_quick_capture`（清单里的磁贴图标），它们都被引用，所以都活下来了。
+2. **Flutter 3.47 的 Gradle 插件对 release 强制开压缩**：`FlutterPlugin.kt` 里
+   `releaseBuildType.isMinifyEnabled = true` + `isShrinkResources = isBuiltAsApp(project)`。
+   `app/build.gradle.kts` 里一个字都没写，所以「我们没配压缩」是错觉。
+
+插件运行时按名字查资源：`getIdentifier("ic_notification", "drawable", 包名)` 返回 0 →
+抛 `PlatformException(invalid_icon)` → `LocalNotificationSink._showInternal` 按「静默降级」
+捕获成 false。于是通知**永远发不出去**，而调用方只看到 false。
+
+证据（2026-11-20 的两个产物，同一份代码）：
+
+- `build/ci-artifacts/*/spb_mobile-android.apk`（release）：`resources.arsc` 里
+  `ic_launcher` / `launch_logo` / `ic_quick_capture` 在，**`ic_notification` 不在**；
+- `build/app/outputs/flutter-apk/app-debug.apk`：同一个名字在。
+
+#### 修法与守卫
+
+1. `apps/spb_mobile/android/app/src/main/res/raw/keep.xml`：
+   `tools:keep="@drawable/ic_notification"`——Android 官方为「只按名字取资源」提供的机制。
+   不用「代码里写一句 `R.drawable.ic_notification`」那种假引用：它是死代码，下次重构会被删。
+2. `tools/check_android_notification_icon.sh`：静态查 keep 名单 / 五密度 PNG / Dart 默认值
+   与生成脚本三处同名；**传 APK 时直接读 `resources.arsc` 断言名字还在**（唯一能证明
+   「压缩没吃掉」的检查，用 python3 标准库，不依赖 aapt2）。
+3. CI 与发布流水线各加一步：构建后用产物跑这个守卫。静态检查挡不住「keep 语法写错 /
+   文件放错目录 / AGP 改了压缩策略」。
+
+#### 反向验证
+
+同一份守卫脚本对三个产物跑（2026-11 实测）：
+
+- `app-debug.apk` → 通过（名字在）；
+- `build/ci-artifacts/44748609703/spb_mobile-android.apk`（**修复前**的 release 产物）→ **失败**，
+  报「resources.arsc 里没有 ic_notification」——即守卫确实能抓住这次真实缺陷，而不是写完就绿；
+- 加上 `keep.xml` 后本机 `flutter build apk --release` 的新产物 → 通过
+  （`resources.arsc` 里 `ic_notification` 回来了）。修复是**实际验证过**的，不是「理论上应该行」。
+
+#### 给下次排查的判据
+
+「通知发不出去」的四种成因现在可以靠一句话分开：
+
+- 自检报**权限被拒** → 运行时权限；
+- 自检报**初始化失败** → 插件没注册；
+- 自检报**发送失败 + `invalid_icon`** → 本条（资源被压缩）；
+- 自检报**已发出但没收到点击** → 系统侧拦截（渠道关闭 / 勿扰 / 厂商策略）。
+
+顺带补了第五种：`show` 抛的异常以前只进 `debugPrint`，报告里的 `error` 恒为空，
+四种成因在结论上完全同形——现在异常摘要进 `NotificationSelfTestReport.error` 与 `SpbLog`。
+
 ## 7. Linux 桌面端系统依赖（**分发必读**）
 
 
