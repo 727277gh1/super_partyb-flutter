@@ -23,6 +23,7 @@
 | `tools/check_agents_numbers.sh` | 文档数字漂移 |
 | `tools/check_agents_size.sh` | AGENTS.md 体积与设计决策索引完整性 |
 | `tools/check_android_signing.sh` | Android 调试签名接线：仓库内密钥在位、Gradle 覆盖 debug、指纹未变、产物实际证书一致 |
+| `tools/check_android_notification_icon.sh` | Android 通知小图标 `ic_notification` 未被 release 的资源压缩删掉（`res/raw/keep.xml` + 可选产物 `resources.arsc` 校验，见 §6.114） |
 
 ```bash
 for f in tools/check_*.sh; do bash "$f" || break; done

@@ -542,6 +542,15 @@ jobs:
           bash tools/check_android_signing.sh \
             apps/spb_mobile/build/app/outputs/flutter-apk/app-release.apk
 
+      # release 构建会开资源压缩，而通知小图标 `ic_notification` 只被 Dart
+      # 以字符串引用 —— 压缩器看不到它就会删掉，运行时报
+      # `PlatformException(invalid_icon)`、通知静默不弹（§6.114）。
+      # 静态检查（keep.xml）不够：必须看产物的 resources.arsc。
+      - name: Verify notification icon survived resource shrinking
+        run: |
+          bash tools/check_android_notification_icon.sh \
+            apps/spb_mobile/build/app/outputs/flutter-apk/app-release.apk
+
       - uses: actions/upload-artifact@v6
         with:
           name: android-apk

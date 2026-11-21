@@ -430,6 +430,12 @@ jobs:
           cp "$src" spb_mobile-android.apk
           ls -lh spb_mobile-android.apk
 
+      # 发布包是用户真正安装的那一份，资源压缩在这里生效（§6.114）：
+      # `ic_notification` 只被 Dart 以字符串引用，压缩器会把它当未使用资源删掉，
+      # 后果是「构建/安装全绿、通知栏永远没有通知」。
+      - name: Verify notification icon survived resource shrinking
+        run: bash tools/check_android_notification_icon.sh spb_mobile-android.apk
+
       - uses: actions/upload-artifact@v6
         with:
           name: android-apk
