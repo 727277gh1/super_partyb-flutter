@@ -1927,17 +1927,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       // 两者都不复用 `_ensureAgentFileLocal`：那条链路会写盘（为了给
       // `xdg-open` 一个真实路径），而预览不应该在用户只是「看一眼」时
       // 往磁盘上留副本。
-      onPreviewAgentFile: AgentFilePreviewCallbacks(
-        loadBytes: _loadAgentFileBytes,
-        // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
-        // 复用卡片内联那条缩略图链路，不额外发明尺寸。
-        loadThumbnail: (file) => _loadAgentFileThumbnail(file),
-        openExternal: _openAgentFileExternal,
-        // map spec 的地点行：跳高德（`uri.amap.com`，第三方链接）。
-        // 与 `openExternal` 分开：后者拼的是**本服务**的 UFS 预览页，
-        // 前者是外部地图服务（见 `OpenMapMarker` 的文档）。
-        openMapMarker: _openMapMarker,
-      ),
+      onPreviewAgentFile: _agentFilePreviewCallbacks(),
       // 打开 Markdown 回复里的链接。
       //
       // 走与 OIDC 登录同一个入口（`openInBrowser`，三平台分派在
@@ -2137,6 +2127,10 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
                               ref.read(openDeliverableProvider)(path),
                           onReveal: (path) =>
                               ref.read(revealDeliverableProvider)(path),
+                          // 应用内预览（与时间线卡片同一套能力）。不接的话，
+                          // 「看一眼这份产出」必须先在侧栏下载、再去文件管理器
+                          // 里用系统程序打开——面板本身又是最方便浏览产出的入口。
+                          onPreview: _agentFilePreviewCallbacks(),
                           // 已同步到本地目录的交付物直接可打开（不必先在本面板下载）。
                           //
                           // 用 `watch` 而不是 `read`：索引是异步加载的（FutureProvider），
@@ -2837,6 +2831,29 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   /// 段级校验（穿越防御）与退化规则见该函数的文档。
   String _agentFileRelPath(AgentFileItem file) =>
       agentFileDownloadRelPath(file, widget.groupId);
+
+  /// 预览能力打包（时间线卡片 / 交付物侧栏**共用同一份**）。
+  ///
+  /// 两个入口（`ConversationPage.onPreviewAgentFile` 与
+  /// `GroupDeliverablesPanel.onPreview`）必须给出**同一套**能力：取字节、
+  /// 缩略图占位、外部通道、地图跳转。各自内联一份构造的后果不是编译错误，
+  /// 而是「时间线里能预览、交付物侧栏里点预览没反应」这类只在真机上才
+  /// 能看出的差异。
+  ///
+  /// 每次调用返回新对象：卡片/面板都不比较回调 identity（只按文件身份判
+  /// 是否重拉），故不需要缓存。
+  AgentFilePreviewCallbacks _agentFilePreviewCallbacks() =>
+      AgentFilePreviewCallbacks(
+        loadBytes: _loadAgentFileBytes,
+        // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
+        // 复用卡片内联那条缩略图链路，不额外发明尺寸。
+        loadThumbnail: (file) => _loadAgentFileThumbnail(file),
+        openExternal: _openAgentFileExternal,
+        // map spec 的地点行：跳高德（`uri.amap.com`，第三方链接）。
+        // 与 `openExternal` 分开：后者拼的是**本服务**的 UFS 预览页，
+        // 前者是外部地图服务（见 `OpenMapMarker` 的文档）。
+        openMapMarker: _openMapMarker,
+      );
 
   /// 拉取 agent 文件缩略图（仅图片类）。
   //

@@ -452,14 +452,16 @@ class FakeUfsApi extends UfsApi {
   /// `download` 收到的 file id（按调用顺序）。
   final downloadCalls = <String>[];
 
+  /// `download` 返回的字节。
+  ///
+  /// 默认是三条无意义字节（只为「有字节」这个结论）；预览类用例要断言渲染
+  /// 出来的**内容**时改成真实文本（如 `utf8.encode('hello')`）。
+  List<int> bytes = const [1, 2, 3];
+
   @override
   Future<UfsDownload> download(String fileId, {String? ifNoneMatch}) async {
     downloadCalls.add(fileId);
-    return const UfsDownload(
-      notModified: false,
-      bytes: [1, 2, 3],
-      etag: 'W/"test"',
-    );
+    return UfsDownload(notModified: false, bytes: bytes, etag: 'W/"test"');
   }
 
   @override

@@ -2422,6 +2422,59 @@ route 就 break」这条**实现细节**兜住。判据一旦不成立，被问�
 - 真机观感（本机无 `DISPLAY`）：移动端 AppBar 返回箭头与系统返回手势（edge swipe）
   是否都被用户当成「关掉这一页、对话还在」。
 
+#### 入口覆盖：交付物弹层 / 侧栏也接预览（2026-11）
+
+预览页早就存在，但**入口只有时间线**那几处：`AgentFileCard`、`AgentFileBatchCard`、
+用户消息的附件气泡、轮次详情面板的卡片。全都是 SSE 归约出的 `AgentFileItem`。
+
+「按对话浏览产出」的 `GroupDeliverablesPanel`（移动端底部弹层 / 桌面端对话侧栏 tab）
+一直**没有**预览，只有「下载 / 用默认程序打开 / 在文件管理器中定位」——而移动端连
+这几项都没有，只有下载。结果是：想在手机上看一眼 agent 刚才产出的报告，得先下载、
+再去系统文件管理器里找。面板恰恰是最方便浏览产出的入口，这个缺口很刺眼。
+
+**为什么之前没接**：面板早于预览页（§6.108 / §6.110）成形，它拿的是 `UfsFileEntry`
+（UFS 全量清单），不是 `AgentFileItem`（事件归约）。两者是不同身份空间，没人做过
+映射，所以「加一个预览按钮」看着简单，实际要先决定**映射哪些字段**。
+
+**接法**（`group_deliverables_panel.dart` 的 `_agentFileItemOf`）：只搬预览用得到的
+四项——`ufsFileId`（取数）、`relativePath` + `fileName`（判型）、`mimeType`（判型 +
+三条外部通道）、`sizeBytes`（视频「要不要压缩版」的阈值）。`createdAt` 预览页不读
+（标题栏只有名字/体积/类型），故用 UFS 的 `updatedAt` 兜底、再退 epoch——**不取
+`DateTime.now()`**，那会让同一个文件两次预览产生不同的渲染输入，测试也就没法断言。
+
+**能力只有一份**：两端各自把 `AgentFilePreviewCallbacks` 的构造抽成
+`_agentFilePreviewCallbacks()`，时间线卡片与交付物面板共用。各自内联一份的后果不是
+编译错误，而是「时间线里能预览、交付物面板里点预览没反应」这类只在真机上才看得出
+的差异（与 `tools/check_wiring_parity.sh` 守的接线一致同一类问题）。
+
+**单击语义（唯一改到既有行为的地方）**：
+
+| 行状态 | 改动前 | 改动后 |
+|---|---|---|
+| 已下载 / 已同步（有本地副本） | 单击 → 打开本地副本 | 不变（肌肉记忆不破） |
+| 未下载（没本地副本） | 无 `onTap`，「点了没反应」 | 单击 → 预览 |
+
+预览图标（`deliverable-preview-<相对路径>`）始终另给一个显式入口，两个动作各自可见，
+不靠单击语义猜。未注入 `onPreview` 时与改动前**逐字一致**（`hasAny` 假 → 不渲染图标、
+单击回落到仅打开本地副本）。
+
+**守卫放在面板自己身上**（`AgentFilePreviewHostGuard` 包在 `GroupDeliverablesPanel`
+的 `build` 里，而不是各调用点）：移动端弹层是分支 navigator 上的 `PopupRoute`，桌面端
+侧栏是对话页 route 的子节点——两处都必须被覆盖，而放在调用点就漏一个。`PopScope`
+只对它所在 `ModalRoute` 生效，故内层面板包守卫在两边都对；无预览时完全透明。
+
+**反向验证**：
+
+- `packages/spb_features/test/chat/group_deliverables_panel_test.dart` 的「预览」组五条：
+  点图标开页并渲染出内容、未注入无图标、无副本时单击退化为预览、有副本时单击仍是
+  打开（**不**额外弹预览）、软删条目无入口。
+- `apps/spb_mobile/test/router_deliverables_preview_test.dart` 四条：弹层里开预览并渲染
+  出正文、系统返回只关预览（弹层与对话都在）、**直接对弹层所在 navigator 发 pop**
+  （= 判据失效时 go_router 的行为）时由面板守卫转给预览、预览关掉后返回恢复「关弹层」。
+  第三条把守卫改成 `canPop: true` 即红（实测）——它就是面板这一层的新现场。
+- `apps/spb_desktop/test/router_deliverables_preview_test.dart` 三条：侧栏里开预览、系统
+  返回只关预览（侧栏内容与对话都在）、预览关掉后返回退回列表。
+
 
 ## 6.113 普通对话附件与全局快速对话（2026-11）
 

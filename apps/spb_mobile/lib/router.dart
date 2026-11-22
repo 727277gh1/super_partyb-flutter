@@ -1432,6 +1432,13 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   ///
   /// 同理不传 `resolveLocalPath`：它查的是**同步目录**索引，而本弹层回答的是
   /// 「这个对话产出了什么」（远端），两者用途不同。
+  ///
+  /// ## 但预览要接（2026-11）
+  ///
+  /// 预览不属于上段的「桌面能力」：它是**应用内渲染**（text / image）或
+  /// 跳系统浏览器（external），移动端完全能做——而移动端原本在这里只有
+  /// 下载，看一眼产出得先落盘再去文件管理器找。现与时间线卡片共用同一个
+  /// 预览页与同一套能力（`_agentFilePreviewCallbacks`）。
   Future<void> _openDeliverables() async {
     await showModalBottomSheet<void>(
       context: context,
@@ -1449,6 +1456,10 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
             loadFiles: () =>
                 ref.read(groupDeliverablesProvider(widget.groupId).future),
             onDownload: (file) => ref.read(downloadDeliverableProvider)(file),
+            // 应用内预览（与时间线卡片同一套能力）：交付物弹层以前只能
+            // 「下载 / 跳系统程序」，而移动端只有下载——看一眼产出得先落盘
+            // 再去找。这里接上与时间线同一个预览页。
+            onPreview: _agentFilePreviewCallbacks(),
             // SSE 推送新文件时 bump（见 _onItemsChanged）。
             reloadToken: _deliverablesReloadToken,
           ),
@@ -2619,16 +2630,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       //
       // 故「移动端完全不做文件能力」是错的：预览恰恰是移动端最该有的（屏幕
       // 小、下载后更不方便找）。
-      onPreviewAgentFile: AgentFilePreviewCallbacks(
-        loadBytes: _loadAgentFileBytes,
-        // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
-        // 复用卡片内联那条缩略图链路，不额外发明尺寸。
-        loadThumbnail: (file) => _loadAgentFileThumbnail(file),
-        openExternal: _openAgentFileExternal,
-        // map spec 的地点行：跳高德。移动端本就是「跳出去打开」的语义，
-        // 故这里与 `openExternal` 用同一个 `url_launcher` 入口。
-        openMapMarker: _openMapMarker,
-      ),
+      onPreviewAgentFile: _agentFilePreviewCallbacks(),
       // ⚠️ **有意不装配**打开/定位回调（issue #6）：
       //
       // 本端注入的是 `NoopDesktopCapabilities`（见 `providers.dart`），
@@ -2809,6 +2811,30 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     }
     await File(p.join(root.path, rel)).writeAsBytes(res.bytes!, flush: true);
   }
+
+  /// 预览能力打包（时间线卡片 / 交付物弹层**共用同一份**）。
+  ///
+  /// ## 为什么抽成方法
+  ///
+  /// 两个入口（`ConversationPage.onPreviewAgentFile` 与
+  /// `GroupDeliverablesPanel.onPreview`）必须给出**同一套**能力：取字节、
+  /// 缩略图占位、外部通道、地图跳转。各自内联一份构造的后果不是编译错误，
+  /// 而是「时间线里能预览、交付物弹层里点预览没反应」这类只在真机上才
+  /// 能看出的差异（判据同 `tools/check_wiring_parity.sh` 守的接线一致）。
+  ///
+  /// 每次调用返回新对象：卡片/面板都不比较回调 identity（只按文件身份判
+  /// 是否重拉），故不需要缓存。
+  AgentFilePreviewCallbacks _agentFilePreviewCallbacks() =>
+      AgentFilePreviewCallbacks(
+        loadBytes: _loadAgentFileBytes,
+        // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
+        // 复用卡片内联那条缩略图链路，不额外发明尺寸。
+        loadThumbnail: (file) => _loadAgentFileThumbnail(file),
+        openExternal: _openAgentFileExternal,
+        // map spec 的地点行：跳高德。移动端本就是「跳出去打开」的语义，
+        // 故这里与 `openExternal` 用同一个 `url_launcher` 入口。
+        openMapMarker: _openMapMarker,
+      );
 
   /// 拉取 agent 文件缩略图（仅图片类）。详见桌面端同名方法。
   Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {

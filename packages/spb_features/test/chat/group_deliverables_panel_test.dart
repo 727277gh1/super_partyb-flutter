@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,7 @@ void main() {
     DownloadDeliverable? onDownload,
     OpenLocalDeliverable? onOpen,
     RevealLocalDeliverable? onReveal,
+    AgentFilePreviewCallbacks? onPreview,
     ResolveLocalDeliverable? resolveLocalPath,
     Size size = const Size(420, 900),
   }) async {
@@ -75,6 +77,7 @@ void main() {
             onDownload: onDownload,
             onOpen: onOpen,
             onReveal: onReveal,
+            onPreview: onPreview,
             resolveLocalPath: resolveLocalPath,
           ),
         ),
@@ -862,6 +865,116 @@ void main() {
 
       expect(opened, '/sync/root/$_otherGid/README.md');
       expect(queried, contains(_otherGid));
+    });
+  });
+
+  // =========================================================================
+  group('预览（与时间线卡片同源）', () {
+    /// 只配「取字节」的预览能力：足够让 text 分支渲染出内容。
+    AgentFilePreviewCallbacks textPreview() => AgentFilePreviewCallbacks(
+      loadBytes: (file) async => utf8.encode('hello preview'),
+    );
+
+    testWidgets('注入预览能力后行尾有预览图标，点它打开预览页', (tester) async {
+      await pumpPanel(
+        tester,
+        loadFiles: () async => [_file('README.md')],
+        onPreview: textPreview(),
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('deliverable-preview-README.md')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('agent-file-preview-page')),
+        findsOneWidget,
+      );
+      expect(find.text('hello preview'), findsOneWidget);
+
+      // 关掉预览后回到面板本身（面板还在，不是白屏）。
+      await tester.tap(find.byKey(const ValueKey('agent-file-preview-close')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('agent-file-preview-page')),
+        findsNothing,
+      );
+      expect(find.text('README.md'), findsOneWidget);
+    });
+
+    testWidgets('未注入预览能力时不渲染预览图标（不做点了没反应的入口）', (tester) async {
+      await pumpPanel(tester, loadFiles: () async => [_file('README.md')]);
+
+      expect(find.byIcon(Icons.visibility_outlined), findsNothing);
+      expect(
+        find.byKey(const ValueKey('deliverable-preview-README.md')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('没有本地副本时单击行退化为预览', (tester) async {
+      // 改动前这种行是「点了没反应」（没有本地路径就不给 onTap）。
+      await pumpPanel(
+        tester,
+        loadFiles: () async => [_file('README.md')],
+        onPreview: textPreview(),
+      );
+
+      await tester.tap(find.text('README.md'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('agent-file-preview-page')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('有本地副本时单击仍是「打开本地副本」（既有语义不变）', (tester) async {
+      final opened = <String>[];
+      await pumpPanel(
+        tester,
+        loadFiles: () async => [_file('README.md')],
+        onOpen: (path) async {
+          opened.add(path);
+          return true;
+        },
+        onPreview: textPreview(),
+        resolveLocalPath: (f) => '/sync/root/$_gid/${f.name}',
+      );
+
+      await tester.tap(find.text('README.md'));
+      await tester.pumpAndSettle();
+
+      expect(opened, ['/sync/root/$_gid/README.md']);
+      expect(
+        find.byKey(const ValueKey('agent-file-preview-page')),
+        findsNothing,
+        reason: '单击已被「打开本地副本」占用时不应额外弹预览',
+      );
+    });
+
+    testWidgets('已删除的条目（即使出现在树里）不给预览入口', (tester) async {
+      // 当前树已过滤软删条目，这条守的是「将来放开过滤」时预览不会去撞 404。
+      // 故直接构造一个 deletedAt 非空但被塞进树里的场景是不现实的，改为
+      // 断言删除条目不出现且无预览图标——两层判据一致。
+      await pumpPanel(
+        tester,
+        loadFiles: () async => [
+          _file('alive.md'),
+          _file('gone.md', deleted: true),
+        ],
+        onPreview: textPreview(),
+      );
+
+      expect(
+        find.byKey(const ValueKey('deliverable-preview-alive.md')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('deliverable-preview-gone.md')),
+        findsNothing,
+      );
     });
   });
 

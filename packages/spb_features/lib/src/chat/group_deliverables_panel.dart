@@ -6,6 +6,8 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_ui/spb_ui.dart';
 
+import 'agent_file_preview.dart';
+
 /// 加载当前 group 的交付物清单（UFS `/api/files?path_prefix=…` 的分页汇总）。
 ///
 /// 由 app 装配层实现：它持有 Riverpod provider、拼接 `groupId`、做分页。
@@ -97,6 +99,30 @@ typedef ResolveLocalDeliverable = String? Function(UfsFileEntry file);
 /// （由 app 层用 provider 预先加载），而不是在这里做磁盘/数据库查询——否则
 /// 列表滚动会触发大量同步 IO。
 ///
+/// ## 预览（2026-11，与时间线卡片同源）
+///
+/// 行尾的预览按钮走 [showAgentFilePreview]——与时间线 `AgentFileCard` / 轮次
+/// 详情面板**同一个**页面与同一套回调（[AgentFilePreviewCallbacks]）。两处不
+/// 各写一份渲染器：判型（text / image / external）与取数策略（原图字节、
+/// 256px 缩略图占位、三条外部通道）已经在那一个页面里，复制一份只会漂移。
+///
+/// 与时间线卡片的一个**必然差异**：本面板拿的是 `UfsFileEntry`（UFS 全量
+/// 清单），不是 SSE 归约出的 [AgentFileItem]，故这里做一次映射（见
+/// [_agentFileItemOf]）——只搬预览用得到的字段。
+///
+/// ## 单击的语义：有本地副本就打开，否则预览
+///
+/// 未注入 [onPreview] 时与改动前**逐字一致**（有副本才能点）。注入了之后，
+/// 原本「点了没反应」的行（没下载、没同步）变成「预览」——它现在是这些行
+/// 唯一可行的动作。已下载/已同步的行**保持原样**（打开本地副本）：用户对
+/// 「这一行点一下会打开我刚下载的文件」已有肌肉记忆，为了新功能把它改掉是
+/// 纯倒退。想预览就点行尾的预览图标，两个动作各自可见。
+///
+/// ## 为什么预览入口由 [AgentFilePreviewCallbacks.hasAny] 决定
+///
+/// 与时间线卡片同一约定：没有可用能力就不渲染入口，而不是渲染一个点了没
+/// 反应的图标（见 [AgentFilePreviewCallbacks.hasAny]）。
+///
 /// ## 刷新模型
 ///
 /// 不轮询、不自己建 SSE（实时流由 app 层已有的 `ChatStreamController` 维护）。
@@ -116,6 +142,7 @@ class GroupDeliverablesPanel extends StatefulWidget {
     this.onDownload,
     this.onOpen,
     this.onReveal,
+    this.onPreview,
     this.resolveLocalPath,
     this.reloadToken,
     this.title = '交付物',
@@ -132,6 +159,12 @@ class GroupDeliverablesPanel extends StatefulWidget {
 
   final OpenLocalDeliverable? onOpen;
   final RevealLocalDeliverable? onReveal;
+
+  /// 应用内预览（与时间线文件卡同一套回调，见类文档「预览」）。
+  ///
+  /// null 或 [AgentFilePreviewCallbacks.hasAny] 为假时**不渲染**预览图标，
+  /// 且单击回退为「仅打开本地副本」。
+  final AgentFilePreviewCallbacks? onPreview;
 
   /// 交付物同步索引查询（见类文档「两条本地路径来源」）。null = 不做同步查询
   /// （此时「打开 / 定位」仍只在手动下载后可用）。
@@ -311,6 +344,63 @@ class _GroupDeliverablesPanelState extends State<GroupDeliverablesPanel> {
     }
   }
 
+  /// 能否对**远端内容**发起预览（与 `AgentFileCard._canPreview` 同判据）。
+  ///
+  /// 不看本地副本——预览是应用内渲染（或跳浏览器），恰好是「还没下载」
+  /// 的行的唯一出路；软删条目已不在树里，仍判一次防止将来放开过滤时
+  /// 让预览去撞 UFS 的 404。
+  bool _canPreview(ArtifactFileNode node) =>
+      (widget.onPreview?.hasAny ?? false) &&
+      node.file.deletedAt == null &&
+      node.file.id.isNotEmpty;
+
+  /// 打开预览页（独立页面，§6.110）。
+  ///
+  /// 不包 `try/catch`：预览没有「返回 bool 表示是否发起成功」的语义，失败
+  /// 都发生在页面内部（取数失败 / 跳转失败），由它自己呈现。
+  void _preview(ArtifactFileNode node) {
+    showAgentFilePreview(
+      context: context,
+      file: _agentFileItemOf(node),
+      onPreview: widget.onPreview,
+    );
+  }
+
+  /// 把 UFS 条目映射成预览页认的 [AgentFileItem]。
+  ///
+  /// ## 只搬预览用得到的字段
+  ///
+  /// - [AgentFileItem.ufsFileId] → 取数（`/api/files/{id}/download`、缩略图、
+  ///   预览会话 / 媒体签名）；
+  /// - `relativePath` + `fileName` → 判型（扩展名比 `name` 更完整）；
+  /// - `mimeType` → 判型与三条外部通道；
+  /// - `sizeBytes` → 视频「要不要压缩版」的阈值（[shouldPreferCompactVideo]）。
+  ///
+  /// `createdAt` 预览页不读（标题栏只显示名字/体积/类型），但字段必填：
+  /// 交付物清单里不保证有创建时间，故用 UFS 的 `updatedAt` 兜底、再退 epoch
+  /// ——不拿 `DateTime.now()`，那会让「同一个文件两次预览」产生不同的
+  /// 渲染输入，测试也就无法断言。
+  AgentFileItem _agentFileItemOf(ArtifactFileNode node) {
+    final f = node.file;
+    return AgentFileItem(
+      // id 加前缀：与时间线事件 id 不会撞（两者可能指向同一个 UFS 文件，
+      // 但分属两套身份空间）。
+      id: 'deliverable:${f.id}',
+      createdAt:
+          f.createdAt ??
+          f.updatedAt ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      relativePath: node.relativePath,
+      fileName: node.name,
+      displayName: node.name,
+      // 树里只有「现在有什么」，生命周期态就是 created（软删已过滤）。
+      action: 'created',
+      ufsFileId: f.id,
+      mimeType: f.mimeType,
+      sizeBytes: f.size,
+    );
+  }
+
   void _showMessage(String message, {SnackBarAction? action}) {
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -322,24 +412,31 @@ class _GroupDeliverablesPanelState extends State<GroupDeliverablesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      // 侧边栏视觉边界：左侧分隔线 + 与主区一致的背景。
-      color: Theme.of(context).colorScheme.surfaceContainerLowest,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(
-            left: BorderSide(
-              color: Theme.of(context).dividerColor.withValues(alpha: 0.5),
+    // 预览页宿主守卫：预览压在 root Navigator，本面板在分支 navigator（移动端
+    // 是底部弹层、桌面端是对话页侧栏）。系统返回可能先落到本面板所在的
+    // route，守卫把那次返回转给预览页自己关自己（否则弹层/对话会被一起
+    // 退掉）。说明见 `agent_file_preview.dart` 的 [AgentFilePreviewHostGuard]。
+    // 无预览页时完全透明。
+    return AgentFilePreviewHostGuard(
+      child: Material(
+        // 侧边栏视觉边界：左侧分隔线 + 与主区一致的背景。
+        color: Theme.of(context).colorScheme.surfaceContainerLowest,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(
+                color: Theme.of(context).dividerColor.withValues(alpha: 0.5),
+              ),
             ),
           ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(),
-            const Divider(height: 1),
-            Expanded(child: _buildBody()),
-          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(),
+              const Divider(height: 1),
+              Expanded(child: _buildBody()),
+            ],
+          ),
         ),
       ),
     );
@@ -587,6 +684,7 @@ class _GroupDeliverablesPanelState extends State<GroupDeliverablesPanel> {
     final busy = _downloading.contains(node.file.id);
     final canOpen = localPath != null && widget.onOpen != null;
     final canReveal = localPath != null && widget.onReveal != null;
+    final canPreview = _canPreview(node);
 
     return ListTile(
       key: ValueKey<String>('artifact-file-${node.relativePath}'),
@@ -616,14 +714,27 @@ class _GroupDeliverablesPanelState extends State<GroupDeliverablesPanel> {
               style: SpbType.listMeta(theme.textTheme)
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),
+          // 预览图标：与时间线 `AgentFileCard` 同一位置语言（体积后面、菜单
+          // 前面）。无能力时不渲染——不做一个点了没反应的入口。
+          if (canPreview)
+            IconButton(
+              key: ValueKey<String>('deliverable-preview-${node.relativePath}'),
+              icon: const Icon(Icons.visibility_outlined),
+              iconSize: SpbSpacing.lg,
+              tooltip: '预览',
+              onPressed: () => _preview(node),
+            ),
           if (_hasAnyAction) ...[
             const SizedBox(width: SpbSpacing.xs),
             _fileMenu(node, busy: busy, canOpen: canOpen, canReveal: canReveal),
           ],
         ],
       ),
-      // 单击：若已下载且提供打开回调，则直接打开（最常见的二级动作）。
-      onTap: canOpen ? () => _open(node) : null,
+      // 单击：有本地副本就打开（既有语义，不动）；没有副本时退到预览
+      // ——那些行以前是「点了没反应」。两者都不可用时不可点（与改动前一致）。
+      onTap: canOpen
+          ? () => _open(node)
+          : (canPreview ? () => _preview(node) : null),
     );
   }
 
