@@ -299,6 +299,26 @@ Go API 返回**裸 JSON**（如 `{items: [...]}`），**不是** Python 时代�
 - 超时（默认 10 分钟）只关「发送中」，**不删气泡、不放弃吸收**（服务端把 group 归档后
   会把缓冲标 `superseded`，那一轮永远不会来）。
 
+#### 5.3.2 发送被准入拒绝时的响应体（409 / 429）
+
+准入检查在入队前拒绝时不建 turn，响应体同时给**诊断串**与**面向用户文案**：
+
+```json
+{"error":"create turn: workspace disk quota exceeded: group=… size=625029458 limit=524288000",
+ "code":"workspace_quota_exceeded",
+ "message":"群工作区已用 596 MB，超过 500 MB 上限，请清理工作区文件后再发送",
+ "used_bytes":625029458,"limit_bytes":524288000}
+```
+
+| 字段 | 用途 | 客户端该做什么 |
+|---|---|---|
+| `code` | 稳定业务码（`workspace_quota_exceeded` / `queued_quota_exceeded` / `group_archived` / …） | 分支处置（重试 / 去恢复 / 去清理） |
+| `message` | **面向用户的一句话**，带具体数字 | **优先展示**（`HttpError.serverMessage`）；为空才回落本地文案表 |
+| `error` | 诊断串（含 group/用量等内部值） | 只进日志，**不要展示** |
+| `used_bytes` / `limit_bytes` | 配额事实（字节），仅工作区超限时给 | 可选：做进度条/“清理”入口 |
+
+与 `error` 事件同一分工（见 5.4.2）：正文文案唯一来源是服务端 `message`，客户端不抄文案表。
+
 实现：`spb_api` 的 `SendMessageResult.deferred` / `inboxMessageId`，
 `ChatStreamController` 的 `_trackDeferredEcho` / `_absorbDeferredEcho`。
 

@@ -172,6 +172,46 @@ void main() {
     });
   });
 
+  group('HttpError.serverMessage（面向用户文案提取）', () {
+    test('Map.toString() 形态：带数字的准入文案', () {
+      // 2026-11-22 线上：群工作区超配额，`error` 是诊断串、`message` 才是文案。
+      const e = HttpError(
+        429,
+        'HTTP 429',
+        body:
+            '{error: create turn: workspace disk quota exceeded: group=g1 '
+            'size=625029458 limit=524288000, code: workspace_quota_exceeded, '
+            'message: 群工作区已用 596 MB，超过 500 MB 上限，请清理工作区文件后再发送, '
+            'used_bytes: 625029458, limit_bytes: 524288000}',
+      );
+      expect(e.serverMessage, '群工作区已用 596 MB，超过 500 MB 上限，请清理工作区文件后再发送');
+    });
+
+    test('原始 JSON 串形态', () {
+      const e = HttpError(
+        429,
+        'HTTP 429',
+        body:
+            '{"error":"rate_limited","message":"请求过于频繁，请稍后再试",'
+            '"retry_after":3}',
+      );
+      expect(e.serverMessage, '请求过于频繁，请稍后再试');
+    });
+
+    test('无 message / 空 body → null（调用方回落到本地文案表）', () {
+      expect(
+        const HttpError(
+          429,
+          'x',
+          body: '{error: queued turn quota exceeded}',
+        ).serverMessage,
+        isNull,
+      );
+      expect(const HttpError(429, 'x', body: '').serverMessage, isNull);
+      expect(const HttpError(429, 'x').serverMessage, isNull);
+    });
+  });
+
   group('AuthError 语义', () {
     test('401 / 403 各自命中，且 statusCode 被保留', () {
       expect(const AuthError('会话已失效', statusCode: 401).isUnauthorized, isTrue);

@@ -2349,35 +2349,43 @@ class _ConversationPageState extends State<ConversationPage>
       // 服务端稳定业务码（Go `ceff2f81` 起）：409/429 默认的「HTTP 409」对用户
       // 毫无意义，措辞要与服务端错误语义同义，并给出可行出路。
       if (!mounted) return;
+      // 服务端 `message` 优先（2026-11-22 起准入错误都带它）：它带具体数字，
+      // 如「群工作区已用 596 MB，超过 500 MB 上限，请清理工作区文件后再发送」，
+      // 比下面按 code 的通用句子精确。与 error 事件同一分工：文案唯一来源是服务端。
+      final String? server = e.serverMessage;
       final String detail;
-      switch (e.errorCode) {
-        case 'group_unavailable':
-          // 目标对话已失效（如另一端已归档/不可用），服务端要求重新选对话。
-          detail = '目标对话已失效，请返回列表重新选择对话后发送';
-        case 'group_archived':
-          // 归档 ≠ 不存在：去「已归档」里恢复，而不是重新建对话
-          //（服务端 pipeline 与降级路径都回这个码，chat_stream.go:81/190）。
-          detail = '该对话已归档，请先恢复后再发送';
-        case 'queued_quota_exceeded':
-          // 排队轮次达到上限：等在跑的轮次结束后再发。
-          detail = '排队轮次已达上限，请稍等当前任务完成后再发送';
-        case 'workspace_quota_exceeded':
-          // 工作区空间/文件配额已满，需要清理工作区或联系管理员调整配额。
-          detail = '群工作区已达到空间配额，请清理文件后再发送';
-        case 'quota_account_disabled':
-          detail = '用户账户已停用，请联系管理员';
-        case 'quota_no_entitlement':
-          detail = '尚未获得该资源的使用额度，请充值或联系管理员';
-        case 'quota_exceeded':
-          detail = '用户或群组的资源额度已用尽，请充值、清理文件或联系管理员';
-        case 'group_token_quota_exceeded':
-          detail = '本群 token 配额已用尽，请等待额度周期重置';
-        case 'workspace_usage_reconciling':
-          detail = '正在核对群工作区用量，请稍后重试';
-        case 'token_quota_unavailable':
-          detail = '暂时无法核验本群额度，请稍后重试';
-        default:
-          detail = '发送失败：${e.message}';
+      if (server != null) {
+        detail = server;
+      } else {
+        switch (e.errorCode) {
+          case 'group_unavailable':
+            // 目标对话已失效（如另一端已归档/不可用），服务端要求重新选对话。
+            detail = '目标对话已失效，请返回列表重新选择对话后发送';
+          case 'group_archived':
+            // 归档 ≠ 不存在：去「已归档」里恢复，而不是重新建对话
+            //（服务端 pipeline 与降级路径都回这个码，chat_stream.go:81/190）。
+            detail = '该对话已归档，请先恢复后再发送';
+          case 'queued_quota_exceeded':
+            // 排队轮次达到上限：等在跑的轮次结束后再发。
+            detail = '排队轮次已达上限，请稍等当前任务完成后再发送';
+          case 'workspace_quota_exceeded':
+            // 工作区空间/文件配额已满，需要清理工作区或联系管理员调整配额。
+            detail = '群工作区已达到空间配额，请清理文件后再发送';
+          case 'quota_account_disabled':
+            detail = '用户账户已停用，请联系管理员';
+          case 'quota_no_entitlement':
+            detail = '尚未获得该资源的使用额度，请充值或联系管理员';
+          case 'quota_exceeded':
+            detail = '用户或群组的资源额度已用尽，请充值、清理文件或联系管理员';
+          case 'group_token_quota_exceeded':
+            detail = '本群 token 配额已用尽，请等待额度周期重置';
+          case 'workspace_usage_reconciling':
+            detail = '正在核对群工作区用量，请稍后重试';
+          case 'token_quota_unavailable':
+            detail = '暂时无法核验本群额度，请稍后重试';
+          default:
+            detail = '发送失败：${e.message}';
+        }
       }
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(detail)));

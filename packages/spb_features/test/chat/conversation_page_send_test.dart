@@ -279,6 +279,36 @@ void main() {
 
       expect(find.text('群工作区已达到空间配额，请清理文件后再发送'), findsOneWidget);
     });
+
+    testWidgets('服务端给了 message 时优先用它（带用量数字）', (tester) async {
+      // 2026-11-22：本地文案表只能说「已达到配额」，用户不知道超了多少、
+      // 该删什么。服务端现在在 body 里给 message，客户端必须优先读它。
+      mockTimeline();
+      await startController(tester);
+      adapter.onPost(
+        '/users/usr_1/chat/messages',
+        (server) => server.reply(429, {
+          'error': 'create turn: workspace disk quota exceeded: group=g1',
+          'code': 'workspace_quota_exceeded',
+          'message': '群工作区已用 596 MB，超过 500 MB 上限，请清理工作区文件后再发送',
+          'used_bytes': 625029458,
+          'limit_bytes': 524288000,
+        }),
+        data: Matchers.any,
+      );
+      await pumpPage(tester);
+
+      await tester.enterText(find.byType(TextField), '配额用尽');
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('composer-send')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('群工作区已用 596 MB，超过 500 MB 上限，请清理工作区文件后再发送'),
+        findsOneWidget,
+      );
+      expect(find.text('群工作区已达到空间配额，请清理文件后再发送'), findsNothing);
+    });
   });
 
   group('ConversationPage 停止生成', () {

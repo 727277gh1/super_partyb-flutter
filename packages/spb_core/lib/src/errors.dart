@@ -66,6 +66,40 @@ final class HttpError extends SpbError {
     return bare?.group(1);
   }
 
+  /// 服务端给的**面向用户**文案（响应体顶层 `message`），没有则 null。
+  ///
+  /// ## 为什么需要它
+  ///
+  /// 准入拒绝（`workspace_quota_exceeded` / `queued_quota_exceeded` / …）的
+  /// `error` 字段是**诊断串**（`create turn: workspace disk quota exceeded:
+  /// group=… size=… limit=…`），只有 `message` 才是能展示的一句话，而且它带
+  /// 具体数字（「已用 596 MB，超过 500 MB 上限」）。客户端本地文案表只能给通用
+  /// 句子，拿不到超了多少、该删什么。
+  ///
+  /// 与 `error` 事件 payload 同一分工（见 docs/api-contract.md 5.4.2：正文文案
+  /// 唯一来源是服务端 `message`，客户端不抄文案表），故这里也优先读它。
+  ///
+  /// ## 为什么用正则
+  ///
+  /// [body] 是响应体的字符串预览（Dio 解析后的 Map.toString()，或原始 JSON 串），
+  /// 不是结构化对象（见 [errorCode] 的说明）。两种形态都按宽松正则取。
+  String? get serverMessage {
+    final b = body;
+    if (b == null || b.isEmpty) return null;
+    final json = RegExp(r'"message"\s*:\s*"((?:[^"\\]|\\.)*)"').firstMatch(b);
+    if (json != null) {
+      final v = json.group(1);
+      return (v == null || v.isEmpty) ? null : v;
+    }
+    // Map.toString()：值到下一个 `, <键>:` 或结尾 `}` 为止。服务端文案用全角
+    // 标点，不会与分隔用的半角 `, ` 撞车。
+    final bare = RegExp(
+      r'(?:^|[{,\s])message:\s*(.+?)(?:,\s*[a-zA-Z_]+:|}\s*$)',
+    ).firstMatch(b);
+    final v = bare?.group(1)?.trim();
+    return (v == null || v.isEmpty) ? null : v;
+  }
+
   /// 401：凭证失效，需重新走 OIDC 登录。
   bool get isUnauthorized => statusCode == 401;
 
