@@ -2799,9 +2799,18 @@ class _ConversationPageState extends State<ConversationPage>
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) =>
-          _buildPage(context, constraints.maxWidth),
+    // ## 为什么套一层预览页宿主守卫
+    //
+    // 文件预览压在 **root Navigator** 上，而本页在**分支 Navigator**
+    // （移动端 `StatefulShellRoute`）里。系统返回在 go_router 里可能先落到
+    // 分支的栈顶（= 本页），于是「关预览」的一次返回会把对话也退掉、落到列表。
+    // 见 `agent_file_preview.dart` 里 [AgentFilePreviewHostGuard] 的说明。
+    // 没有预览页时这层守卫完全透明（`canPop: true`）。
+    return AgentFilePreviewHostGuard(
+      child: LayoutBuilder(
+        builder: (context, constraints) =>
+            _buildPage(context, constraints.maxWidth),
+      ),
     );
   }
 

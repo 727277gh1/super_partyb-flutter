@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show scheduleMicrotask, unawaited;
 import 'dart:convert' show utf8;
 import 'dart:typed_data' show Uint8List;
 
@@ -139,8 +139,25 @@ class AgentFilePreviewCallbacks {
 /// 3. **对照与沉浸**：modal 遮罩把聊天压暗，既读不痛快也没法顺手看一眼上下文。
 ///
 /// 页面在 **root Navigator** 上压一层 `MaterialPageRoute`：系统返回键、AppBar
-/// 返回箭头、右上角关闭三者都是 `Navigator.pop`，且**只弹这一层**——对话路由原样
-/// 留在下面，不会因为关闭预览把对话一起退掉。
+/// 返回箭头、右上角关闭三者都走**同一个** `_AgentFilePreviewPageState._dismiss`，
+/// 且**只弹这一层**——对话路由原样留在下面，不会因为关闭预览把对话一起退掉。
+///
+/// ## 为什么「只弹一层」不能只靠 `Navigator.pop`（2026-11 真机回归）
+///
+/// 预览在 root Navigator，宿主（对话页 / 轮次详情弹层）在**分支 Navigator**
+/// （移动端 `StatefulShellRoute.indexedStack`）。系统返回在 go_router 里不是
+/// 直接找 root，而是先试「当前分支 navigator」
+/// （`GoRouterDelegate._findCurrentNavigators`），只靠「shell 之上压了 pageless
+/// route 就 break」这条**实现细节**兜住。判据一旦不成立（go_router 升级、路由
+/// 结构变化、宿主自己也是嵌套 navigator），一次返回会先弹掉宿主再弹预览——用户
+/// 看到的就是「预览完按返回，退回了对话列表，对话也没了」。
+///
+/// 故本文件把这条判据从「哪个 navigator 先被选中」换成「谁在栈顶」：
+/// 1. 三个出口都经 `_AgentFilePreviewPageState._dismiss`，它先验
+///    `ModalRoute.isCurrent`（不在栈顶就什么都不做，退场动画期间的重复点不会
+///    误弹下层）；
+/// 2. 宿主用 [AgentFilePreviewHostGuard] 声明「预览开着时我拒绝被弹掉」，被拒绝
+///    的那次返回转给**预览自己**关自己（见 [_previewDismissers] 的说明）。
 ///
 /// ## 类型判定在打开时就定了
 ///
@@ -167,6 +184,91 @@ Future<void> showAgentFilePreview({
       settings: const RouteSettings(name: 'agent-file-preview'),
     ),
   );
+}
+
+/// 当前打开的预览页的「关掉自己」回调（LIFO：最后一项 = 用户此刻看到的那层）。
+///
+/// ## 为什么需要登记表（2026-11 真机回归：预览返回退到列表）
+///
+/// 见 [showAgentFilePreview] 的「为什么『只弹一层』不能只靠 `Navigator.pop`」。
+/// 一句话：系统返回在 go_router 里可能先落到**宿主**（分支 navigator 的栈顶），
+/// 宿主拒绝被弹掉之后，得有人替它把预览关掉——那就是这里登记的回调。
+///
+/// 用栈而不是单个回调：预览页理论上可以叠层（宿主在预览页里再开一层），栈语义
+/// 天然正确，也不需要额外的计数变量。
+final List<VoidCallback> _previewDismissers = <VoidCallback>[];
+
+/// 打开的预览层数。宿主守卫监听它重建 `PopScope.canPop`。
+final ValueNotifier<int> _previewDepth = ValueNotifier<int>(0);
+
+void _registerPreviewDismisser(VoidCallback dismiss) {
+  _previewDismissers.add(dismiss);
+  _syncPreviewDepth();
+}
+
+void _unregisterPreviewDismisser(VoidCallback dismiss) {
+  if (!_previewDismissers.remove(dismiss)) return;
+  _syncPreviewDepth();
+}
+
+/// 把层数变化推给宿主守卫（[AgentFilePreviewHostGuard]）。
+///
+/// ## 为什么推到微任务而不是同步赋值
+///
+/// 两处调用点都在框架不允许标脏的时刻：注册在预览页的 `initState`（push 的首帧，
+/// 正在 build），注销在 `dispose`（路由拆卸，树已锁）。同步通知会让宿主的
+/// `ValueListenableBuilder` 被要求在 build 期间重建，直接抛断言。
+///
+/// 微任务足够早：返回请求来自独立的平台消息回合（或用户点击），永远晚于它，
+/// 故不存在「预览已开、`canPop` 还是旧值」的窗口。
+void _syncPreviewDepth() {
+  final depth = _previewDismissers.length;
+  if (_previewDepth.value == depth) return;
+  scheduleMicrotask(() => _previewDepth.value = depth);
+}
+
+/// 关掉栈顶的预览页（由 [AgentFilePreviewHostGuard] 在「返回落到宿主」时调用）。
+///
+/// 没有预览页时**什么都不做**：守卫只在层数 > 0 时才接管返回，故这条路径
+/// 不会把「本来就没有预览」的正常返回吃掉。
+void _dismissTopPreview() {
+  if (_previewDismissers.isEmpty) return;
+  _previewDismissers.last();
+}
+
+/// 预览页的**宿主守卫**：预览开着时，宿主拒绝自己被弹掉，并把这次返回转给预览。
+///
+/// 用法：包住「可能打开预览页」的页面根节点（对话页、轮次详情面板）。
+/// 没有预览页时它完全透明（`canPop: true`，与不加本 widget 等价）。
+///
+/// ## 为什么把防线放在宿主而不是预览页
+///
+/// `PopScope` 只对它自己所在的 `ModalRoute` 生效。返回请求若被 go_router 派给
+/// 分支 navigator，被问到的是**宿主**的 route（预览在 root navigator，压根不在
+/// 那条栈上），预览页上的任何拦截都收不到这次请求。故只能在宿主上声明
+/// 「现在不能弹我」——然后由预览自己关自己（`_dismissTopPreview`）。
+class AgentFilePreviewHostGuard extends StatelessWidget {
+  const AgentFilePreviewHostGuard({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: _previewDepth,
+      builder: (context, depth, child) => PopScope(
+        // 只在有预览页时才拦：其余时刻与未包守卫完全一致（不改变既有返回语义）。
+        canPop: depth == 0,
+        onPopInvokedWithResult: (didPop, _) {
+          // didPop 为真 = 没有预览页，这次返回已按原语义弹掉了宿主自身。
+          if (didPop) return;
+          _dismissTopPreview();
+        },
+        child: child!,
+      ),
+      child: child,
+    );
+  }
 }
 
 class _AgentFilePreviewPage extends StatefulWidget {
@@ -204,7 +306,33 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
   @override
   void initState() {
     super.initState();
+    _registerPreviewDismisser(_dismisser);
     _startLoading();
+  }
+
+  @override
+  void dispose() {
+    _unregisterPreviewDismisser(_dismisser);
+    super.dispose();
+  }
+
+  /// 登记给宿主守卫的回调。
+  ///
+  /// 存成字段而不是每次 `_dismiss` 擦一个新闭包：注册与注销必须是**同一个**
+  /// 对象，否则从栈里删不掉（层数永远回不到 0，宿主的返回会永久失效）。
+  late final VoidCallback _dismisser = _dismiss;
+
+  /// 关掉**本页这一层**（三个出口共用）。
+  ///
+  /// 判据是「自己还在栈顶」（`ModalRoute.isCurrent`）：
+  /// - 退场动画期间的重复点、以及“已经被弹掉但还没 dispose”的窗口期，
+  ///   都不会把下面的宿主一起退掉；
+  /// - 预览之上又压了别的东西时，不会误弹那一层。
+  void _dismiss() {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isCurrent) return;
+    Navigator.of(context).pop();
   }
 
   /// 发起取数。external 分支不取数（直接给跳转入口）。
@@ -309,10 +437,15 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
 
     return Scaffold(
       key: const ValueKey('agent-file-preview-page'),
-      // 三个出口同源：系统返回键 / 这个返回箭头 / 右上角 ✕ 都是 `Navigator.pop`，
-      // 都只弹这一层页面——对话路由原样留在下面。
+      // 三个出口同源：系统返回键 / 这个返回箭头 / 右上角 ✕ 都只弹这一层——
+      // 对话路由原样留在下面。两个按钮都走 [_dismiss]（而不是默认的
+      // `maybePop`）：它先验 `ModalRoute.isCurrent`，重复点、退场期间、以及
+      // 「上面又压了别的路由」这三种情况一律丢弃，不会把下层宿主退掉。
       appBar: AppBar(
-        leading: const BackButton(key: ValueKey('agent-file-preview-back')),
+        leading: BackButton(
+          key: const ValueKey('agent-file-preview-back'),
+          onPressed: _dismiss,
+        ),
         titleSpacing: 0,
         title: _header(theme, scheme, kind),
         actions: [
@@ -320,7 +453,7 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
             key: const ValueKey('agent-file-preview-close'),
             icon: const Icon(Icons.close),
             tooltip: '关闭',
-            onPressed: () => Navigator.of(context).maybePop(),
+            onPressed: _dismiss,
           ),
         ],
       ),

@@ -159,33 +159,38 @@ class TurnDetailPanel extends StatelessWidget {
     final theme = Theme.of(context);
     final sorted = sortedEvents;
 
-    return ListView(
-      key: const ValueKey('turn-detail-panel'),
-      padding: SpbSpacing.pagePadding,
-      children: [
-        _meta(context),
-        const SizedBox(height: SpbSpacing.md),
-        _userInput(context, theme),
-        const SizedBox(height: SpbSpacing.md),
-        Text(
-          '事件流（${sorted.length}）',
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: SpbSpacing.sm),
-        if (sorted.isEmpty)
-          _emptyEvents(context, theme)
-        else
-          for (final e in sorted)
-            Padding(
-              // 稳定 key：同一事件的 Element 可被复用，展开态等本地状态不会
-              // 在父级重建时错位到另一条事件上。
-              key: ValueKey('turn-event-${e.eventId}'),
-              padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
-              child: _eventCard(context, e),
+    // 预览页宿主守卫：移动端轮次详情是底部弹层（分支 navigator 的栈顶），
+    // 从它开预览后按返回可能先弹掉本弹层。说明见 `agent_file_preview.dart`
+    // 的 [AgentFilePreviewHostGuard]。无预览时完全透明。
+    return AgentFilePreviewHostGuard(
+      child: ListView(
+        key: const ValueKey('turn-detail-panel'),
+        padding: SpbSpacing.pagePadding,
+        children: [
+          _meta(context),
+          const SizedBox(height: SpbSpacing.md),
+          _userInput(context, theme),
+          const SizedBox(height: SpbSpacing.md),
+          Text(
+            '事件流（${sorted.length}）',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
             ),
-      ],
+          ),
+          const SizedBox(height: SpbSpacing.sm),
+          if (sorted.isEmpty)
+            _emptyEvents(context, theme)
+          else
+            for (final e in sorted)
+              Padding(
+                // 稳定 key：同一事件的 Element 可被复用，展开态等本地状态不会
+                // 在父级重建时错位到另一条事件上。
+                key: ValueKey('turn-event-${e.eventId}'),
+                padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
+                child: _eventCard(context, e),
+              ),
+        ],
+      ),
     );
   }
 

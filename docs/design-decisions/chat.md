@@ -2357,6 +2357,42 @@ spec、`DataTable` 全在小窗里内滚）与 modal 遮罩（把聊天压暗，
 - 未注入能力时不 push（`hasAny` 假 → 找不到 `agent-file-preview-page`）：改成
   「先 push 再判空」会让「点了没反应」的框重新出现。
 
+#### 修：返回请求落到宿主时，宿主拒退（2026-11 真机回归）
+
+**症状**：真机（移动端）预览完按返回，**退回了对话列表，对话也没了**。而组件级
+的「返回语义」三条全绿。
+
+**根因**：预览压在 root Navigator，对话在**分支 Navigator**（`StatefulShellRoute`
+的 tab 栈）。系统返回在 go_router 里先试「当前分支 navigator」
+（`GoRouterDelegate._findCurrentNavigators`），只靠「shell 之上压了 pageless
+route 就 break」这条**实现细节**兜住。判据一旦不成立，被问到的就是**对话页**：
+`maybePop` 弹掉对话、预览仍在 root 栈顶——再按一次退预览，落地就是列表。
+
+一句话：把「只弹一层」寄托在框架/路由库的内部优先级上，是错的。组件级用例的
+宿主与预览页在**同一个** navigator，永远看不到这类缺陷。
+
+**决策**：判据换成「谁在栈顶」，两侧各一道。
+
+| 侧 | 实现 | 作用 |
+|---|---|---|
+| 预览页 | 三个出口共用 `_dismiss` | 先验 `ModalRoute.isCurrent`：不在栈顶就什么都不做（退场动画期间重复点、上面又压了别的路由都不会误弹下层） |
+| 宿主页 | `AgentFilePreviewHostGuard`（对话页 / 轮次详情面板） | 预览开着时 `canPop: false`，把这次返回**转给预览自己**关自己；没有预览时完全透明 |
+
+登记表 `_previewDismissers` 是 **LIFO 栈**（预览理论上可叠层），层数变化经
+**微任务**推给守卫——注册发生在预览页 `initState`（push 首帧）、注销在 `dispose`
+（树已锁），同步通知会让宿主的 `ValueListenableBuilder` 在 build 期间被标脏而抛断言；
+微任务仍早于任何返回请求（那是独立的平台消息回合）。
+
+**反向验证**（都在装配层，走**真实 router**，宿主与预览页分属两层 navigator）：
+
+- `apps/spb_mobile/test/router_agent_file_preview_test.dart`：AppBar 返回 / 系统返回 /
+  **直接对分支 navigator 发 pop**（= 判据失效时 go_router 的行为）→ 都必须「预览没了、
+  对话还在」。第三条把守卫改成 `canPop: true` 即红（实测）——它就是本次回归的现场。
+- 同文件另两条守「守卫不吃返回」：预览关掉后返回仍照常退对话；以及「用例结束时预览
+  还开着」的拆卸路径（层数回不到 0 会让返回永久失效）。
+- `apps/spb_desktop/test/router_agent_file_preview_test.dart`：桌面无分支栈，守
+  AppBar 返回 / 系统返回 / ✕ 三条仍只弹一层（守卫在单 navigator 下是空操作）。
+
 #### 后续（2026-11）：图片两段式 + 预览域可达性预检
 
 页面本身只是容器，两处体验问题在容器之外：
