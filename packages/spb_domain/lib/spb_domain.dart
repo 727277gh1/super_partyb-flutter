@@ -50,6 +50,8 @@ export 'src/confirmation_notification_inbox.dart';
 //   resolveLocalDeliverablePath 等  —— 已同步交付物 → 本地相对路径（打开/定位用，含布局校验）
 //   effectiveCursor               —— 游标与 since_days 合并成 updated_since（纯函数）
 //   SyncScopeConfig               —— 同步范围**持久化形态**（允许空列表）→ toScope()
+//   WorkspaceSyncReviewEntry / WorkspaceSyncReviewsSnapshot / collectWorkspaceSyncReviews
+//                                —— groupsync 待确认同步项的跨 group 聚合（纯逻辑）
 //   SyncSettings / LocalSyncStats —— 设置页的表单聚合形态与本地统计
 //   buildPrunePlan / isGroupId    —— 本地目录清理计划（纯逻辑，可预览）
 //   groupAgents / filterAgentGroups —— Agent 列表按 group_name 分组 + 搜索过滤（纯逻辑）
@@ -127,6 +129,7 @@ export 'src/sync_cursor.dart';
 export 'src/sync_path.dart';
 export 'src/sync_memory.dart';
 export 'src/sync_prune.dart';
+export 'src/workspace_sync_reviews.dart';
 export 'src/outbox.dart';
 export 'src/timeline_cache.dart';
 export 'src/timeline_diagnostics.dart';

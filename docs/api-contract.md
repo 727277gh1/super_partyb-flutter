@@ -248,7 +248,7 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 | 前缀 | 内容 | 注册位置 |
 |---|---|---|
 | `/api/*` | CRUD：agents / habits / api-keys / skills / router-preferences | `internal/server/ext_routes.go` |
-| `/chat/*` | 聊天：groups / turns / confirmations / feedback | `internal/server/chat.go` |
+| `/chat/*` | 聊天：groups / turns / confirmations / feedback / **workspace-sync** | `internal/server/chat.go`、`chat_ext.go` |
 | `/users/:user_id/chat/*` | 用户消息流 + **SSE** | `internal/server/chat_stream.go` |
 | `/me/*` | 跨 group 用户级端点：turns / habits / preferences | `internal/server/router.go` |
 
@@ -708,6 +708,60 @@ turn 与一个回填出来仍在跑的 turn，归约结果**完全一致**
 
 **调用方注意**：`lastTurnRunState` 等查询的 `terminalTurnIds` 参数**不可省**（生产路径）。
 省略时终态信息丢失，会把所有历史 turn 判成可能在跑（有一条测试专门钉住这个陷阱）。
+
+### workspace-sync 待确认项（groupsync 挂起队列）
+
+真源：`super_partyb/apps/go-api/internal/server/workspace_sync_reviews.go` 与
+`internal/workers/groupsync/control.go`（`SyncReview` / `evaluateHoldsLocked`）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/chat/groups/:group_id/workspace-sync/reviews` | 列出本 group 被挂起的文件集合，恒 200 |
+| POST | `/chat/groups/:group_id/workspace-sync/reviews/resolve` | 请求体 `{id, revision, action}`，`action ∈ {sync, ignore}` |
+
+⚠️ 前缀是 **`/chat`**（`router.go` 的 `r.Group("/chat")` → `chat_ext.go` 的
+`registerWorkspaceSyncRoutes`），**不是** `/api/chat`——与确认卡族
+（`/api/chat/groups/:gid/confirmations/*`）分属两棵树，不要「统一」。
+
+**响应是 `{enabled, items}`，不是裸列表**：
+
+- `enabled: false` = 服务端 groupsync worker 未启用 / 未就绪（此时端点仍 200 且 items 为空）。
+  **必须**与「已启用但当前没有待确认项」区分：前者不该展示入口，后者应保持轮询。
+- `items[]` 字段：`id`、`path`、`directory`、`reason`、`file_count`、`total_bytes`、
+  `samples`（最多 5 条，目录级挂起时给出）、`revision`。**不含 `group_id`**——
+  客户端按查询的 group 填。
+
+**挂起原因与阈值**（阈值全在服务端 config，客户端**不复制**这些数字）：
+
+| reason | 触发 | 默认环境变量 |
+|---|---|---|
+| `file_too_large` | 单文件体积 | `GROUPSYNC_MAX_FILE_SIZE_BYTES`（10 MiB） |
+| `too_many_files` | 单目录待传数 | `GROUPSYNC_MAX_BATCH_FILES`（500） |
+| `file_burst` | 窗口内新增数 | `GROUPSYNC_MAX_BURST_FILES`（200） |
+| `batch_too_large` | 单目录累计字节 | `GROUPSYNC_MAX_BATCH_BYTES`（100 MiB） |
+
+未知 `reason` 必须**保留该项**（退化为「需要人工确认后才会同步」），否则服务端
+新增原因就会让文件静默卡住。
+
+**挂起期间文件不会进 UFS**，因此下行同步也永远拉不到——这是「交付物少了文件」
+的根因之一，UI 必须能展示并处理它。
+
+**`revision` 是乐观锁，不是版本号**：它是这批文件快照的 SHA256（key + size + mtime +
+generation）。resolve 返回 **409**（`ErrReviewChanged`）表示集合已变（用户查看期间
+agent 又写了文件），客户端应**刷新列表让用户重新决定**，不能重试旧列表。其余错误码：
+400（`action` 非法或缺字段）、503（文件同步未启用 / worker 未就绪，重试无用）。
+
+**`ignore` 的语义是「写进基线」，不是删除**：文件仍在 workspace，之后即使内容再变也要
+等下一条新改动才重新进入候选（服务端只对「当前快照」放行）。
+
+**没有 SSE 事件**：`chatbus/catalog.go` 没有对应事件，服务端也不为挂起/解除 emit。
+webapp（`WorkspaceSyncReviews.tsx`）与客户端都只能轮询（15 秒）。
+
+客户端落点：`spb_models`（`WorkspaceSyncReview` / `WorkspaceSyncReviewsPage`）→
+`spb_api`（`listWorkspaceSyncReviews` / `resolveWorkspaceSyncReview`）→
+`spb_domain`（`collectWorkspaceSyncReviews`，跨 group 聚合，4 路并发、单 group 失败
+不影响其余项）→ `spb_features`（`WorkspaceSyncReviewsSection`，住设置页「交付物同步」
+标签，无待确认项时整块不渲染）。
 
 ### 独立额度服务拒绝（2026-11）
 

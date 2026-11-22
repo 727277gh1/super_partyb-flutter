@@ -847,6 +847,88 @@ class ChatApi {
     }
   }
 
+  /// `GET /chat/groups/:group_id/workspace-sync/reviews` —— 待确认的同步项。
+  ///
+  /// 这是 **groupsync worker 的挂起队列**，与 `confirmation_required` 确认卡
+  /// 完全无关（后者走 `chat_confirmations` + SSE，见 [resolveConfirmation]）。
+  ///
+  /// ## 什么时候会有待确认项
+  ///
+  /// worker 在派发上传前会按目录/文件统计，命中任一上限就**不派发**并把集合
+  /// 挂起（`control.go` 的 `evaluateHoldsLocked`）：
+  ///
+  /// | reason | 触发条件 | 服务端默认阈值 |
+  /// |---|---|---|
+  /// | `file_too_large` | 单文件体积 | `GROUPSYNC_MAX_FILE_SIZE_BYTES`（10 MiB） |
+  /// | `too_many_files` | 单目录待传数 | `GROUPSYNC_MAX_BATCH_FILES`（500） |
+  /// | `file_burst` | 窗口内新增数 | `GROUPSYNC_MAX_BURST_FILES`（200） |
+  /// | `batch_too_large` | 单目录累计字节 | `GROUPSYNC_MAX_BATCH_BYTES`（100 MiB） |
+  ///
+  /// 阈值可由部署覆盖，故客户端**不复制**这些数字（也不据此预判）——
+  /// 只在拿到 reviews 后如实展示原因。
+  ///
+  /// ## 为什么用户必须看到它
+  ///
+  /// 挂起期间这些文件**不会进 UFS**，于是下行同步也永远拉不到：
+  /// 用户的症状是「我让 agent 生成的报告没出现在交付物里」，而界面上
+  /// 没有任何解释。不接这个端点就等于让文件静默卡死。
+  ///
+  /// ## `enabled: false` 不是错误
+  ///
+  /// worker 未启用 / 尚未就绪时端点恒 200 + 空 items + `enabled: false`
+  /// （`workspace_sync_reviews.go` 的 `listSyncReviews`）。这与「已启用但没有
+  /// 待确认项」必须区分，故返回整页而不是裸列表。
+  ///
+  /// ## 没有任何 SSE 事件
+  ///
+  /// 服务端不为挂起/解除 emit 事件（webapp 同样靠轮询，见
+  /// `WorkspaceSyncReviews.tsx` 的 `refreshInterval: 15000`）。客户端只能定时
+  /// 查询，见 `spb_domain` 的 `collectWorkspaceSyncReviews`。
+  Future<WorkspaceSyncReviewsPage> listWorkspaceSyncReviews(
+    String groupId,
+  ) async {
+    final res = await _get(
+      '/chat/groups/${Uri.encodeComponent(groupId)}/workspace-sync/reviews',
+    );
+    final map = _asMap(res);
+    // 响应恒为对象（`{enabled, items}`）；形状漂移时 _asMap 会抛 ParseError，
+    // 不让它退化成「没有待确认项」——后者会让用户以为文件没被挂起。
+    return WorkspaceSyncReviewsPage.fromJson(map, groupId: groupId);
+  }
+
+  /// `POST /chat/groups/:group_id/workspace-sync/reviews/resolve`
+  ///
+  /// ## 必须带 [revision]（乐观锁）
+  ///
+  /// `revision` 是这批文件快照的 hash。若用户查看期间文件集合变了（agent 又
+  /// 写出了新文件），服务端返回 **409**（`ErrReviewChanged`）——调用方应据此
+  /// **刷新列表**让用户按新集合重新决定，不能重试旧列表（服务端的语义是
+  /// 「只批准当时那一份快照」，重试只会一直 409）。
+  ///
+  /// ## 其他错误码
+  ///
+  /// - **400**：`action` 不是 `sync`/`ignore`，或缺少 `id`/`revision`；
+  /// - **409**：见上（集合已变）；
+  /// - **503**：文件同步未启用 / worker 未就绪 —— 不是暂时性网络故障，
+  ///   重试无用，应如实报给用户。
+  ///
+  /// ## `ignore` 的语义是「写进基线」，不是「删掉」
+  ///
+  /// 服务端把这些文件记入 baseline，之后即使内容再变也要等下一条**新**改动
+  /// 才重新进入候选（`ResolveReview` 的注释：「仅批准/忽略当前快照，不对后来
+  /// 新增的文件永久放行」）。UI 文案不能说成「已删除」。
+  Future<void> resolveWorkspaceSyncReview({
+    required String groupId,
+    required String reviewId,
+    required String revision,
+    required WorkspaceSyncReviewAction action,
+  }) async {
+    await _post(
+      '/chat/groups/${Uri.encodeComponent(groupId)}/workspace-sync/reviews/resolve',
+      body: {'id': reviewId, 'revision': revision, 'action': action.wire},
+    );
+  }
+
   // ==================== 当前用户 ====================
 
   /// `GET /api/auth/me` —— 取当前登录用户。
