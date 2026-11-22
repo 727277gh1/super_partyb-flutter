@@ -3148,6 +3148,10 @@ class _SettingsPage extends ConsumerWidget {
       runSync: ref.watch(runSyncActionProvider),
       scanDirtyFiles: ref.watch(scanDirtyFilesActionProvider),
       uploadChanges: ref.watch(uploadChangesActionProvider),
+      // 待确认同步项：服务端 groupsync 把超限文件挂起后，这里是唯一的解释与
+      // 处理入口（无 SSE 事件，区块自己轮询）。
+      loadSyncReviews: ref.watch(loadSyncReviewsActionProvider),
+      resolveSyncReview: ref.watch(resolveSyncReviewActionProvider),
       // 退出登录：清凭证 → 回登录页。
       //
       // ## 显式 `go(login)` 是「双保险」，路由守卫已能兜住

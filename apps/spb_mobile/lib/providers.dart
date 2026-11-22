@@ -2131,6 +2131,52 @@ final uploadChangesActionProvider = Provider<UploadChangesAction>((ref) {
   };
 });
 
+// ==================== 待确认同步项（groupsync 挂起队列）====================
+//
+// 与桌面端同名同构（服务端只有按 group 的端点、且无 SSE 事件，见桌面端
+// `loadSyncReviewsActionProvider` 的说明）。
+
+/// 拉取待确认同步项（跨 group 聚合）。
+final loadSyncReviewsActionProvider = Provider<LoadSyncReviewsAction>((ref) {
+  return () async {
+    final settings = await ref.read(loadSyncSettingsProvider)();
+    final api = ref.read(chatApiProvider);
+    final scope = settings.scope;
+
+    final all = await api.listGroups(limit: 200);
+    final titles = {for (final g in all) g.id: g.title};
+
+    final groups = scope.allGroups
+        ? [
+            for (final g in all)
+              WorkspaceSyncReviewGroup(id: g.id, title: g.title),
+          ]
+        : [
+            for (final id in scope.groupIds)
+              WorkspaceSyncReviewGroup(id: id, title: titles[id] ?? ''),
+          ];
+
+    return collectWorkspaceSyncReviews(
+      groups: groups,
+      fetch: api.listWorkspaceSyncReviews,
+    );
+  };
+});
+
+/// 处理一条待确认项（同步 / 忽略）。
+final resolveSyncReviewActionProvider = Provider<ResolveSyncReviewAction>((
+  ref,
+) {
+  final api = ref.watch(chatApiProvider);
+  return (WorkspaceSyncReviewEntry entry, WorkspaceSyncReviewAction action) =>
+      api.resolveWorkspaceSyncReview(
+        groupId: entry.groupId,
+        reviewId: entry.review.id,
+        revision: entry.review.revision,
+        action: action,
+      );
+});
+
 // ==================== 设置页 ====================
 
 /// 读取完整的同步设置（表单的初值）。

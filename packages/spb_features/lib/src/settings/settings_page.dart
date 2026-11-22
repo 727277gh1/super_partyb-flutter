@@ -12,6 +12,7 @@ import 'package:spb_ui/spb_ui.dart';
 
 import '../auth/qr_scan.dart';
 import '../sync/sync_run_section.dart';
+import '../sync/workspace_sync_reviews_section.dart';
 import 'notification_subscriptions_card.dart';
 import 'notice_center_card.dart';
 import 'user_preferences_card.dart';
@@ -220,6 +221,8 @@ class SettingsPage extends StatefulWidget {
     this.runSync,
     this.scanDirtyFiles,
     this.uploadChanges,
+    this.loadSyncReviews,
+    this.resolveSyncReview,
     this.initialTab = SettingsTab.general,
     this.onSignOut,
     this.onOpenDirectory,
@@ -330,6 +333,14 @@ class SettingsPage extends StatefulWidget {
 
   /// 回传选中的本地改动。null = 不展示回传入口。
   final UploadChangesAction? uploadChanges;
+
+  /// 拉取 groupsync 待确认同步项（服务端挂起的文件集合）。null = 不展示该区块。
+  ///
+  /// 必须与 [resolveSyncReview] **成对**提供（与 [SyncRunSection] 同一约定）。
+  final LoadSyncReviewsAction? loadSyncReviews;
+
+  /// 处理一条待确认项。null = 不展示该区块。
+  final ResolveSyncReviewAction? resolveSyncReview;
 
   /// 首次展示哪个标签。
   ///
@@ -1668,6 +1679,8 @@ class _SettingsPageState extends State<SettingsPage>
                   hasUnsavedChanges: _dirty,
                   scanDirtyFiles: widget.scanDirtyFiles,
                   uploadChanges: widget.uploadChanges,
+                  loadSyncReviews: widget.loadSyncReviews,
+                  resolveSyncReview: widget.resolveSyncReview,
                 ),
                 const SizedBox(height: SpbSpacing.lg),
               ],

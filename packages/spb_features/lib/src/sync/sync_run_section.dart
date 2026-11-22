@@ -5,6 +5,8 @@ import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_ui/spb_ui.dart';
 
+import 'workspace_sync_reviews_section.dart';
+
 /// 触发一轮同步。
 ///
 /// 返回 [SyncReport]（含逐文件失败项）；**整轮**无法进行时抛 [SpbError]
@@ -85,6 +87,8 @@ class SyncRunSection extends StatefulWidget {
     this.hasUnsavedChanges = false,
     this.scanDirtyFiles,
     this.uploadChanges,
+    this.loadSyncReviews,
+    this.resolveSyncReview,
   });
 
   /// 执行一轮同步。
@@ -117,6 +121,20 @@ class SyncRunSection extends StatefulWidget {
   /// 上传时无列表可选），故 [_SyncRunSectionState] 以 [scanDirtyFiles] 是否为
   /// null 作为整个入口的开关。
   final UploadChangesAction? uploadChanges;
+
+  /// 拉取 groupsync **待确认同步项**（服务端挂起的文件集合）。
+  ///
+  /// null = 不展示该区块（装配层没接这个端点时，不显示一个点了没反应的入口）。
+  ///
+  /// ## 为什么它住在同步区块里
+  ///
+  /// 待确认项解释的正是「为什么某些交付物没同步下来」——与「立即同步」的
+  /// 结果在同一屏，用户才能把「同步成功但少了几个文件」与「这几个文件被
+  /// 服务端挂起等确认」接起来。
+  final LoadSyncReviewsAction? loadSyncReviews;
+
+  /// 处理一条待确认项。必须与 [loadSyncReviews] 成对提供。
+  final ResolveSyncReviewAction? resolveSyncReview;
 
   @override
   State<SyncRunSection> createState() => _SyncRunSectionState();
@@ -329,6 +347,22 @@ class _SyncRunSectionState extends State<SyncRunSection> {
         if (_report != null) ...[
           const SizedBox(height: SpbSpacing.lg),
           _ReportCard(report: _report!),
+        ],
+        // 待确认项：解释「同步完成但少了文件」的那一半。只在装配层两个回调
+        // 都在时渲染（与回传入口同一约定）。
+        //
+        // ⚠️ 设置页用 `Offstage` 保留各标签的 State（换标签不丢草稿/扫描结果），
+        // 因此本区块在其它标签下**仍在挂载中**，它的 15 秒轮询也照跑。这是有意的
+        // 取舍：换成「切走就销毁」会连带丢掉回传清单与同步结果（见设置页那段
+        // 「为什么是一个 ListView + Offstage」的说明）。代价是设置页打开期间每
+        // 15 秒会查一轮（1 次 group 列表 + 每个对话 1 次 reviews）。
+        if (widget.loadSyncReviews != null &&
+            widget.resolveSyncReview != null) ...[
+          const SizedBox(height: SpbSpacing.lg),
+          WorkspaceSyncReviewsSection(
+            load: widget.loadSyncReviews!,
+            resolve: widget.resolveSyncReview!,
+          ),
         ],
         if (_uploadEnabled) ...[
           const SizedBox(height: SpbSpacing.lg),

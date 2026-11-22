@@ -54,6 +54,7 @@
 - [x] 轮次导航刻度条（会话右侧竖置刻度：常驻横杠 + hover 显示各轮问题前 24 字 + 刻度列可滚 + 点击跳转；触屏改开 48dp 列表弹层、窄屏走「更多」菜单，见 [§6.94](design-decisions/chat.md)）：本地自动化回归通过（含面板淡入淡出 / 横杠伸缩的动效用例与「减少动效」降级）；hover 观感、触控板手感与真机触屏点按待复核
 - [x] spec 看板：Table、六类 Chart、响应式 Stack/Grid、状态快照取值（见 [§6.9.4](design-decisions/runtime-and-ops.md)；本地回归与 golden 通过，设备效果待验收）
 - [x] 交付物同步（单向拉取 + 双向回传与冲突物化）
+- [x] groupsync 待确认同步项（单文件超体积 / 单目录超数量或总量 / 短时突增 → 服务端挂起不上传，客户端原本完全没有出口）：`spb_models` 契约 + `spb_api` 两个端点 + `spb_domain` 跨 group 聚合（4 路并发、单 group 失败隔离）+ 设置页「交付物同步」标签的 `WorkspaceSyncReviewsSection`（同步 / 忽略，无 SSE 故 15 秒轮询），见 [契约 §5.2 附](api-contract.md#workspace-sync-待确认项groupsync-挂起队列)；本地自动化回归通过，123 上真实触发一次挂起待复核
 - [x] 自动同步（启动后一次 / 周期 N 分钟，默认关闭；仅桌面端装配，见 [§6.42](design-decisions/sync.md)）
 - [x] 进对话时按需同步（默认关闭；判定命中只提示、不静默下载，见 [§6.43](design-decisions/sync.md)）
 - [x] 设置页（目录 / 范围 / 媒体开关 / 单文件上限 / 本地清理）

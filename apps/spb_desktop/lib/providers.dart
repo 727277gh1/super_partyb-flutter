@@ -2294,6 +2294,70 @@ final uploadChangesActionProvider = Provider<UploadChangesAction>((ref) {
   };
 });
 
+// ==================== 待确认同步项（groupsync 挂起队列）====================
+//
+// 服务端只有**按 group** 的 `GET /chat/groups/:gid/workspace-sync/reviews`，
+// 没有跨 group 聚合端点（对照 `/chat/confirmations` 那个扁平列表），也**不 emit**
+// 任何 SSE 事件。故这里按【同步范围】拼出 group 清单，交给 domain 的
+// `collectWorkspaceSyncReviews` 并发查询，由设置页的区块定时轮询。
+
+/// 拉取待确认同步项（跨 group 聚合）。
+///
+/// ## 为什么每次都重读设置
+///
+/// 范围（全部 / 勾选若干）可能刚被改过。捕获旧值会去查用户已经不关心的
+/// 对话（与 [scanDirtyFilesActionProvider] 同一理由）。
+///
+/// ## 为什么还要额外查一次 group 列表
+///
+/// 两个用途：范围是「全部」时它就是查询清单；范围是「勾选若干」时它是**标题**
+/// 来源（reviews 响应里没有 group 标题，也不含 `group_id`）。勾选但不在列表里的
+/// group（已被删 / 超出分页）用空标题——UI 退化成只显示路径，而不是编造标题。
+///
+/// ⚠️ 已知边界：`listGroups` 一次最多取 200 个对话，故「全部对话」范围下
+/// 第 201 个及以后的对话的待确认项查不到。同步本身没有这个上限（它按 UFS
+/// 前缀枚举），所以这是本功能的覆盖缺口而不是同步缺口——真要补须先有跨 group
+/// 的 reviews 端点，或先分页取全量清单（服务端暂无该端点）。
+final loadSyncReviewsActionProvider = Provider<LoadSyncReviewsAction>((ref) {
+  return () async {
+    final settings = await ref.read(loadSyncSettingsProvider)();
+    final api = ref.read(chatApiProvider);
+    final scope = settings.scope;
+
+    final all = await api.listGroups(limit: 200);
+    final titles = {for (final g in all) g.id: g.title};
+
+    final groups = scope.allGroups
+        ? [
+            for (final g in all)
+              WorkspaceSyncReviewGroup(id: g.id, title: g.title),
+          ]
+        : [
+            for (final id in scope.groupIds)
+              WorkspaceSyncReviewGroup(id: id, title: titles[id] ?? ''),
+          ];
+
+    return collectWorkspaceSyncReviews(
+      groups: groups,
+      fetch: api.listWorkspaceSyncReviews,
+    );
+  };
+});
+
+/// 处理一条待确认项（同步 / 忽略）。
+final resolveSyncReviewActionProvider = Provider<ResolveSyncReviewAction>((
+  ref,
+) {
+  final api = ref.watch(chatApiProvider);
+  return (WorkspaceSyncReviewEntry entry, WorkspaceSyncReviewAction action) =>
+      api.resolveWorkspaceSyncReview(
+        groupId: entry.groupId,
+        reviewId: entry.review.id,
+        revision: entry.review.revision,
+        action: action,
+      );
+});
+
 // ==================== 设置页 ====================
 
 /// 读取完整的同步设置（表单的初值）。

@@ -913,6 +913,9 @@ class _SettingsTab extends ConsumerWidget {
       runSync: ref.watch(runSyncActionProvider),
       scanDirtyFiles: ref.watch(scanDirtyFilesActionProvider),
       uploadChanges: ref.watch(uploadChangesActionProvider),
+      // 待确认同步项（与桌面端同源同构，见桌面对应注释）。
+      loadSyncReviews: ref.watch(loadSyncReviewsActionProvider),
+      resolveSyncReview: ref.watch(resolveSyncReviewActionProvider),
       // 移动端没有托盘/全局快捷键（触屏），恒不展示「桌面集成」区块——
       // 直接传常量，无需为这一个布尔去读平台能力接口。
       desktopInfo: DesktopIntegrationInfo.hidden,
