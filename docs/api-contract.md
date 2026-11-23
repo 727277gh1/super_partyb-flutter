@@ -592,8 +592,10 @@ auto_turn_count, max_auto_turns}`（唯一产出点 `chatgate/goal_gate.go`）�
 **`goal_gate_replan`（2026-11-20）**：同一任务累计占用轮次达阈值时，本轮被换成
 「先诊断规划」的诊断轮。payload `{task_id, rounds, threshold}`，可选
 `{max_rounds_per_task, reason, task_title}`。**落库事件**（`timeline: true`）。
-本仓目前只在 `EventTypes.timelineVisible` 登记（过目录对拍），渲染器未实现，
-归约结果为「未知事件」行——可见而非静默（见 §5.4.1b）。
+本仓渲染为居中窄条提示（`GoalGateReplanItem` → `_GoalGateReplanNotice`，
+key `goal-gate-replan-notice`），文案「任务「<标题>」已占用 N 轮仍未完成，本轮先
+诊断规划是否合理。」；缺标题/缺轮次时退化为「当前任务…多轮」，**不兜底成 0 轮**。
+与 `goal_gate_stopped` 是相反结论（还在跑 vs 已停），故用不同组件与图标。
 
 **任务重试端点（#123 解封入口）**：`POST /chat/goals/:goal_id/tasks/:task_id/retry`，
 body 可选 `{"error_reason": "..."}`（人工备注）。仅 `blocked` / `error_stopped`

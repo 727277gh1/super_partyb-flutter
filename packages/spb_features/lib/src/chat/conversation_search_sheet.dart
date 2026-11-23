@@ -288,6 +288,7 @@ class _HitTile extends StatelessWidget {
     VisualizationItem() => ('报告', Icons.bar_chart),
     GoalProgressItem() => ('目标', Icons.flag_outlined),
     GoalGateStoppedItem() => ('目标', Icons.flag_outlined),
+    GoalGateReplanItem() => ('诊断', Icons.troubleshoot_outlined),
     ScheduleCreatedItem() => ('排程', Icons.schedule_outlined),
     HabitSuggestionItem() => ('习惯', Icons.repeat_outlined),
     HabitAutoRunItem() => ('习惯', Icons.repeat_outlined),

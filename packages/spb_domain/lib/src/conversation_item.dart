@@ -682,6 +682,83 @@ final class ScheduleCreatedItem extends ConversationItem {
       'maxAutoTurns: $maxAutoTurns)';
 }
 
+/// 任务轮次诊断通知（`goal_gate_replan`）。
+///
+/// ## 为什么要有这一条
+///
+/// 同一任务累计占用轮次达阈值时，服务端把本轮换成「先诊断规划」的诊断轮——
+/// 也就是说用户会看到**一轮没有正文推进的回复**。没有这条提示，他只能看到
+/// 「agent 又废话了一轮」，不知道这是平台主动的止损动作。
+///
+/// 与 [GoalGateStoppedItem] 的区别：后者说「已经停了」，本项说「还在跑，但先
+/// 回头审一遍计划」。两者都是「这一轮为什么不像在推进」的凭据，但结论相反，
+/// 故用不同文案与图标（与 webapp `ChatMessageList` 的两张提示卡同构）。
+///
+/// 服务端 payload：`{task_id, rounds, threshold}` + 可选
+/// `{max_rounds_per_task, reason, task_title}`（唯一产出点 `chatgate/goal_gate.go`）。
+final class GoalGateReplanItem extends ConversationItem {
+  const GoalGateReplanItem({
+    required super.id,
+    required super.createdAt,
+    super.turnId,
+    this.taskTitle = '',
+    this.rounds,
+    this.threshold,
+    this.reason = '',
+  });
+
+  /// 任务标题（`payload.task_title`），可为空（服务端不一定带）。
+  final String taskTitle;
+
+  /// 该任务累计已占用的轮次（`payload.rounds`）。
+  final int? rounds;
+
+  /// 触发诊断的轮次阈值（`payload.threshold`）。
+  ///
+  /// 只作诊断信息保留，**不进文案**：阈值来自服务端 config，可能被部署覆盖，
+  /// 写死的数字一旦与线上不一致，用户会以为「它有 bug」（同
+  /// [WorkspaceSyncReview] 不复写阈值的取向）。
+  final int? threshold;
+
+  /// 诊断原因（`payload.reason`）。生产实测可为空（阈值触发不带 reason）。
+  final String reason;
+
+  /// 用户可读文案。
+  ///
+  /// 与 webapp `ChatMessageList` 的 `goalGateReplanNotice` 同一句话，只做了两处
+  /// **不编造**的退化：
+  ///   - 缺 `task_title` 时用「当前任务」，不显示占位符 `—`（webapp 那边为对齐
+  ///     i18n 插值用了 `—`，这里没有插值约束）；
+  ///   - 缺 `rounds`（或 ≤0）时用「多轮」，**不兜底成 0 轮**——「占用 0 轮」是
+  ///     一句自相矛盾的话，而轮次数正是这条提示唯一的量化依据。
+  String get userText {
+    final title = taskTitle.trim().isEmpty ? '当前任务' : '任务「${taskTitle.trim()}」';
+    final count = rounds;
+    final used = count != null && count > 0 ? '已占用 $count 轮仍未完成' : '已占用多轮仍未完成';
+    return '$title$used，本轮先诊断规划是否合理。';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is GoalGateReplanItem &&
+      other.id == id &&
+      other.createdAt == createdAt &&
+      other.turnId == turnId &&
+      other.taskTitle == taskTitle &&
+      other.rounds == rounds &&
+      other.threshold == threshold &&
+      other.reason == reason;
+
+  @override
+  int get hashCode =>
+      Object.hash(id, createdAt, turnId, taskTitle, rounds, threshold, reason);
+
+  @override
+  String toString() =>
+      'GoalGateReplanItem(id: $id, taskTitle: $taskTitle, rounds: $rounds, '
+      'threshold: $threshold, reason: $reason)';
+}
+
 /// 习惯候选建议卡（`habit_suggestion_created` / `habit_suggestion_resolved`）。
 ///
 /// ## 为什么归约层要处理它（而非静默丢弃）

@@ -282,6 +282,59 @@ void main() {
     });
   });
 
+  group('ConversationPage 任务轮次诊断（goal_gate_replan）', () {
+    // 这一条此前根本没渲染：事件既没登记、也没有归约 case，落 default 被丢弃。
+    // 用户看到「一轮没有正文推进的回复」时无从判断那是平台主动止损。
+    testWidgets('渲染诊断提示，文案与 webapp 同构', (tester) async {
+      mockTimeline();
+      await startController(tester);
+      await pumpPage(tester);
+
+      await pushEvent(
+        tester,
+        EventTypes.goalGateReplan,
+        sseEvent(
+          'goal_gate_replan',
+          id: 'evt_gate_replan',
+          payload: {
+            'task_id': 'task_1',
+            'rounds': 5,
+            'threshold': 4,
+            'task_title': '整理季度报表',
+          },
+        ),
+      );
+
+      expect(
+        find.byKey(const ValueKey('goal-gate-replan-notice')),
+        findsOneWidget,
+        reason: 'goal_gate_replan 必须渲染（此前落到 default 被静默丢弃）',
+      );
+      expect(find.text('任务「整理季度报表」已占用 5 轮仍未完成，本轮先诊断规划是否合理。'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('与「已停止」用的是两个组件（结论相反，不能共用样式）', (tester) async {
+      mockTimeline();
+      await startController(tester);
+      await pumpPage(tester);
+
+      await pushEvent(
+        tester,
+        EventTypes.goalGateReplan,
+        sseEvent('goal_gate_replan', id: 'evt_replan', payload: {'rounds': 3}),
+      );
+      expect(
+        find.byKey(const ValueKey('goal-gate-replan-notice')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('goal-gate-stopped-notice')),
+        findsNothing,
+      );
+    });
+  });
+
   group('ConversationPage 自动续跑排程（schedule_created）', () {
     testWidgets('窄屏完整渲染「自动实现目标」的执行时间与轮次进度', (tester) async {
       await tester.binding.setSurfaceSize(const Size(320, 800));

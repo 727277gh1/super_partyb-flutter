@@ -861,6 +861,25 @@ class EventReducer {
             ),
           );
 
+        case EventTypes.goalGateReplan:
+          // 任务轮次诊断通知：同一任务占用轮次达阈值，本轮改成「先诊断规划」。
+          //
+          // 此前它既在 `EventTypes.timelineVisible` 之外、也没有 case，直接落到
+          // `default:` 被静默丢弃——用户只看到一轮没有正文推进的回复，无从知道
+          // 那是平台主动止损。字段缺失时仍**照常产出**：文案退化为「已占用多轮」
+          // 而不是编造 0 轮（见 [GoalGateReplanItem.userText]）。
+          items.add(
+            GoalGateReplanItem(
+              id: ev.eventId,
+              createdAt: ev.createdAt,
+              turnId: ev.turnId,
+              taskTitle: ev.payload?['task_title']?.toString() ?? '',
+              rounds: _intOrNull(ev.payload?['rounds']),
+              threshold: _intOrNull(ev.payload?['threshold']),
+              reason: ev.payload?['reason']?.toString() ?? '',
+            ),
+          );
+
         case EventTypes.scheduleCreated:
           // 自动续跑已排程（Goal Gate 即将继续）。
           //

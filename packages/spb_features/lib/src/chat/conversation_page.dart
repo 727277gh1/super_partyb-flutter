@@ -3629,6 +3629,7 @@ class _ConversationPageState extends State<ConversationPage>
     // switched=true」的行（页面看不到 switched，归约层凭它放行）。
     RoutingNoticeItem(:final reason) => _RoutingNotice(reason: reason),
     GoalGateStoppedItem() => _GoalGateStoppedNotice(item: item),
+    GoalGateReplanItem() => _GoalGateReplanNotice(item: item),
     ScheduleCreatedItem() => _ScheduleCreatedNotice(item: item),
     DiagnosticNoticeItem() => _DiagnosticNotice(item: item),
     ErrorItem(
@@ -4546,6 +4547,62 @@ class _GoalGateStoppedNotice extends StatelessWidget {
               style: SpbType.listMeta(textTheme)
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 任务轮次诊断提示（`goal_gate_replan`）。
+///
+/// ## 为什么和「已停止」分开一个组件
+///
+/// [_GoalGateStoppedNotice] 说的是「停了，需要人动」，本项说的是「还在跑，但这
+/// 一轮先回头审计划」——**结论相反**。两者会在自动推进过程中交替出现（诊断轮
+/// 之后可能正常续跑，也可能撞上限变停机）。同一样式会让用户把「它还在自己
+/// 折腾」误读成「它停了」，而那恰好是他决定要不要手动介入的瞬间。
+///
+/// ## 为什么用 troubleshoot 图标而不是 info
+///
+/// 「诊断规划」是**检查/排查**语义，troubleshoot（放大镜+扳手）能直接传达；
+/// info 已归 [_DiagnosticNotice]（会话绑定失效），复用会让两种完全不同的事件
+/// 在视觉上撞车。
+///
+/// ## 文案来自领域层
+///
+/// 缺 `task_title` / `rounds` 时的退化规则属领域知识（且要避免「占用 0 轮」这种
+/// 自相矛盾的兜底），故放在 [GoalGateReplanItem.userText]（可无头单测）。
+/// 本组件只负责排版。
+class _GoalGateReplanNotice extends StatelessWidget {
+  const _GoalGateReplanNotice({required this.item});
+
+  final GoalGateReplanItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final textTheme = Theme.of(context).textTheme;
+
+    return Align(
+      alignment: Alignment.center,
+      child: Row(
+        key: const ValueKey('goal-gate-replan-notice'),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.troubleshoot_outlined,
+            size: SpbSpacing.lg,
+            color: scheme.primary,
+          ),
+          const SizedBox(width: SpbSpacing.xs),
+          Flexible(
+            child: Text(
+              item.userText,
+              textAlign: TextAlign.center,
+              style: SpbType.listMeta(textTheme)
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
         ],
       ),
     );

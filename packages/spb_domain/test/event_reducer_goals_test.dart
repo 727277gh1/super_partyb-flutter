@@ -420,6 +420,71 @@ void main() {
   ///
   /// 文案映射必须与 miniapp `goalGateStoppedContent()` 逐条一致，否则同一个
   /// 停止原因在手机与桌面上显示不同结论。
+  /// 任务轮次诊断通知（`goal_gate_replan`）。
+  ///
+  /// ## 这个测试防的是什么
+  ///
+  /// 服务端 `chatbus/catalog.go` 把它声明为 `timeline: true`（落库），但本仓既没
+  /// 在 `EventTypes` 里登记、也没有归约 case：事件落 `default:` 被丢弃，用户只看到
+  /// 一轮没有正文推进的回复，无从知道那是平台的止损动作。目录对拍（
+  /// `event_catalog_test.dart`）能抓到「未登记」，却抓不到「登记了但没人渲染」——
+  /// 归约测试补的就是后者。
+  group('goal_gate_replan → GoalGateReplanItem', () {
+    test('产出诊断项并带轮次数与标题', () {
+      final r = EventReducer.reduce([
+        ev(
+          EventTypes.goalGateReplan,
+          payload: {
+            'task_id': 't1',
+            'rounds': 5,
+            'threshold': 4,
+            'task_title': '整理季度报表',
+          },
+        ),
+      ]);
+
+      expect(r.items, hasLength(1), reason: '事件必须产出可见反馈');
+      final item = r.items.single as GoalGateReplanItem;
+      expect(item.taskTitle, '整理季度报表');
+      expect(item.rounds, 5);
+      expect(item.threshold, 4);
+      expect(item.userText, '任务「整理季度报表」已占用 5 轮仍未完成，本轮先诊断规划是否合理。');
+    });
+
+    test('缺标题/缺轮次时退化，但不编造 0 轮', () {
+      // 「占用 0 轮仍未完成」是自相矛盾的一句话，而轮次数是本提示唯一的量化依据：
+      // 拿不到就只说「多轮」，不编数字。
+      final r = EventReducer.reduce([
+        ev(EventTypes.goalGateReplan, payload: {'task_id': 't1'}),
+      ]);
+      expect(
+        (r.items.single as GoalGateReplanItem).userText,
+        '当前任务已占用多轮仍未完成，本轮先诊断规划是否合理。',
+      );
+
+      final zero = EventReducer.reduce([
+        ev(EventTypes.goalGateReplan, payload: {'rounds': 0}),
+      ]);
+      expect(
+        (zero.items.single as GoalGateReplanItem).userText,
+        '当前任务已占用多轮仍未完成，本轮先诊断规划是否合理。',
+      );
+    });
+
+    test('与「已停止」是不同的项类型（结论相反不能共用渲染）', () {
+      final r = EventReducer.reduce([
+        ev(EventTypes.goalGateReplan, payload: {'rounds': 3}),
+        ev(
+          EventTypes.goalGateStopped,
+          payload: {'reason': 'max_auto_turns_reached'},
+        ),
+      ]);
+      expect(r.items, hasLength(2));
+      expect(r.items.whereType<GoalGateReplanItem>(), hasLength(1));
+      expect(r.items.whereType<GoalGateStoppedItem>(), hasLength(1));
+    });
+  });
+
   group('goal_gate_stopped → GoalGateStoppedItem', () {
     test('产出停止项（不再被 default 分支丢弃）', () {
       final r = EventReducer.reduce([
