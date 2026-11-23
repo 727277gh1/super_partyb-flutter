@@ -15,7 +15,7 @@ class ChatSidebarTab {
     required this.label,
     required this.icon,
     required this.content,
-    this.badge = 0,
+    this.badge,
   });
 
   final String label;
@@ -24,10 +24,16 @@ class ChatSidebarTab {
   /// tab 对应的面板 widget。
   final Widget content;
 
-  /// 徽标计数。<= 0 时不显示徽标。
+  /// 徽标文案（null / 空串 = 不显示徽标）。
   ///
   /// 用于「待办」这类有未处理数量的 tab——用户一眼能看到「有东西在等我」。
-  final int badge;
+  ///
+  /// ## 为什么是 String 而不是 int
+  ///
+  /// 待办有两个来源，**分别计数**：对话确认卡（阻塞）与工作区同步事项
+  /// （不阻塞）。相加会虚报「有 4 件事在等我」，实际只有 3 件必须处理，
+  /// 故展示成 `3+1`（判据在 `spb_domain` 的 `todoBadgeLabel`，两端共用一份）。
+  final String? badge;
 
   @override
   bool operator ==(Object other) =>
@@ -212,7 +218,8 @@ class _ChatSidebarState extends State<ChatSidebar> {
         children: List.generate(widget.tabs.length, (i) {
           final tab = widget.tabs[i];
           final selected = i == _index;
-          final showBadge = tab.badge > 0;
+          final badge = tab.badge;
+          final showBadge = badge != null && badge.isNotEmpty;
 
           return Semantics(
             selected: selected,
@@ -261,7 +268,7 @@ class _ChatSidebarState extends State<ChatSidebar> {
                     ),
                     if (showBadge) ...[
                       const SizedBox(width: SpbSpacing.xs),
-                      _badge(tab.badge, scheme),
+                      _badge(badge, scheme),
                     ],
                   ],
                 ),
@@ -273,7 +280,7 @@ class _ChatSidebarState extends State<ChatSidebar> {
     );
   }
 
-  Widget _badge(int count, ColorScheme scheme) {
+  Widget _badge(String label, ColorScheme scheme) {
     return Container(
       padding: const EdgeInsets.symmetric(
         horizontal: SpbSpacing.xs,
@@ -285,7 +292,7 @@ class _ChatSidebarState extends State<ChatSidebar> {
       ),
       constraints: const BoxConstraints(minWidth: SpbSpacing.lg),
       child: Text(
-        '$count',
+        label,
         textAlign: TextAlign.center,
         // 角标数字走 SpbType.badgeCount（11px + 零字距）：曾硬编码
         // fontSize: 10，是全应用最小的字却放在最需要被看见的未读数上。

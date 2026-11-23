@@ -36,6 +36,7 @@ class GroupTodosPanel extends StatefulWidget {
     this.emptyHint = '没有待处理的确认',
     this.showHeader = true,
     this.reloadKey,
+    this.syncSection,
   });
 
   /// 按轮次分组的对话项（由 `groupItemsByTurn` 产出，最新轮次在前）。
@@ -57,6 +58,17 @@ class GroupTodosPanel extends StatefulWidget {
 
   /// 切换对话时重置展开状态（Flutter 会复用本 State）。
   final Object? reloadKey;
+
+  /// 「工作区待处理」分区（由装配层注入 `WorkspaceSyncTodoSection`）。
+  ///
+  /// ## 为什么是注入而不是本组件自己建
+  ///
+  /// 它的数据来自另一条真源（groupsync 挂起队列）与另一套动作（sync/ignore），
+  /// 取数、轮询与 `todo.changed` 失效都在装配层（徽标与面板必须共用同一份数据）。
+  /// 本组件只负责**布局**：把它排在确认卡之前（与 webapp 的分区顺序一致）。
+  ///
+  /// null = 不渲染该分区（装配层没接时，与其它可选注入同一约定）。
+  final Widget? syncSection;
 
   @override
   State<GroupTodosPanel> createState() => _GroupTodosPanelState();
@@ -91,8 +103,11 @@ class _GroupTodosPanelState extends State<GroupTodosPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final turns = _turnsWithTodos;
+    final syncSection = widget.syncSection;
 
-    if (turns.isEmpty) {
+    // 有工作区待处理项时，即使没有确认卡也要把它们渲染出来（否则「文件被挂起」
+    // 这件事在待办面板里就完全不可见）。
+    if (turns.isEmpty && syncSection == null) {
       return Center(
         key: const ValueKey('todos-empty'),
         child: Padding(
@@ -119,14 +134,22 @@ class _GroupTodosPanelState extends State<GroupTodosPanel> {
       );
     }
 
+    // 分区顺序：工作区待处理在上（用户来待办面板就是为了「现在有什么在等我」），
+    // 确认卡按轮次在下（与 webapp 一致）。
+    final leading = syncSection == null ? 0 : 1;
+    final header = widget.showHeader && turns.isNotEmpty ? 1 : 0;
     return ListView.builder(
       key: const ValueKey('todos-list'),
       padding: const EdgeInsets.symmetric(vertical: SpbSpacing.xs),
-      itemCount: turns.length + (widget.showHeader ? 1 : 0),
+      itemCount: leading + header + turns.length,
       itemBuilder: (context, index) {
-        if (widget.showHeader) {
+        if (leading == 1) {
+          if (index == 0) return syncSection!;
+          index -= 1;
+        }
+        if (header == 1) {
           if (index == 0) return _header(context, turns.length);
-          return _turnCard(context, turns[index - 1]);
+          index -= 1;
         }
         return _turnCard(context, turns[index]);
       },

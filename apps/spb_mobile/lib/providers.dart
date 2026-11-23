@@ -2225,6 +2225,55 @@ final resolveSyncReviewActionProvider = Provider<ResolveSyncReviewAction>((
       );
 });
 
+/// 本对话的「待确认同步项」（待办面板的「工作区待处理」分区 + 待办徽标共用）。
+///
+/// ## 为什么由 provider 取数而不是面板自己拉
+///
+/// 两个消费者要**同一份**数据：面板只在被切到的 tab 里才构建
+/// （`ChatSidebar` 惰性加载），而徽标在用户还没打开面板时就必须是对的。
+/// 故取数放在这里，页面 watch 一次，两者读同一个状态。
+///
+/// ## 三条失效来源（都由 [SyncTodoFeed] 负责）
+///
+/// 首拉、15 秒轮询、`todo.changed`（群级通知，只认本 group）。轮询**不删**：
+/// 事件是 Transient，断线/切后台会丢（服务端注释原话：丢失只是晚一轮）。
+///
+/// ## 与设置页那个区块的关系
+///
+/// 设置页的 `WorkspaceSyncReviewsSection` 查的是**同步范围**（跨 group 聚合），
+/// 这里查的是**当前对话**。真源是同一个端点，只是范围不同；两处都保留轮询，
+/// 因为各自的入口可能在不同页面打开。
+///
+/// ## 为什么拆成两个 provider
+///
+/// 数据流（[groupSyncTodoProvider]）给页面渲染；feed 实例本身给「重试」用
+/// ——重拉改成 `invalidate` provider 会让徽标与面板短暂退回「加载中」，
+/// 直接 `feed.refresh()` 不会。
+final groupSyncTodoFeedProvider = Provider.autoDispose
+    .family<SyncTodoFeed, String>((ref, groupId) {
+      final api = ref.watch(chatApiProvider);
+      final changes = ref.watch(todoChangesProvider);
+      final feed = SyncTodoFeed(
+        groupId: groupId,
+        fetch: () => api.listWorkspaceSyncReviews(groupId),
+        todoChanges: changes,
+      );
+      ref.onDispose(() => unawaited(feed.dispose()));
+      // 页面卸载（最后一个监听者消失）→ 立刻停表并退订事件，不等 autoDispose
+      // 的惰性回收：widget 测试在树销毁后立即检查未取消的 Timer，晚一步就红；
+      // 生产上则避免「页面已经不在却还在每 15 秒打一次 HTTP」。
+      ref.onCancel(feed.stop);
+      ref.onResume(() => unawaited(feed.start()));
+      unawaited(feed.start());
+      return feed;
+    });
+
+/// 「工作区待处理」的状态流（被 [groupSyncTodoProvider] 转发给页面）。
+final groupSyncTodoProvider = StreamProvider.autoDispose
+    .family<SyncTodoFeedState, String>((ref, groupId) {
+      return ref.watch(groupSyncTodoFeedProvider(groupId)).changes;
+    });
+
 // ==================== 设置页 ====================
 
 /// 读取完整的同步设置（表单的初值）。

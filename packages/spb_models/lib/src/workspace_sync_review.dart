@@ -107,6 +107,8 @@ class WorkspaceSyncReview {
     this.fileCount = 0,
     this.totalBytes = 0,
     this.samples = const [],
+    this.turnId = '',
+    this.attributionSource = '',
   });
 
   /// 挂起项 id（`file:<groupKey>` 或 `dir:<groupKey>`）。resolve 用它定位。
@@ -136,6 +138,18 @@ class WorkspaceSyncReview {
   /// 快照 hash（乐观锁，见类文档）。
   final String revision;
 
+  /// 扫描时观察到的「正在跑的那一轮」（服务端 `turn_id`，可缺省）。
+  ///
+  /// 只用于**展示**「这批文件来自哪一轮」，**不得**据此判断文件归属：并发多轮、
+  /// 后台对账、用户手动上传等场景服务端一律留空（宁可没归因也不猜，见 Go
+  /// `groupsync/attribution.go`）。空串 = 没有归因，UI 不显示这一行。
+  final String turnId;
+
+  /// 归因来源（服务端 `attribution_source`，如 `scan_running_turn`）。
+  ///
+  /// 仅供排查；客户端不按它分支（新增取值不该让归因消失）。
+  final String attributionSource;
+
   /// 解析一条 item。
   ///
   /// [groupId] 由调用方传入：服务端响应里没有这个字段（见类文档）。
@@ -158,6 +172,8 @@ class WorkspaceSyncReview {
             ]
           : const [],
       revision: (json['revision'] as String?) ?? '',
+      turnId: (json['turn_id'] as String?) ?? '',
+      attributionSource: (json['attribution_source'] as String?) ?? '',
     );
   }
 

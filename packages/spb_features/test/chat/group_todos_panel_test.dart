@@ -43,6 +43,7 @@ void main() {
     Set<String> resolvingIds = const {},
     bool showHeader = true,
     Object? reloadKey,
+    Widget? syncSection,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -53,6 +54,7 @@ void main() {
             resolvingIds: resolvingIds,
             showHeader: showHeader,
             reloadKey: reloadKey,
+            syncSection: syncSection,
           ),
         ),
       ),
@@ -290,6 +292,48 @@ void main() {
       );
 
       expect(find.byType(ConfirmationCard), findsOneWidget, reason: '换对话后折叠重置');
+    });
+  });
+
+  group('工作区待处理分区（syncSection）', () {
+    const sectionKey = ValueKey('fake-sync-section');
+
+    testWidgets('有确认卡时排在确认卡之前（分区顺序固定）', (tester) async {
+      await pumpPanel(
+        tester,
+        turns: [
+          turn('t1', [conf('c1', 't1'), userMsg('t1', '整理周报')]),
+        ],
+        syncSection: const Text('待同步文件', key: sectionKey),
+      );
+
+      expect(find.byKey(sectionKey), findsOneWidget);
+      final sectionY = tester.getTopLeft(find.byKey(sectionKey)).dy;
+      final headerY = tester
+          .getTopLeft(find.byKey(const ValueKey('todo-turn-t1')))
+          .dy;
+      expect(sectionY, lessThan(headerY), reason: '工作区待处理的排序在确认卡之前');
+    });
+
+    testWidgets('只有同步项、没有确认卡时仍渲染（不显示空提示）', (tester) async {
+      await pumpPanel(
+        tester,
+        turns: const [],
+        syncSection: const Text('待同步文件', key: sectionKey),
+      );
+
+      expect(find.byKey(sectionKey), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('todos-empty')),
+        findsNothing,
+        reason: '「没有待处理的确认」只在真的什么都没有时才显示',
+      );
+    });
+
+    testWidgets('未注入时不渲染该分区（旧行为不变）', (tester) async {
+      await pumpPanel(tester, turns: const []);
+
+      expect(find.byKey(sectionKey), findsNothing);
     });
   });
 }

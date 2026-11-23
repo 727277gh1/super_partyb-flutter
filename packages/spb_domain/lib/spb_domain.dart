@@ -129,6 +129,8 @@ export 'src/sync_cursor.dart';
 export 'src/sync_path.dart';
 export 'src/sync_memory.dart';
 export 'src/sync_prune.dart';
+export 'src/sync_todo.dart';
+export 'src/sync_todo_feed.dart';
 export 'src/workspace_sync_reviews.dart';
 export 'src/outbox.dart';
 export 'src/timeline_cache.dart';

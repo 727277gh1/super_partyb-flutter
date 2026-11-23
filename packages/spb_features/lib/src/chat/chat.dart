@@ -54,6 +54,7 @@ export 'group_deliverables_panel.dart';
 export 'group_activity_panel.dart';
 export 'group_gate_panel.dart';
 export 'group_todos_panel.dart';
+export 'workspace_sync_todo_section.dart';
 export 'group_tool_calls_panel.dart';
 export 'map_spec_card.dart';
 export 'markdown_image.dart';

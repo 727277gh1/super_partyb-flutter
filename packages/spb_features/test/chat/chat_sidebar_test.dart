@@ -8,7 +8,7 @@ void main() {
   ChatSidebarTab tab(
     String label, {
     IconData icon = Icons.folder,
-    int badge = 0,
+    String? badge,
     String body = '',
   }) => ChatSidebarTab(
     label: label,
@@ -289,14 +289,27 @@ void main() {
   });
 
   group('徽标', () {
-    testWidgets('badge > 0 时显示计数', (tester) async {
-      await pumpSidebar(tester, tabs: [tab('文件'), tab('待办', badge: 3)]);
+    testWidgets('badge 非空时显示文案', (tester) async {
+      await pumpSidebar(
+        tester,
+        tabs: [
+          tab('文件'),
+          tab('待办', badge: '3'),
+        ],
+      );
 
       expect(find.text('3'), findsOneWidget);
     });
 
-    testWidgets('badge == 0 时不显示徽标', (tester) async {
-      await pumpSidebar(tester, tabs: [tab('文件'), tab('待办', badge: 0)]);
+    testWidgets('两类待办分别计数时显示 3+1（不合并成 4）', (tester) async {
+      await pumpSidebar(tester, tabs: [tab('待办', badge: '3+1')]);
+
+      expect(find.text('3+1'), findsOneWidget);
+      expect(find.text('4'), findsNothing);
+    });
+
+    testWidgets('badge 为 null / 空串时不显示徽标', (tester) async {
+      await pumpSidebar(tester, tabs: [tab('文件'), tab('待办')]);
 
       // 标签本身在，但没有数字徽标。
       expect(find.text('待办'), findsOneWidget);
@@ -304,10 +317,10 @@ void main() {
     });
 
     testWidgets('badge 变化时更新', (tester) async {
-      await pumpSidebar(tester, tabs: [tab('待办', badge: 1)]);
+      await pumpSidebar(tester, tabs: [tab('待办', badge: '1')]);
       expect(find.text('1'), findsOneWidget);
 
-      await pumpSidebar(tester, tabs: [tab('待办', badge: 5)]);
+      await pumpSidebar(tester, tabs: [tab('待办', badge: '5')]);
       expect(find.text('5'), findsOneWidget);
       expect(find.text('1'), findsNothing);
     });

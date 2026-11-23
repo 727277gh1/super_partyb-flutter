@@ -22,6 +22,8 @@ void main() {
     Object? totalBytes = 20 * 1048576,
     Object? samples = const <String>[],
     Object? revision = 'rev1',
+    Object? turnId,
+    Object? attributionSource,
   }) => {
     'id': id,
     'path': path,
@@ -31,9 +33,24 @@ void main() {
     'total_bytes': totalBytes,
     'samples': samples,
     'revision': revision,
+    if (turnId != null) 'turn_id': turnId,
+    if (attributionSource != null) 'attribution_source': attributionSource,
   };
 
   group('WorkspaceSyncReview', () {
+    test('解析扫描时归因（turn_id / attribution_source，可选）', () {
+      final withAttr = WorkspaceSyncReview.fromJson(
+        reviewJson(turnId: 'turn_abc', attributionSource: 'scan_running_turn'),
+      );
+      expect(withAttr.turnId, 'turn_abc');
+      expect(withAttr.attributionSource, 'scan_running_turn');
+
+      // 缺省是常态（并发多轮 / 后台对账 / 用户手动上传时服务端一律留空）。
+      final without = WorkspaceSyncReview.fromJson(reviewJson());
+      expect(without.turnId, isEmpty);
+      expect(without.attributionSource, isEmpty);
+    });
+
     test('解析全部字段（服务端 SyncReview 的 json tag）', () {
       final review = WorkspaceSyncReview.fromJson(
         reviewJson(

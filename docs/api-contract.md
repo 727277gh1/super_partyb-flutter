@@ -809,9 +809,15 @@ payload 只保证 `op`，其余键（`review_id`/`path`/`reason`/`turn_id`）客
 客户端落点：`spb_models`（`WorkspaceSyncReview` / `WorkspaceSyncReviewsPage`）→
 `spb_api`（`listWorkspaceSyncReviews` / `resolveWorkspaceSyncReview`）→
 `spb_domain`（`collectWorkspaceSyncReviews`，跨 group 聚合，4 路并发、单 group 失败
-不影响其余项；`TodoChange` 是 `todo.changed` 的归一化载荷，只是失效通知）
-→ `spb_features`（`WorkspaceSyncReviewsSection`，住设置页「交付物同步」
-标签，无待确认项时整块不渲染）。
+不影响其余项；`TodoChange` 是 `todo.changed` 的归一化载荷，只是失效通知；
+`SyncTodoFeed` / `sync_todo.dart` 是单 group 的取数与待办纯逻辑）→ `spb_features`
+（两个消费面，各自注入数据与动作：`WorkspaceSyncReviewsSection` 住设置页
+「交付物同步」标签（跨 group 范围），`WorkspaceSyncTodoSection` 住对话页待办面板
+的「工作区待处理」分区（本 group），无待确认项时整块不渲染）。
+
+待办徽标**不合并计数**：确认卡阻塞对话、同步事项不阻塞，相加会虚报「有多少事
+在等我」，故显示 `3+1`（判据见 `spb_domain/src/sync_todo.dart` 的
+`todoBadgeLabel`，与 webapp 同一套）。
 
 ### 独立额度服务拒绝（2026-11）
 

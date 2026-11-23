@@ -2146,6 +2146,12 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     // 待办面板按 turn 聚合待确认卡。groupItemsByTurn 是纯函数（领域层），
     // 分组逻辑与侧边栏渲染解耦。
     final turns = groupItemsByTurn(_items);
+    // 本对话的待确认同步项（「工作区待处理」分区 + 待办徽标共用同一份数据）。
+    // 取数住在 provider 里（`groupSyncTodoProvider`）：面板只在被切到的 tab 里
+    // 构建，而徽标在没打开面板时就要是对的。
+    final syncTodo =
+        ref.watch(groupSyncTodoProvider(widget.groupId)).value ??
+        const SyncTodoFeedState(loading: true);
 
     return withHint(
       Row(
@@ -2210,10 +2216,14 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
                       ChatSidebarTab(
                         label: '待办',
                         icon: Icons.checklist_outlined,
-                        // 徽标 = 未解决确认卡数量（用户一眼看出有多少事要处理）。
-                        badge: turns.fold(
-                          0,
-                          (sum, t) => sum + t.pendingConfirmations.length,
+                        // 徽标 = 两类待办**分别计数**（`3+1` 而不是 `4`）：确认卡
+                        // 阻塞对话，同步事项不阻塞，相加会虚报「有多少事在等我」。
+                        badge: todoBadgeLabel(
+                          turns.fold(
+                            0,
+                            (sum, t) => sum + t.pendingConfirmations.length,
+                          ),
+                          syncTodo.enabled ? syncTodo.items.length : 0,
                         ),
                         content: GroupTodosPanel(
                           turns: turns,
@@ -2223,6 +2233,8 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
                           reloadKey: widget.groupId,
                           // tab 标签已命名「待办」，不重复面板标题。
                           showHeader: false,
+                          // 「工作区待处理」分区（groupsync 挂起的文件）。
+                          syncSection: _syncTodoSection(syncTodo),
                         ),
                       ),
                       ChatSidebarTab(
@@ -2346,7 +2358,11 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
                         label: '任务',
                         icon: Icons.flag_outlined,
                         // 徽标 = 未完成任务数（用户一眼看出还剩几件事）。
-                        badge: _unfinishedTaskCount,
+                        // 单一来源，直接转成文案（徽标是 String，见
+                        // `ChatSidebarTab.badge` 的说明：待办要能显示 `3+1`）。
+                        badge: _unfinishedTaskCount > 0
+                            ? '$_unfinishedTaskCount'
+                            : null,
                         content: GoalTasksPanel(
                           // 快照来自 `_group.currentGoal`，而它由 `goal_updated` SSE
                           // 事件实时刷新（见 `_onGoalUpdated`）——本面板不自己轮询。
@@ -2750,6 +2766,39 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     final snapshot = update.snapshot;
     if (snapshot == null) return;
     setState(() => _group = group.withCurrentGoal(snapshot));
+  }
+
+  /// 「工作区待处理」分区（待办面板顶部，与确认卡分区并列）。
+  ///
+  /// 服务端 groupsync 未启用（`enabled: false`）时返回 null：那是「用户无从
+  /// 处理」的状态（worker 没跑），占一块待办面板的位置只会让人以为出了别的问题。
+  ///
+  /// 数据与动作都注入：动作直接调 API（与设置页那个区块共用同一个端点，
+  /// 只是范围从「同步范围」收窄到本对话）。
+  Widget? _syncTodoSection(SyncTodoFeedState state) {
+    if (!state.enabled) return null;
+    return WorkspaceSyncTodoSection(
+      items: state.items,
+      enabled: state.enabled,
+      loading: state.loading,
+      error: state.error,
+      // 重拉而不是重建 provider：后者会让徽标与面板短暂回到「加载中」。
+      onRetry: () =>
+          ref.read(groupSyncTodoFeedProvider(widget.groupId)).refresh(),
+      turnLabels: {
+        for (final t in groupItemsByTurn(_items))
+          if (t.turnId.isNotEmpty && t.userInput.isNotEmpty)
+            t.turnId: t.userInput,
+      },
+      resolve: (review, action) => ref
+          .read(chatApiProvider)
+          .resolveWorkspaceSyncReview(
+            groupId: widget.groupId,
+            reviewId: review.id,
+            revision: review.revision,
+            action: action,
+          ),
+    );
   }
 
   /// 监听 controller.items：更新待办面板数据，并在出现新的 `AgentFileItem`

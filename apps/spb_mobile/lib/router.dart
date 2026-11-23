@@ -1554,6 +1554,9 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
               reloadKey: widget.groupId,
               // 弹层自带拖拽条，不再重复面板标题。
               showHeader: false,
+              // 「工作区待处理」分区：数据来自页面 provider（弹层是独立 route，
+              // 靠 `_todosTick` 哨兵跟随刷新，见 [_bumpOpenSheets]）。
+              syncSection: _syncTodoSection(),
             ),
           ),
         ),
@@ -1564,6 +1567,38 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       _todosTick = null;
       tick.dispose();
     }
+  }
+
+  /// 「工作区待处理」分区（待办弹层顶部，与确认卡分区并列）。
+  ///
+  /// 与桌面端同构（见 `_ChatPage` 在桌面端的同名方法）：groupsync 未启用时
+  /// 返回 null（worker 没跑，用户无从处理）。
+  Widget? _syncTodoSection() {
+    final state =
+        ref.watch(groupSyncTodoProvider(widget.groupId)).value ??
+        const SyncTodoFeedState(loading: true);
+    if (!state.enabled) return null;
+    return WorkspaceSyncTodoSection(
+      items: state.items,
+      enabled: state.enabled,
+      loading: state.loading,
+      error: state.error,
+      onRetry: () =>
+          ref.read(groupSyncTodoFeedProvider(widget.groupId)).refresh(),
+      turnLabels: {
+        for (final t in groupItemsByTurn(_items))
+          if (t.turnId.isNotEmpty && t.userInput.isNotEmpty)
+            t.turnId: t.userInput,
+      },
+      resolve: (review, action) => ref
+          .read(chatApiProvider)
+          .resolveWorkspaceSyncReview(
+            groupId: widget.groupId,
+            reviewId: review.id,
+            revision: review.revision,
+            action: action,
+          ),
+    );
   }
 
   /// 提交确认卡作答。
@@ -1867,6 +1902,14 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   /// 长 Agent 名挤掉标题。菜单仍由页面渲染，才能复用它的对话内搜索状态。
   List<Widget> _appBarActions() {
     final narrow = SpbBreakpoints.isCompact(MediaQuery.sizeOf(context).width);
+    final syncTodo =
+        ref.watch(groupSyncTodoProvider(widget.groupId)).value ??
+        const SyncTodoFeedState(loading: true);
+    // 两类待办**分别计数**（`3+1` 而不是 `4`）：确认卡阻塞对话，同步事项不阻塞。
+    final todoBadge = todoBadgeLabel(
+      _pendingConfirmationCount,
+      syncTodo.enabled ? syncTodo.items.length : 0,
+    );
     return [
       // Agent 切换：
       //
@@ -1931,19 +1974,20 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       // 在等我」（可作答）。两者数据源不同（UFS 远端 vs 时间线归约），且
       // 待办需要 busy 态与写端点，合成一个弹层会让两套交互堆叠。
       //
-      // ## 徽标是「未解决确认卡数」
+      // ## 徽标是「确认卡数 + 同步事项数」，但**不合并**
       //
-      // 它就是弹层里列表的长度，可直接从归约结果算，无需额外请求。为 0 时
-      // 不显示徽标（`isLabelVisible`）——显示一个恒为 0 的徽标会让用户以为
-      // 功能坏了。
+      // 确认卡数来自时间线归约（无需请求），同步事项来自
+      // `groupSyncTodoProvider`（与弹层面板同一份数据）。两者相加会虚报
+      // 「有多少事在等我」（同步事项不阻塞），故显示 `3+1`（判据在
+      // `todoBadgeLabel`，与 webapp 共用一套）。
       //
       // 与交付物同理，**不要求** `_group` 就绪：确认卡来自时间线归约，
       // 与 group 快照无关。
       IconButton(
         key: const ValueKey('open-group-todos'),
-        icon: Badge.count(
-          count: _pendingConfirmationCount,
-          isLabelVisible: _pendingConfirmationCount > 0,
+        icon: Badge(
+          isLabelVisible: todoBadge != null,
+          label: Text(todoBadge ?? ''),
           child: const Icon(Icons.pending_actions_outlined),
         ),
         tooltip: '待办',
