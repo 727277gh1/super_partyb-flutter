@@ -1556,7 +1556,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
               showHeader: false,
               // 「工作区待处理」分区：数据来自页面 provider（弹层是独立 route，
               // 靠 `_todosTick` 哨兵跟随刷新，见 [_bumpOpenSheets]）。
-              syncSection: _syncTodoSection(),
+              syncSection: _syncTodoSection(groupItemsByTurn(_items)),
             ),
           ),
         ),
@@ -1572,12 +1572,15 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   /// 「工作区待处理」分区（待办弹层顶部，与确认卡分区并列）。
   ///
   /// 与桌面端同构（见 `_ChatPage` 在桌面端的同名方法）：groupsync 未启用时
-  /// 返回 null（worker 没跑，用户无从处理）。
-  Widget? _syncTodoSection() {
+  /// 返回 null（worker 没跑，用户无从处理）；**开启但没有挂起文件**同样返回 null
+  /// ——注入一个空区块会让 `GroupTodosPanel` 以为「这块有内容」，从而吞掉
+  /// 「没有待处理的确认」占位，弹层整块变空白（最常见状态）。
+  Widget? _syncTodoSection(List<TurnGroup> turns) {
     final state =
         ref.watch(groupSyncTodoProvider(widget.groupId)).value ??
         const SyncTodoFeedState(loading: true);
     if (!state.enabled) return null;
+    if (state.items.isEmpty && state.error == null) return null;
     return WorkspaceSyncTodoSection(
       items: state.items,
       enabled: state.enabled,
@@ -1585,8 +1588,9 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       error: state.error,
       onRetry: () =>
           ref.read(groupSyncTodoFeedProvider(widget.groupId)).refresh(),
+      // 复用调用方已算好的 turns（不重复分组）。
       turnLabels: {
-        for (final t in groupItemsByTurn(_items))
+        for (final t in turns)
           if (t.turnId.isNotEmpty && t.userInput.isNotEmpty)
             t.turnId: t.userInput,
       },
@@ -2578,6 +2582,13 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
 
     final controller = ref.watch(chatStreamControllerProvider(userId));
     final api = ref.watch(chatApiProvider);
+    // 待确认同步项由 provider 驱动（轮询 + `todo.changed`），**不经过时间线事件**
+    // → 页面 setState 与 [_bumpOpenSheets] 都不会被它触发。而待办弹层是独立
+    // route，页面重建到不了它，于是「弹层开着时又挂起一个文件」会一直看不到。
+    // 这里显式转一次哨兵（与 `_onItemsChanged` 同一手法）。
+    ref.listen(groupSyncTodoProvider(widget.groupId), (_, _) {
+      if (mounted) _bumpOpenSheets();
+    });
 
     return ConversationPage(
       controller: controller,

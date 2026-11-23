@@ -30,6 +30,13 @@ typedef ResolveSyncTodoAction = Future<void> Function(
 /// 失效都由装配层的 `SyncTodoFeed` 负责（徽标与面板必须共用同一份数据，而面板
 /// 只在被切到的 tab 里才构建）。故本组件**不碰** SSE、不碰 Riverpod。
 ///
+/// ## 注入方约定：没有东西可展示时传 null，而不是注入本组件
+///
+/// 本组件在「无待确认项 + 无错误 + 无提示」时渲染 `SizedBox.shrink()`，但宿主
+/// `GroupTodosPanel` 只看「注入了没有」来决定要不要渲染「没有待处理的确认」占位
+/// ——注入一个空区块会让待办面板整块空白（groupsync 开启且本对话无挂起文件时，
+/// 那是最常见的状态）。装配层因此先判 `items.isEmpty && error == null` 再决定。
+///
 /// ## 409 不当失败
 ///
 /// `revision` 是这批文件快照的 hash，用户看列表期间 agent 又写了文件 → 服务端
@@ -118,7 +125,6 @@ class _WorkspaceSyncTodoSectionState extends State<WorkspaceSyncTodoSection> {
       _actionError = null;
     });
 
-    var ok = true;
     try {
       await widget.resolve(review, action);
       if (!mounted) return;
@@ -139,24 +145,23 @@ class _WorkspaceSyncTodoSectionState extends State<WorkspaceSyncTodoSection> {
           _notice = '待处理项已变化，已刷新列表，请重新确认';
         });
       } else {
-        ok = false;
         setState(() => _actionError = e.message);
       }
     } on SpbError catch (e) {
       if (!mounted) return;
-      ok = false;
       setState(() => _actionError = e.message);
     } on Object catch (e) {
       if (!mounted) return;
-      ok = false;
       setState(() => _actionError = '处理失败：$e');
     } finally {
       if (mounted) setState(() => _busyRefId = null);
     }
 
-    // 失败分支**不刷新**：服务端状态没变（503 未启用 / 网络抖动），重拉只会
-    // 用同样的列表盖掉刚设的错误（与设置页区块同一理由）。
-    if (ok && mounted) await widget.onRetry?.call();
+    // **无论成败都重拉**（与 webapp 一致）：真源只有 GET 这一个。
+    // 失败时重拉不会盖掉错误——错误是本组件的 `_actionError`，刷新只换列表；
+    // 反过来，失败后不刷新会让用户在别处（另一台设备 / 设置页）已经处理掉的
+    // 条目继续挂在面板上，直到下一轮 15 秒轮询才消失。
+    if (mounted) await widget.onRetry?.call();
   }
 
   String _pathLabel(WorkspaceSyncReview review) =>
@@ -301,7 +306,7 @@ class _WorkspaceSyncTodoSectionState extends State<WorkspaceSyncTodoSection> {
             const SizedBox(height: 2),
             Text(
               '${review.reason.label} · ${review.fileCount} 个文件 · '
-              '${review.totalMegabytes} MB',
+              '${review.totalMegabytes} MiB',
               style: SpbType.listMeta(theme.textTheme)
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),

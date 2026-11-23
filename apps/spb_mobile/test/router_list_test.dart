@@ -851,6 +851,184 @@ void main() {
     );
   });
 
+  testWidgets('待办弹层：groupsync 开启但本对话无挂起文件时仍显示空态占位', (tester) async {
+    // ## 本用例防的是什么
+    //
+    // `WorkspaceSyncTodoSection` 在「无待确认项」时自己渲染 `SizedBox.shrink()`，
+    // 而 `GroupTodosPanel` 只看「注入了没有」来决定要不要渲染「没有待处理的确认」
+    // 占位。装配层若无条件注入，groupsync 正常开启而本对话没有挂起文件时（最
+    // 常见状态），弹层会整块空白——手机用户会以为入口坏了。
+    //
+    // 桌面端同一路径由 `group_sync_wiring_test.dart` 钉住，两端各测一次是因为
+    // 装配代码是两份（§6.17）。
+    final sse = FakeSseClient();
+    final h = await pumpApp(
+      tester,
+      sseClient: sse,
+      beforePump: (adapter) {
+        adapter.onGet(
+          '/api/auth/me',
+          (server) => server.reply(200, {
+            'id': 'usr_REAL',
+            'email': 'a@b.c',
+            'name': 'Test',
+            'role': 'member',
+            'roles': ['member'],
+            'permissions': <String>[],
+            'status': 'active',
+          }),
+        );
+        adapter.onGet(
+          '/chat/groups/grp_t',
+          (server) => server.reply(200, {
+            'id': 'grp_t',
+            'user_id': 'usr_REAL',
+            'title': '待办测试',
+          }),
+        );
+        adapter.onGet(
+          '/chat/groups/grp_t/timeline',
+          (server) => server.reply(200, {
+            'items': <Map<String, dynamic>>[],
+            'next_before_global_seq': '',
+          }),
+          queryParameters: {'limit': 200},
+        );
+        adapter.onGet(
+          '/users/usr_REAL/chat/messages/pending',
+          (server) => server.reply(200, {'items': <Map<String, dynamic>>[]}),
+          queryParameters: {'group_id': 'grp_t', 'limit': 20},
+        );
+        // worker 在跑（enabled: true），但没有任何挂起文件。
+        adapter.onGet(
+          '/chat/groups/grp_t/workspace-sync/reviews',
+          (server) => server.reply(200, {
+            'enabled': true,
+            'items': <Map<String, dynamic>>[],
+          }),
+        );
+      },
+    );
+
+    h.router.go(SpbRoutes.chat('grp_t'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('open-group-todos')));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('todos-empty')),
+      findsOneWidget,
+      reason: '没有确认卡也没有挂起文件时必须给空态提示，而不是空白弹层',
+    );
+    expect(find.byKey(const ValueKey('sync-todo-section')), findsNothing);
+  });
+
+  testWidgets('待办弹层开着时收到 todo.changed → 弹层立刻出现新的工作区待处理项', (tester) async {
+    // ## 本用例防的是什么
+    //
+    // 待确认同步项由 provider 驱动（15 秒轮询 + `todo.changed`），**不经过**
+    // 时间线事件。而待办弹层是独立 route：页面 `setState` 到不了它，只能靠
+    // `_todosTick` 哨兵重建。此前哨兵只在时间线事件里转，于是「弹层开着时又挂起
+    // 一个文件」要等用户手动关掉重开才看得到（桌面端没这问题——侧边栏在页面树里）。
+    final sse = FakeSseClient();
+    // 真源只有 GET：事件只是失效通知，列表内容以这一份桩为准。
+    var items = <Map<String, dynamic>>[];
+    final h = await pumpApp(
+      tester,
+      sseClient: sse,
+      beforePump: (adapter) {
+        adapter.onGet(
+          '/api/auth/me',
+          (server) => server.reply(200, {
+            'id': 'usr_REAL',
+            'email': 'a@b.c',
+            'name': 'Test',
+            'role': 'member',
+            'roles': ['member'],
+            'permissions': <String>[],
+            'status': 'active',
+          }),
+        );
+        adapter.onGet(
+          '/chat/groups/grp_t',
+          (server) => server.reply(200, {
+            'id': 'grp_t',
+            'user_id': 'usr_REAL',
+            'title': '待办测试',
+          }),
+        );
+        adapter.onGet(
+          '/chat/groups/grp_t/timeline',
+          (server) => server.reply(200, {
+            'items': <Map<String, dynamic>>[],
+            'next_before_global_seq': '',
+          }),
+          queryParameters: {'limit': 200},
+        );
+        adapter.onGet(
+          '/users/usr_REAL/chat/messages/pending',
+          (server) => server.reply(200, {'items': <Map<String, dynamic>>[]}),
+          queryParameters: {'group_id': 'grp_t', 'limit': 20},
+        );
+        adapter.onGet(
+          '/chat/groups/grp_t/workspace-sync/reviews',
+          (server) => server.replyCallback(
+            200,
+            (_) => {'enabled': true, 'items': items},
+          ),
+        );
+      },
+    );
+
+    h.router.go(SpbRoutes.chat('grp_t'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('open-group-todos')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('sync-todo-section')),
+      findsNothing,
+      reason: '前置：此刻还没有挂起文件',
+    );
+
+    // 服务端新挂起一个目录，并发一条失效通知（事件只带 group_id + op）。
+    items = [
+      {
+        'id': 'dir:grp_t:reports',
+        'path': 'reports',
+        'directory': true,
+        'reason': 'too_many_files',
+        'file_count': 620,
+        'total_bytes': 12 * 1048576,
+        'samples': <String>['a.md'],
+        'revision': 'rev1',
+      },
+    ];
+    sse.push('todo.changed', {
+      'eventId': 'evt_todo_1',
+      'eventType': 'todo.changed',
+      'transient': true,
+      'userId': 'usr_REAL',
+      'seq': 3,
+      'createdAt': '2026-01-01T00:00:02Z',
+      'payload': {'group_id': 'grp_t', 'op': 'created'},
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(
+      find.byKey(const ValueKey('sync-todo-section')),
+      findsOneWidget,
+      reason: '弹层开着时收到失效通知就必须重拉并刷新（重建前靠哨兵转一次）',
+    );
+    expect(find.text('reports'), findsOneWidget);
+  });
+
   testWidgets('对话内处理确认后返回列表重新读取角标', (tester) async {
     // 只有列表需要这份计数；对话内处理确认不发列表查询，返回时加载新快照。
     var confirmationRequests = 0;

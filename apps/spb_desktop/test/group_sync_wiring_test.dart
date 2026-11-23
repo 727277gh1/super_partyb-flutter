@@ -68,6 +68,7 @@ void main() {
     RunSyncAction? runFullSync,
     bool mockGroups = false,
     void Function(GroupSyncThrottle)? seedThrottle,
+    void Function(DioAdapter adapter)? extraMocks,
   }) async {
     final harness = await pumpApp(
       tester,
@@ -78,7 +79,10 @@ void main() {
       runGroupSync: runSync,
       runSync: runFullSync,
       seedThrottle: seedThrottle,
-      beforePump: (adapter) => mockChat(adapter, groupId),
+      beforePump: (adapter) {
+        mockChat(adapter, groupId);
+        extraMocks?.call(adapter);
+      },
     );
     // 对话页在 postFrameCallback 里解析 userId → 聚焦 → 判定，需真实轮次。
     await tester.runAsync(
@@ -616,6 +620,113 @@ void main() {
         'grp_1',
         'grp_2',
       ], reason: '在途期间被请求的那一轮必须补跑，否则新对话的探测静默丢失');
+    });
+  });
+
+  group('待办面板的「工作区待处理」分区', () {
+    /// `GET /chat/groups/:gid/workspace-sync/reviews` 的桩。
+    void mockReviews(
+      DioAdapter adapter, {
+      required bool enabled,
+      int items = 0,
+    }) {
+      adapter.onGet(
+        '/chat/groups/$groupId/workspace-sync/reviews',
+        (server) => server.reply(200, {
+          'enabled': enabled,
+          'items': [
+            for (var i = 0; i < items; i++)
+              {
+                'id': 'dir:$groupId:reports$i',
+                'path': 'reports$i',
+                'directory': true,
+                'reason': 'too_many_files',
+                'file_count': 620,
+                'total_bytes': 12 * 1048576,
+                'samples': ['a.md', 'b.md'],
+                'revision': 'rev1',
+              },
+          ],
+        }),
+      );
+    }
+
+    testWidgets('groupsync 开启但没有挂起文件 → 仍显示「没有待处理的确认」占位', (tester) async {
+      // ## 本用例防的是什么（本提交自己踩到的坑）
+      //
+      // `WorkspaceSyncTodoSection` 在「无待确认项」时自己渲染 `SizedBox.shrink()`，
+      // 但 `GroupTodosPanel` 只看「注入了没有」来决定要不要渲染空态占位。装配层
+      // 若无条件注入，groupsync 正常开启而本对话没有挂起文件时（最常见状态），
+      // 待办面板会整块变空白——既没有空态提示，也看不到任何内容。
+      await openChat(
+        tester,
+        extraMocks: (adapter) => mockReviews(adapter, enabled: true),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('toggle-deliverables')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('sidebar-tab-待办')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('todos-empty')),
+        findsOneWidget,
+        reason: '没有确认卡、也没有挂起文件时，必须给出空态提示而不是空白面板',
+      );
+      expect(
+        find.byKey(const ValueKey('sync-todo-section')),
+        findsNothing,
+        reason: '无挂起文件时不渲染「工作区待处理」区块',
+      );
+    });
+
+    testWidgets('groupsync 未启用 → 不渲染分区，也不出现在徽标里', (tester) async {
+      await openChat(
+        tester,
+        extraMocks: (adapter) => mockReviews(adapter, enabled: false, items: 1),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('toggle-deliverables')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('sidebar-tab-待办')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('todos-empty')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('sidebar-tab-待办')),
+          matching: find.text('1'),
+        ),
+        findsNothing,
+        reason: 'worker 没跑时用户无从处理，不该给徽标',
+      );
+    });
+
+    testWidgets('有挂起文件 → 分区渲染且徽标计数（确认卡为 0 → 徽标是 1）', (tester) async {
+      await openChat(
+        tester,
+        extraMocks: (adapter) => mockReviews(adapter, enabled: true, items: 1),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('toggle-deliverables')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('sidebar-tab-待办')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('sync-todo-section')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('sidebar-tab-待办')),
+          matching: find.text('1'),
+        ),
+        findsOneWidget,
+        reason: '只有同步事项时徽标就是它的数量（0 张确认卡不显示 0+1）',
+      );
+      expect(
+        find.byKey(const ValueKey('todos-empty')),
+        findsNothing,
+        reason: '有同步事项时不该再显示「没有待处理的确认」',
+      );
     });
   });
 }

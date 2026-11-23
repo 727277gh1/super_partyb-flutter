@@ -95,7 +95,7 @@ void main() {
     expect(find.byKey(const ValueKey('sync-todo-section')), findsOneWidget);
     expect(find.text('工作区待处理（1）'), findsOneWidget);
     expect(find.text('reports'), findsOneWidget);
-    expect(find.text('待同步文件数量超过单批上限 · 620 个文件 · 12.0 MB'), findsOneWidget);
+    expect(find.text('待同步文件数量超过单批上限 · 620 个文件 · 12.0 MiB'), findsOneWidget);
     expect(find.text('a.md'), findsOneWidget);
     expect(find.text('b.md'), findsOneWidget);
   });
@@ -168,7 +168,7 @@ void main() {
     expect(retries, 1, reason: '409 不该让用户重试旧列表');
   });
 
-  testWidgets('其他失败如实展示为错误，且**不**重拉', (tester) async {
+  testWidgets('其他失败如实展示为错误（仍重拉，错误不丢）', (tester) async {
     var retries = 0;
     await pumpSection(
       tester,
@@ -183,7 +183,9 @@ void main() {
     await tester.pump();
 
     expect(find.text('文件同步未启用'), findsOneWidget);
-    expect(retries, 0, reason: '服务端状态没变，重拉只会用同样的列表盖掉错误');
+    // 成败都重拉（真源只有 GET 一个）：错误是本组件的状态，刷新只换列表。
+    expect(retries, 1, reason: '失败后也要重拉，否则别处已处理掉的条目会挂到下一轮轮询');
+    expect(find.text('文件同步未启用'), findsOneWidget, reason: '重拉不能把动作错误盖成「列表加载完成」');
   });
 
   testWidgets('加载失败时展示错误行并请求重试', (tester) async {

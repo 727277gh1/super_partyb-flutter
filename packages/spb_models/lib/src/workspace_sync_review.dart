@@ -184,7 +184,9 @@ class WorkspaceSyncReview {
     return 0;
   }
 
-  /// 人类可读的体积（MB，一位小数）。
+  /// 人类可读的体积（**MiB**，一位小数；`total_bytes` 按 1048576 折算）。
+  ///
+  /// 文案必须写 MiB：按 2^20 折算却标 MB 会让用户以为阈值比实际小 5%。
   ///
   /// 与 webapp 的 `WorkspaceSyncReviews` 同口径（`total_bytes / 1048576`），
   /// 两端对同一份数据的描述必须一致，否则用户会以为看到的是两件事。

@@ -122,7 +122,7 @@ void main() {
     expect(find.byKey(const ValueKey('sync-reviews-card')), findsOneWidget);
     expect(find.text('reports'), findsOneWidget);
     expect(find.text('待同步文件数量超过单批上限'), findsOneWidget);
-    expect(find.text('620 个文件 · 12.0 MB'), findsOneWidget);
+    expect(find.text('620 个文件 · 12.0 MiB'), findsOneWidget);
     expect(find.text('月度报表'), findsOneWidget);
     // 目录级挂起时列出样本文件名（用户要知道是哪几个文件）。
     expect(find.text('a.md'), findsOneWidget);

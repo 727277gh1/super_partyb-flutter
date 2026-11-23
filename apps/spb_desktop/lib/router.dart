@@ -2234,7 +2234,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
                           // tab 标签已命名「待办」，不重复面板标题。
                           showHeader: false,
                           // 「工作区待处理」分区（groupsync 挂起的文件）。
-                          syncSection: _syncTodoSection(syncTodo),
+                          syncSection: _syncTodoSection(syncTodo, turns),
                         ),
                       ),
                       ChatSidebarTab(
@@ -2775,8 +2775,17 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   ///
   /// 数据与动作都注入：动作直接调 API（与设置页那个区块共用同一个端点，
   /// 只是范围从「同步范围」收窄到本对话）。
-  Widget? _syncTodoSection(SyncTodoFeedState state) {
+  ///
+  /// ## 没有东西可展示时返回 null，而不是注入一个空区块
+  ///
+  /// `WorkspaceSyncTodoSection` 自己会把「无待确认项」渲染成 `SizedBox.shrink()`，
+  /// 但对 `GroupTodosPanel` 而言「注入了 syncSection」就等于「这块有内容」——
+  /// 它据此决定要不要渲染「没有待处理的确认」占位。groupsync 正常开启而本对话
+  /// 没有挂起文件时（**最常见**的状态），注入一个空区块会让待办面板整块变空白。
+  /// 故这里先把空态短路成 null。
+  Widget? _syncTodoSection(SyncTodoFeedState state, List<TurnGroup> turns) {
     if (!state.enabled) return null;
+    if (state.items.isEmpty && state.error == null) return null;
     return WorkspaceSyncTodoSection(
       items: state.items,
       enabled: state.enabled,
@@ -2785,8 +2794,9 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       // 重拉而不是重建 provider：后者会让徽标与面板短暂回到「加载中」。
       onRetry: () =>
           ref.read(groupSyncTodoFeedProvider(widget.groupId)).refresh(),
+      // 复用 build 里已算好的 turns（不重复分组）。
       turnLabels: {
-        for (final t in groupItemsByTurn(_items))
+        for (final t in turns)
           if (t.turnId.isNotEmpty && t.userInput.isNotEmpty)
             t.turnId: t.userInput,
       },

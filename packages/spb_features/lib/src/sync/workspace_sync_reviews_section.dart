@@ -483,9 +483,9 @@ class _ReviewItem extends StatelessWidget {
               ?.copyWith(color: scheme.onSecondaryContainer),
         ),
         Text(
-          // 体积与数量同 webapp 口径（MB 一位小数）：两端对同一份数据的描述
+          // 体积与数量同 webapp 口径（MiB 一位小数）：两端对同一份数据的描述
           // 必须一致，否则用户会以为看到的是两件事。
-          '${review.fileCount} 个文件 · ${review.totalMegabytes} MB',
+          '${review.fileCount} 个文件 · ${review.totalMegabytes} MiB',
           key: ValueKey('sync-review-summary-$id'),
           style: SpbType.listMeta(textTheme)
               ?.copyWith(color: scheme.onSecondaryContainer),
