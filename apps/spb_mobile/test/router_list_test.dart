@@ -1027,6 +1027,17 @@ void main() {
       reason: '弹层开着时收到失效通知就必须重拉并刷新（重建前靠哨兵转一次）',
     );
     expect(find.text('reports'), findsOneWidget);
+
+    // `3+1` 是非加法：手机上只能长按看解释，故 tooltip 必须是解释文案而不是
+    // 干巴巴的「待办」。
+    final todoButton = tester.widget<IconButton>(
+      find.byKey(const ValueKey('open-group-todos')),
+    );
+    expect(
+      todoButton.tooltip,
+      contains('1 项工作区待处理'),
+      reason: '有徽标时 tooltip 要讲清「这 1 项不阻塞对话」，否则 3+1 是谜语',
+    );
   });
 
   testWidgets('对话内处理确认后返回列表重新读取角标', (tester) async {

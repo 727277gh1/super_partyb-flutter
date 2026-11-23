@@ -60,6 +60,7 @@ class SyncTodoFeed {
     required this.fetch,
     this.todoChanges,
     this.pollInterval = const Duration(seconds: 15),
+    this.idlePollInterval = const Duration(seconds: 60),
   });
 
   /// 本 feed 所属 group（用于过滤群级 `todo.changed`）。
@@ -74,12 +75,25 @@ class SyncTodoFeed {
   /// 轮询间隔。`Duration.zero` 表示不轮询（只在 [start] 与事件时拉）。
   final Duration pollInterval;
 
+  /// groupsync **未启用**时的轮询间隔（降频，不是停）。
+  ///
+  /// ## 为什么降频而不是停
+  ///
+  /// `enabled: false` 来自服务端当次配置（worker 没跑），不是「本对话没有待办」。
+  /// 停掉轮询会让「运维打开 groupsync」这个事件永远发现不了——用户得关掉重开
+  /// 对话页；而按 15 秒继续打，等于给每个打开的对话页挂一条永久无效请求。
+  /// 60 秒的粒度足够覆盖「配置变了」这种低频变化，代价可以忽略。
+  ///
+  /// `Duration.zero`（或 ≤ [pollInterval] 的更小值）表示不降频。
+  final Duration idlePollInterval;
+
   final _controller = StreamController<SyncTodoFeedState>.broadcast();
   SyncTodoFeedState _state = const SyncTodoFeedState(loading: true);
   Timer? _timer;
   StreamSubscription<TodoChange>? _sub;
   Future<void>? _inFlight;
   bool _disposed = false;
+  bool _running = false;
 
   /// 状态流：先给当前状态（首帧不闪），随后逐条推送。
   ///
@@ -119,13 +133,10 @@ class SyncTodoFeed {
   /// 而不是等 autoDispose 在下一个微任务里回收。这一条很实在——widget 测试
   /// 在树销毁后**立即**检查「是否有未取消的 Timer」，晚一步就是一片红。
   Future<void> start() async {
-    if (_disposed) return;
+    if (_disposed || _running) return;
+    _running = true;
     _sub ??= todoChanges?.listen(_onTodoChange);
-    if (_timer == null && pollInterval > Duration.zero) {
-      _timer = Timer.periodic(pollInterval, (_) {
-        unawaited(refresh());
-      });
-    }
+    // 先拉一次：`_arm` 要按**首拉**返回的 enabled 决定快/慢节奏，不能瞎猜。
     await refresh();
   }
 
@@ -134,6 +145,7 @@ class SyncTodoFeed {
   /// 为什么要真的退订事件流：另一个页面（设置页）也在订阅同一条
   /// `todo.changed`，这里留着订阅只会在空闲页面上反复触发无谓的 GET。
   void stop() {
+    _running = false;
     _timer?.cancel();
     _timer = null;
     unawaited(_sub?.cancel());
@@ -172,8 +184,31 @@ class SyncTodoFeed {
         );
       } finally {
         _inFlight = null;
+        // 每轮之后重排（而不是 `Timer.periodic`）：间隔取决于本轮返回的
+        // `enabled`，周期定时器改不了自己的周期。
+        _arm();
       }
     }();
+  }
+
+  /// 排下一轮轮询（一次性定时器，自续排）。
+  ///
+  /// 刻意不用 `Timer.periodic`：`enabled` 在一轮与一轮之间会变（运维开关
+  /// groupsync、worker 崩溃后被拉起），而 `periodic` 的周期是构造时钉死的。
+  void _arm() {
+    _timer?.cancel();
+    _timer = null;
+    if (_disposed || !_running) return;
+    final interval = _state.enabled
+        ? pollInterval
+        // 降频只做「更慢」这一件事：调用方给了比 pollInterval 更小的
+        // idlePollInterval 时按快的那条来（不做加速）。
+        : (idlePollInterval > pollInterval ? idlePollInterval : pollInterval);
+    if (interval <= Duration.zero) return;
+    _timer = Timer(interval, () {
+      _timer = null;
+      unawaited(refresh());
+    });
   }
 
   void _emit(SyncTodoFeedState next) {

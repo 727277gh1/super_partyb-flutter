@@ -2225,6 +2225,15 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
                           ),
                           syncTodo.enabled ? syncTodo.items.length : 0,
                         ),
+                        // 徽标是 `3+1` 这种非加法，必须给一句解释（悬停可见、
+                        // 读屏可读），否则用户会把它当「4 件事」。
+                        badgeTooltip: todoBadgeHint(
+                          turns.fold(
+                            0,
+                            (sum, t) => sum + t.pendingConfirmations.length,
+                          ),
+                          syncTodo.enabled ? syncTodo.items.length : 0,
+                        ),
                         content: GroupTodosPanel(
                           turns: turns,
                           onResolveConfirmation: _resolveConfirmation,

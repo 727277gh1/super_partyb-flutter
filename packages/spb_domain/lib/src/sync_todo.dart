@@ -102,6 +102,25 @@ String? todoBadgeLabel(int blocking, int actionable) {
   return '$b+$a';
 }
 
+/// 徽标旁边的解释文案（悬停 / 长按 / 读屏用）：`3+1` 本身没有语义。
+///
+/// ## 为什么必须有它
+///
+/// `3+1` 是**故意的非加法**（确认卡阻塞、同步事项不阻塞，见 [todoBadgeLabel]），
+/// 但用户第一眼看到的只是两个数字。没有一句「3 项要答复、1 项只是文件在等确认」，
+/// 这个徽标就变成谜语——比合并成 `4` 更糟，因为它暗示了一件不存在的事。
+/// 文案同时说明阻塞性差异，用户才知道「可以不理会那 1」。
+///
+/// 返回 null 表示没有徽标（也就没有可解释的东西）。
+String? todoBadgeHint(int blocking, int actionable) {
+  final b = blocking < 0 ? 0 : blocking;
+  final a = actionable < 0 ? 0 : actionable;
+  if (b == 0 && a == 0) return null;
+  if (b == 0) return '$a 项工作区待处理（文件等确认，不影响对话继续）';
+  if (a == 0) return '$b 项待确认（不答复对话不会继续）';
+  return '$b 项待确认（不答复对话不会继续）· $a 项工作区待处理（不影响对话继续）';
+}
+
 /// 归因展示：`title` = 查到了轮次标题；`id` = 只有短 id。
 enum SyncTodoAttributionKind { title, id }
 

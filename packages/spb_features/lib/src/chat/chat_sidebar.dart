@@ -16,6 +16,7 @@ class ChatSidebarTab {
     required this.icon,
     required this.content,
     this.badge,
+    this.badgeTooltip,
   });
 
   final String label;
@@ -35,13 +36,25 @@ class ChatSidebarTab {
   /// 故展示成 `3+1`（判据在 `spb_domain` 的 `todoBadgeLabel`，两端共用一份）。
   final String? badge;
 
+  /// 徽标的解释文案（悬停提示 / 读屏标签）。null = 不提供。
+  ///
+  /// ## 为什么徽标需要讲解
+  ///
+  /// 待办徽标是 `3+1` 这种**非加法**（判据见 `spb_domain` 的 `todoBadgeLabel`）。
+  /// 不带一句解释时用户只会看到两个数字，甚至误以为是「3 加 1 等于 4 件事」。
+  /// 文案由 `todoBadgeHint` 产出，两端共用一份，避免各写一句口径不同的话。
+  final String? badgeTooltip;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is ChatSidebarTab && label == other.label && badge == other.badge;
+      other is ChatSidebarTab &&
+          label == other.label &&
+          badge == other.badge &&
+          badgeTooltip == other.badgeTooltip;
 
   @override
-  int get hashCode => Object.hash(label, badge);
+  int get hashCode => Object.hash(label, badge, badgeTooltip);
 }
 
 /// 对话侧边栏的 tab 容器。
@@ -268,7 +281,7 @@ class _ChatSidebarState extends State<ChatSidebar> {
                     ),
                     if (showBadge) ...[
                       const SizedBox(width: SpbSpacing.xs),
-                      _badge(badge, scheme),
+                      _badge(badge, scheme, tooltip: tab.badgeTooltip),
                     ],
                   ],
                 ),
@@ -280,8 +293,8 @@ class _ChatSidebarState extends State<ChatSidebar> {
     );
   }
 
-  Widget _badge(String label, ColorScheme scheme) {
-    return Container(
+  Widget _badge(String label, ColorScheme scheme, {String? tooltip}) {
+    final badge = Container(
       padding: const EdgeInsets.symmetric(
         horizontal: SpbSpacing.xs,
         vertical: 1,
@@ -300,6 +313,9 @@ class _ChatSidebarState extends State<ChatSidebar> {
             ?.copyWith(color: scheme.onSecondaryContainer),
       ),
     );
+    if (tooltip == null || tooltip.isEmpty) return badge;
+    // Tooltip 同时给出读屏标签：徽标文字本身（`3+1`）对读屏是没有意义的。
+    return Tooltip(message: tooltip, excludeFromSemantics: false, child: badge);
   }
 
   /// tab 内容区。

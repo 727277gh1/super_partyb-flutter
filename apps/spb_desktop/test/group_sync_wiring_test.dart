@@ -727,6 +727,15 @@ void main() {
         findsNothing,
         reason: '有同步事项时不该再显示「没有待处理的确认」',
       );
+      // 徽标是 `1`，但装配层必须同时给出解释（悬停可见）：仅有一个数字时
+      // 用户不知道它阻塞不阻塞对话。
+      final sidebar = tester.widget<ChatSidebar>(find.byType(ChatSidebar));
+      final todoTab = sidebar.tabs.firstWhere((t) => t.label == '待办');
+      expect(
+        todoTab.badgeTooltip,
+        contains('1 项工作区待处理'),
+        reason: '徽标 tooltip 由 todoBadgeHint 产出，装配层别忘了接',
+      );
     });
   });
 }

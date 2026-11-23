@@ -94,6 +94,33 @@ void main() {
     });
   });
 
+  group('todoBadgeHint', () {
+    test('两类都有 → 分别说明并点明阻塞性差异', () {
+      final hint = todoBadgeHint(3, 1);
+
+      expect(hint, contains('3 项待确认'));
+      expect(hint, contains('1 项工作区待处理'));
+      expect(hint, contains('不影响对话继续'), reason: '用户要知道那 1 项可以不理会');
+    });
+
+    test('只有确认卡 → 只解释阻塞那一类', () {
+      expect(todoBadgeHint(3, 0), contains('不答复对话不会继续'));
+      expect(todoBadgeHint(3, 0), isNot(contains('工作区待处理')));
+    });
+
+    test('只有同步事项 → 明说不影响对话', () {
+      final hint = todoBadgeHint(0, 2);
+
+      expect(hint, contains('2 项工作区待处理'));
+      expect(hint, contains('不影响对话继续'));
+    });
+
+    test('没有徽标就没有解释（null，避免空 tooltip）', () {
+      expect(todoBadgeHint(0, 0), isNull);
+      expect(todoBadgeHint(-3, -1), isNull);
+    });
+  });
+
   group('describeSyncTodoAttribution', () {
     const labels = {'turn_abcdef123456': '整理本周周报'};
 

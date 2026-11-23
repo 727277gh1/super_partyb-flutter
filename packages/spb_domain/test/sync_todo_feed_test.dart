@@ -225,4 +225,79 @@ void main() {
     await started;
     expect(feed.state.items, isEmpty);
   });
+
+  test('enabled=false 时降频轮询（不是停）：配好了仍能自动恢复', () async {
+    // ## 本用例防的是什么
+    //
+    // `enabled: false` 是**服务端当次配置**（worker 没跑），不是「本对话没有待办」。
+    // 若因此停掉轮询，「运维打开 groupsync」这件事就永远发现不了（用户得关掉
+    // 重开对话页）；若仍按 15 秒打，等于给每个打开的对话页挂一条永久无效请求。
+    // 故正确行为是降频，并在恢复 enabled 后自己回到快节奏。
+    var calls = 0;
+    final feed = SyncTodoFeed(
+      groupId: 'grp_1',
+      fetch: () async {
+        calls++;
+        // 头两轮未启用，之后启用（模拟运维开关）。
+        return page(['r1'], enabled: calls > 2);
+      },
+      pollInterval: const Duration(milliseconds: 20),
+      idlePollInterval: const Duration(milliseconds: 60),
+    );
+    addTearDown(feed.dispose);
+
+    await feed.start();
+    expect(feed.state.enabled, isFalse);
+
+    // 100ms 内只该有降频的那一次（20ms 快节奏会打 4~5 次）。
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(calls, 2, reason: 'enabled=false 时必须按 idlePollInterval 降频');
+
+    // 再等 200ms：降频又跑两轮 → enabled 变 true → 回到 20ms 快节奏。
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(feed.state.enabled, isTrue);
+    expect(
+      calls,
+      greaterThanOrEqualTo(5),
+      reason: 'enabled 恢复后必须回到 pollInterval，而不是一直卡在降频',
+    );
+  });
+
+  test('enabled=true 时按 pollInterval 轮询（不降频）', () async {
+    var calls = 0;
+    final feed = SyncTodoFeed(
+      groupId: 'grp_1',
+      fetch: () async {
+        calls++;
+        return page(['r1']);
+      },
+      pollInterval: const Duration(milliseconds: 20),
+      idlePollInterval: const Duration(milliseconds: 500),
+    );
+    addTearDown(feed.dispose);
+
+    await feed.start();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(calls, greaterThanOrEqualTo(3), reason: 'enabled=true 走 20ms 快节奏');
+  });
+
+  test('start 幂等：重复调用不会叠加定时器', () async {
+    var calls = 0;
+    final feed = SyncTodoFeed(
+      groupId: 'grp_1',
+      fetch: () async {
+        calls++;
+        return page(['r1']);
+      },
+      pollInterval: const Duration(milliseconds: 50),
+      idlePollInterval: const Duration(seconds: 60),
+    );
+    addTearDown(feed.dispose);
+
+    await feed.start();
+    await feed.start();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+
+    expect(calls, 1, reason: '第二次 start 不该再拉一次');
+  });
 }

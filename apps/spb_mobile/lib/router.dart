@@ -1575,9 +1575,17 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   /// 返回 null（worker 没跑，用户无从处理）；**开启但没有挂起文件**同样返回 null
   /// ——注入一个空区块会让 `GroupTodosPanel` 以为「这块有内容」，从而吞掉
   /// 「没有待处理的确认」占位，弹层整块变空白（最常见状态）。
+  ///
+  /// ## 为什么是 `ref.read` 而不是 `ref.watch`
+  ///
+  /// 本方法在**弹层的** build 里被调用（弹层是独立 route），而 `ref` 属于
+  /// `_ChatPageState`。`watch` 会把依赖登记到页面 element 上：provider 变化时
+  /// 页面重建，弹层却不会跟着重建——看起来「订阅了」，实际拿到的仍是旧值。
+  /// 弹层的刷新由 `_todosTick` 哨兵负责（页面 `ref.listen` 观察同一个 provider
+  /// 后显式转一次，见 `build` 里的说明），故这里只需读当前值。
   Widget? _syncTodoSection(List<TurnGroup> turns) {
     final state =
-        ref.watch(groupSyncTodoProvider(widget.groupId)).value ??
+        ref.read(groupSyncTodoProvider(widget.groupId)).value ??
         const SyncTodoFeedState(loading: true);
     if (!state.enabled) return null;
     if (state.items.isEmpty && state.error == null) return null;
@@ -1910,10 +1918,10 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
         ref.watch(groupSyncTodoProvider(widget.groupId)).value ??
         const SyncTodoFeedState(loading: true);
     // 两类待办**分别计数**（`3+1` 而不是 `4`）：确认卡阻塞对话，同步事项不阻塞。
-    final todoBadge = todoBadgeLabel(
-      _pendingConfirmationCount,
-      syncTodo.enabled ? syncTodo.items.length : 0,
-    );
+    final syncTodoCount = syncTodo.enabled ? syncTodo.items.length : 0;
+    final todoBadge = todoBadgeLabel(_pendingConfirmationCount, syncTodoCount);
+    // `3+1` 是非加法，长按/读屏必须能读到一句解释（见 `todoBadgeHint`）。
+    final todoHint = todoBadgeHint(_pendingConfirmationCount, syncTodoCount);
     return [
       // Agent 切换：
       //
@@ -1994,7 +2002,8 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
           label: Text(todoBadge ?? ''),
           child: const Icon(Icons.pending_actions_outlined),
         ),
-        tooltip: '待办',
+        // 有徽标时把解释文案顶到 tooltip：手机没有悬停，长按是唯一入口。
+        tooltip: todoHint ?? '待办',
         onPressed: _openTodos,
       ),
       // 宽屏：低频入口直接摆出来（与既有行为一致，测试路径不变）。

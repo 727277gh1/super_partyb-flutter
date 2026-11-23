@@ -9,11 +9,13 @@ void main() {
     String label, {
     IconData icon = Icons.folder,
     String? badge,
+    String? badgeTooltip,
     String body = '',
   }) => ChatSidebarTab(
     label: label,
     icon: icon,
     badge: badge,
+    badgeTooltip: badgeTooltip,
     content: Center(child: Text(body.isEmpty ? '$label-content' : body)),
   );
 
@@ -306,6 +308,26 @@ void main() {
 
       expect(find.text('3+1'), findsOneWidget);
       expect(find.text('4'), findsNothing);
+    });
+
+    testWidgets('badgeTooltip 解释了「3+1」的含义（悬停 / 读屏）', (tester) async {
+      // ## 为什么必须钉住
+      //
+      // `3+1` 是**故意的非加法**（确认卡阻塞、同步事项不阻塞）。没有解释文案时
+      // 用户只会看到两个数字，甚至读成「4 件事」——比合并成 4 更糟。
+      const hint = '3 项待确认（不答复对话不会继续）· 1 项工作区待处理（不影响对话继续）';
+      await pumpSidebar(
+        tester,
+        tabs: [tab('待办', badge: '3+1', badgeTooltip: hint)],
+      );
+
+      expect(find.byTooltip(hint), findsOneWidget);
+    });
+
+    testWidgets('没有 badgeTooltip 时不渲染 tooltip（不出现空提示）', (tester) async {
+      await pumpSidebar(tester, tabs: [tab('待办', badge: '3')]);
+
+      expect(find.byType(Tooltip), findsNothing);
     });
 
     testWidgets('badge 为 null / 空串时不显示徽标', (tester) async {
