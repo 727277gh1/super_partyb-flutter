@@ -173,6 +173,14 @@ class ChatStreamController {
   /// 与前面几个通知通道分开：载荷是 [TodoChange]（服务端只保证 `op`），
   /// 消费方是设置页的「待确认同步项」区块（不是列表页/对话页）。
   final _todoChangesController = StreamController<TodoChange>.broadcast();
+
+  /// 「通知表可能变了」的失效信号（无 payload）。
+  ///
+  /// 与 [todoChanges] 同一思路：事件只当**信号**，真源仍是 `GET /me/notices`。
+  /// 为什么值得单独开一条流而不是复用 [executionStatus]：后者只反映「当前聚焦
+  /// 的这轮」，而通知要覆盖**所有群**的轮次终态与确认卡变化（用户正看着 A 群，
+  /// B 群跑完也该立刻弹）。故在 group 过滤之前按类型分流，见 [_onFrame]。
+  final _noticeSignalsController = StreamController<void>.broadcast();
   final _errorController = StreamController<SpbError>.broadcast();
   final _stateController = StreamController<SseState>.broadcast();
 
@@ -547,6 +555,12 @@ class ChatStreamController {
   /// 同样不进 [_buffer]：无 turn、无 `globalSeq`，对时间线没有任何贡献，
   /// 放进去只会多一次全量归约（与 `dispatch_stage` 同一理由）。
   Stream<TodoChange> get todoChanges => _todoChangesController.stream;
+
+  /// 站内通知表可能已变：消费方收到后应**重新拉一次** `/me/notices`。
+  ///
+  /// 只发信号、不带数据——通知的收敛去重与跨端已读都在服务端表里
+  /// （`EventTypes.noticeAffecting` 的注释说明了照 payload 弹横幅会错在哪）。
+  Stream<void> get noticeSignals => _noticeSignalsController.stream;
 
   Stream<SpbError> get errors => _errorController.stream;
 
@@ -2176,6 +2190,30 @@ class ChatStreamController {
       return;
     }
 
+    // 通知表可能变了：只发一个「去拉一次」的信号。
+    //
+    // ## 为什么在 group 过滤**之前**
+    //
+    // SSE 是 user 级订阅，`done` / `confirmation_*` 可能来自任何一个群。按「当前
+    // 聚焦哪个对话」过滤会把「别的对话刚跑完」的通知信号全丢掉——而那恰恰是
+    // 后台横幅最有价值的场景（你正看着 A 群，B 群跑完了）。
+    //
+    // ## 为什么只发信号、不带数据
+    //
+    // 见 `EventTypes.noticeAffecting`：通知要按 `(群, 状态)` 收敛、要跨端已读、
+    // 文案与深链只在服务端 `internal/notify` 一处。照事件弹横幅会同时错三处。
+    //
+    // ## 为什么放在解析成功之后而不是更早
+    //
+    // 这里已经拿到 `ChatEvent`，不必自己再解析一次 frame；而放在 `_onFrame` 最
+    // 前面（只有 eventType 字符串时）会连「载荷坏掉被丢弃」的事件也发信号——
+    // 那类事件服务端多半没写成通知，多发一次拉取纯属浪费。
+    if (EventTypes.noticeAffecting.contains(event.eventType)) {
+      if (!_noticeSignalsController.isClosed) {
+        _noticeSignalsController.add(null);
+      }
+    }
+
     // group 过滤：SSE 是 user 级订阅，会收到其他 group 的事件。
     // 全局模式（_groupId == null）不过滤。
     //
@@ -3069,6 +3107,7 @@ class ChatStreamController {
     await _groupUpdatesController.close();
     await _goalUpdatesController.close();
     await _todoChangesController.close();
+    await _noticeSignalsController.close();
     await _errorController.close();
     await _stateController.close();
     await _usageSummaryController.close();

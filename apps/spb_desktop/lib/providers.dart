@@ -169,6 +169,35 @@ final noticeCenterProvider = Provider.autoDispose<NoticeCenter?>((ref) {
   ref.onCancel(center.stop);
   ref.onResume(center.start);
   center.start();
+
+  // SSE → 通知加速器（§6.111）：轮次终态与确认卡变化到达时立刻拉一次表，
+  // 周期兜底退化成 60 秒。
+  //
+  // ## 为什么在这里订阅而不是页面里
+  //
+  // 通知是**跨群**的：用户看着 A 群，B 群跑完也要立刻弹。页面级的订阅只看得见
+  // 自己那个 group 的事件，且页面不在时就没有订阅——这正是原来只能靠 15 秒轮询
+  // 的原因。
+  //
+  // ## 代价（写下来，别下次又当 bug 改回去）
+  //
+  // 它把 SSE 长连接从「打开对话/设置页时才有」变成「登录期间常驻」。换来的是
+  // 通知延迟从 ≤15 秒降到几百毫秒。连接是 user 级的单条复用流（不是每页一条），
+  // 空闲时只有心跳；若将来要按「前后台」掐连接，改这里的 gate 即可，不要删订阅。
+  //
+  // ## 只发信号，不带数据
+  //
+  // `poke()` 内部仍是 `GET /me/notices`——收敛去重与跨端已读都在服务端的表里
+  // （见 `EventTypes.noticeAffecting` 的注释）。
+  final userId = ref.watch(currentUserIdProvider).value ?? '';
+  if (userId.isNotEmpty) {
+    final stream = ref.watch(chatStreamControllerProvider(userId));
+    // 不 await：provider body 必须同步返回。ensureConnected 幂等。
+    unawaited(stream.ensureConnected());
+    final sub = stream.noticeSignals.listen((_) => center.poke());
+    ref.onDispose(() => unawaited(sub.cancel()));
+  }
+
   return center;
 });
 

@@ -190,4 +190,72 @@ void main() {
     expect(shown, isEmpty);
     expect(store.receipts, isEmpty);
   });
+
+  // ---- 事件加速（SSE `done` / `confirmation_*` → poke）----
+  //
+  // 这三条守的是「SSE 只当加速器」这个决定：poke 只提前同一次拉取，
+  // 事实仍来自 /me/notices（收敛去重与跨端已读都在表里）。
+
+  test('连续 poke 合并成一次拉取（不是每条事件都打一次）', () async {
+    var requests = 0;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path == '/me/notices') requests++;
+          handler.next(options);
+        },
+      ),
+    );
+    center.start();
+    await Future<void>.delayed(
+      center.pokeWindow + const Duration(milliseconds: 200),
+    );
+    final baseline = requests; // start() 自己的首拉
+    center.poke();
+    center.poke();
+    center.poke();
+    await Future<void>.delayed(
+      center.pokeWindow + const Duration(milliseconds: 300),
+    );
+    expect(requests, baseline + 1, reason: '一串 done 只该换算成一次拉取');
+  });
+
+  test('poke 仍是「去拉表」：新通知照服务端文案弹，不解析事件载荷', () async {
+    center.start();
+    await Future<void>.delayed(
+      center.pokeWindow + const Duration(milliseconds: 200),
+    );
+    // start() 的首拉已经按 version 01 弹过一条；改表后 poke 应再弹一条新版。
+    expect(shown, hasLength(1));
+    rows = [notice(version: '02')];
+    center.poke();
+    await Future<void>.delayed(
+      center.pokeWindow + const Duration(milliseconds: 300),
+    );
+    expect(shown, hasLength(2));
+    expect(shown.last.title, '服务端标题');
+    expect(shown.last.payload, '/chat/g1');
+  });
+
+  test('未 start（页面已卸载）时 poke 不发请求', () async {
+    var requests = 0;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path == '/me/notices') requests++;
+          handler.next(options);
+        },
+      ),
+    );
+    center.poke();
+    await Future<void>.delayed(
+      center.pokeWindow + const Duration(milliseconds: 300),
+    );
+    expect(requests, 0, reason: '拉回来的快照无人消费，纯浪费一次往返');
+  });
+
+  test('周期兜底默认 60 秒（事件加速之后前台不必再 15 秒一次）', () {
+    expect(NoticeCenter.defaultInterval, const Duration(seconds: 60));
+    expect(center.interval, NoticeCenter.defaultInterval);
+  });
 }

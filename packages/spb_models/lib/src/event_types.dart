@@ -397,6 +397,34 @@ class EventTypes {
     habitPatternRecalibrated,
   };
 
+  /// 可能改变站内通知表（`owner_notices`）的事件类型——**只作失效信号**。
+  ///
+  /// 消费方是 `NoticeCenter`：收到信号就 `GET /me/notices` 拉一次，
+  /// **绝不从事件 payload 里推导通知内容**。为什么必须这么分工：
+  ///
+  /// - **收敛去重**：服务端按 `(群, 状态)` 做 `dedupe_key`，同一群同一状态只保留
+  ///   最近一条未读、新事件覆盖旧内容（`cmd/server/turn_notify.go` 的注释写明了
+  ///   理由：终态是流水账，一个活跃群一天几十条，直接插行会把确认卡的信号淹掉）。
+  ///   事件是「每轮一条」，照它弹横幅就会把一个群的一整天刷成几十条。
+  /// - **跨端已读**：`read_at` 在表里。你在 webapp 点掉之后本端要撤横幅，事件流
+  ///   里没有这一笔。
+  /// - **文案/深链的唯一来源在服务端**（`internal/notify` 的 `matrix.go`），
+  ///   客户端另拼一份必然漂移，且多端文案会不一致。
+  ///
+  /// 收录标准是「服务端在写 `owner_notices` 的同时会发这条事件」：轮次终态
+  /// （`done` / `error`）与确认卡三种状态（`confirmation_*`）。
+  ///
+  /// ⚠️ **不在本集合里的通知**（`sandbox_suppressed` 等没有对应事件）只能靠
+  /// 周期轮询兜底——这正是「SSE 加速、轮询兜底」而不是「用 SSE 取代轮询」的
+  /// 原因，见 `docs/design-decisions/runtime-and-ops.md` §6.111。
+  static const Set<String> noticeAffecting = {
+    done,
+    error,
+    confirmationRequired,
+    confirmationResolved,
+    confirmationExpired,
+  };
+
   /// 流式增量事件：收到时应「追加」而非「替换」。
   ///
   /// 与权威帧的区分规则见 [ChatEvent.transient]：Transient 的 message/thought
