@@ -66,6 +66,8 @@
 - [x] 工具调用折叠 + 「动态」面板 + 流式进度条（[§6.54](design-decisions/ui.md)：展示层批卡、诊断→动态并两端可见、底部状态条报工具进度）
 - [x] 对话等待提示统一为轮次状态栏：阶段互斥、工具/时长详情按需展开、重复转圈移除（见 [§6.54](design-decisions/ui.md)；本地回归与两端接线验证通过，真机待复核）
 - [x] 全局错误兜底（issue #45：三道防线 + 静默 catch 守卫，见 [§6.24](design-decisions/testing.md)）
+- [x] 移动端首页去掉底部标签栏 + 入口按频率分档（[§6.115](design-decisions/architecture.md)）：新建改 FAB ＋、快速输入/习惯/记忆/设置收进 `≡` 菜单，路由扁平化；两端接线由 `check_wiring_parity.sh` 守
+- [x] 用户记忆页（`/memories`，[§6.116](design-decisions/runtime-and-ops.md)）：`spb_models` 契约 + `MemoryApi` + 两端独立页（筛选/分桶/编辑/归档/恢复），对齐 webapp；不做手动新建
 - [x] 工程卫生批量（issue #47：`.gitattributes` / Dependabot / action pin / 三项严格模式 / release notes 由 `git log` 生成 / `tools/` 清单守卫，见 [§6.26](design-decisions/testing.md)）
 - [x] 移动端：BFF `/chat/miniapp/*` 接入
 - [ ] 移动端 OIDC 登录闭环（IdP 侧已于 2026-11-06 注册 `partyb://oidc/callback`，剩真机回跳验证，见 `docs/mobile-oidc-deeplink.md` §3）

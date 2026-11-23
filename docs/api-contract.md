@@ -247,14 +247,18 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 
 | 前缀 | 内容 | 注册位置 |
 |---|---|---|
-| `/api/*` | CRUD：agents / habits / api-keys / skills / router-preferences | `internal/server/ext_routes.go` |
+| `/api/*` | CRUD：agents / habits / memories / api-keys / skills / router-preferences | `internal/server/ext_routes.go` |
 | `/chat/*` | 聊天：groups / turns / confirmations / feedback / **workspace-sync** | `internal/server/chat.go`、`chat_ext.go` |
 | `/users/:user_id/chat/*` | 用户消息流 + **SSE** | `internal/server/chat_stream.go` |
 | `/me/*` | 跨 group 用户级端点：turns / habits / preferences | `internal/server/router.go` |
 
 > ⚠️ `/api/*` 下**并非全部**都有客户端实现：`api-keys` / `variables` /
-> `memories` / `skills` / `router-preferences` 属管理面，客户端**有意不做**，
-> 见 [§6.9](design-decisions/runtime-and-ops.md)。
+> `skills` / `router-preferences` 属管理面，客户端**有意不做**，见
+> [§6.9](design-decisions/runtime-and-ops.md)。
+>
+> `memories` 曾被列进这张表，2026-11 已接入（`/memories` 页）：`requireScope`
+> 只约束 API Key 分支，登录态（网关注入 `X-User-ID`）不受限，故它属**用户面**。
+> 判据与契约坑见 [§6.116](design-decisions/runtime-and-ops.md)。
 
 ### 5.3 响应格式
 

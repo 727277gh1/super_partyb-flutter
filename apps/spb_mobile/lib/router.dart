@@ -91,11 +91,11 @@ class SpbRoutes {
 
   /// 搜索页（搜消息正文，不是对话标题）。
   ///
-  /// 挂在「对话」标签的导航栈下（与 [chat] 同级），故从搜索结果跳到对话后
+  /// 挂在首页对话栈下（与 [chat] 同级），故从搜索结果跳到对话后
   /// 按返回键回到搜索结果，再返回回到列表——符合移动端的栈语义。
   static const search = '/search';
 
-  /// 跨 group 待确认收件箱（与 search 同挂在「对话」标签下）。
+  /// 跨 group 待确认收件箱（与 search 同挂在首页对话栈下）。
   static const confirmations = '/confirmations';
 
   /// 我的最近轮次。
@@ -103,23 +103,34 @@ class SpbRoutes {
 
   /// 习惯管理（规则列表 + 执行历史）。
   ///
-  /// 与 [myTurns] 同挂在「对话」标签的导航栈下：它们都是**对话的衍生视图**
-  /// （从对话里提取出的轮次/规则），从对话列表进入比从设置进入更符合心智。
+  /// 与 [myTurns] 同挂在「对话」导航栈下：它们都是**对话的衍生视图**
+  /// （从对话里提取出的轮次/规则/记忆），从对话列表进入比从设置进入更符合
+  /// 心智。
   static const habits = '/habits';
+
+  /// 用户记忆（`/api/memories`）：对话里学到的事实 / 偏好 / 目标 / 状态。
+  ///
+  /// 与 [habits] 同一挂载层级与同一理由：webapp 也把它与习惯并列成一级页面
+  /// （`sidebar.tsx` 的 dashboard 导航）。
+  static const memories = '/memories';
 }
 
 /// 移动端路由表。
 ///
-/// ## 为什么这里用 `StatefulShellRoute.indexedStack`
+/// ## 为什么**没有** `StatefulShellRoute`（也不再有底部标签栏）
 ///
-/// 移动端是**底部标签栏**（对话 / 设置），每个标签有**独立的导航栈**：
-/// 在「对话」标签里进入某个对话后切到「设置」再切回来，应回到那个对话而非列表。
-/// 这正是 shell route 的用途（见 `docs/flutter-component-research.md` §1.2）。
+/// 移动端首页就是对话列表一件事，「新建 / 待确认 / 搜索」是列表自身的动作，
+/// 其余功能（工作台 / 习惯 / 记忆 / 设置）都是**低频的二级入口**，统一收在
+/// 列表 AppBar 的 `≡` 菜单里（宽屏 ≥720dp 时它们常驻成图标）。
+/// 用盒子给一个入口都没有的「设置」标签单独开一条 shell 分支，代价是一整层
+/// 导航栈语义：分支栈、`goBranch`、`isActive` 判据、`NavigationBar` 底部安全区
+/// ——全部只为「切换时保留状态」，而列表页状态本来就没必要在设置页里活着。
 ///
-/// 桌面端**不用**它：那边是「列表 + 内容」两栏布局，侧边栏只是布局而非导航栈。
+/// 换成扁平的根栈之后：
+/// - 列表 → 对话 / 搜索 / 待确认 / 我的轮次 / 习惯 / 记忆 用 `go`（同级，返回回列表）；
+/// - 列表 → 设置 / 工作台 / 悬浮输入 用 `push`（压一层，返回即恢复列表原样）。
 ///
-/// 用 `indexedStack` 而非 `pageBuilder` 版本：它保留各分支的 widget 状态
-/// （滚动位置、输入框内容），符合标签栏的预期行为。
+/// 桌面端与这一层结构相同（两栏布局，侧边栏只是布局而非导航栈）。
 GoRouter createMobileRouter({
   Listenable? refreshListenable,
   String initialLocation = SpbRoutes.conversations,
@@ -342,72 +353,71 @@ List<RouteBase> buildMobileRoutes() {
       builder: (context, state) =>
           _QrLoginPage(scene: state.uri.queryParameters['scene'] ?? ''),
     ),
-    StatefulShellRoute.indexedStack(
-      builder: (context, state, navigationShell) =>
-          _AppShell(navigationShell: navigationShell),
-      branches: [
-        StatefulShellBranch(
-          routes: [
-            GoRoute(
-              path: SpbRoutes.conversations,
-              builder: (context, state) {
-                final delegate = GoRouter.of(context).routerDelegate;
-                // 子路由和移动端 tab 会保留列表实例；用当前落点识别真正返回列表。
-                return ListenableBuilder(
-                  listenable: delegate,
-                  builder: (context, _) => _ConversationsTab(
-                    isActive:
-                        delegate.state.uri.path == SpbRoutes.conversations,
-                  ),
-                );
-              },
-              routes: [
-                GoRoute(
-                  path: 'chat/:groupId',
-                  builder: (context, state) => _ChatPage(
-                    groupId: state.pathParameters['groupId'] ?? '',
-                    // 深链锚点：只认合法值（非法值当没传）。
-                    anchorTurnId: normalizeTurnAnchor(
-                      state.uri.queryParameters[kTurnAnchorParam],
-                    ),
-                  ),
-                ),
-                GoRoute(
-                  path: 'search',
-                  builder: (context, state) => const _SearchPage(),
-                ),
-                GoRoute(
-                  path: 'confirmations',
-                  builder: (context, state) =>
-                      const _PendingConfirmationsPage(),
-                ),
-                GoRoute(
-                  path: 'my-turns',
-                  builder: (context, state) => const _MyTurnsPage(),
-                ),
-                GoRoute(
-                  path: 'habits',
-                  builder: (context, state) => const _HabitsPage(),
-                ),
-              ],
+    // 首页对话列表（**唯一的常驻根路由**，没有底部标签栏）。
+    //
+    // 子路由全部用 `go` 推入（搜索 / 待确认 / 我的轮次 / 习惯 / 记忆 / 对话），
+    // 与首页同级入口（设置 / 工作台 / 悬浮窗）用 `push` 压在它之上——`push`
+    // 不销毁下层页面，返回时列表的滚动位置与已加载分页都还在。
+    GoRoute(
+      path: SpbRoutes.conversations,
+      builder: (context, state) {
+        final delegate = GoRouter.of(context).routerDelegate;
+        // 被设置页 / 工作台等 push 覆盖时，本页仍挂在树上但不可见：
+        // 用当前落点识别「是否真的在列表页」（决定懒加载与待确认增量）。
+        return ListenableBuilder(
+          listenable: delegate,
+          builder: (context, _) => _ConversationsTab(
+            isActive: delegate.state.uri.path == SpbRoutes.conversations,
+          ),
+        );
+      },
+      routes: [
+        GoRoute(
+          path: 'chat/:groupId',
+          builder: (context, state) => _ChatPage(
+            groupId: state.pathParameters['groupId'] ?? '',
+            // 深链锚点：只认合法值（非法值当没传）。
+            anchorTurnId: normalizeTurnAnchor(
+              state.uri.queryParameters[kTurnAnchorParam],
             ),
-          ],
+          ),
         ),
-        StatefulShellBranch(
-          routes: [
-            GoRoute(
-              path: SpbRoutes.settings,
-              builder: (context, state) =>
-                  _SettingsTab(initialTab: _settingsTabFromQuery(state)),
-              routes: [
-                // 旧「交付物同步页」的兼容重定向（见桌面端同名注释）。
-                GoRoute(
-                  path: 'sync',
-                  redirect: (context, state) => SpbRoutes.settingsSyncTab,
-                ),
-              ],
-            ),
-          ],
+        GoRoute(
+          path: 'search',
+          builder: (context, state) => const _SearchPage(),
+        ),
+        GoRoute(
+          path: 'confirmations',
+          builder: (context, state) => const _PendingConfirmationsPage(),
+        ),
+        GoRoute(
+          path: 'my-turns',
+          builder: (context, state) => const _MyTurnsPage(),
+        ),
+        GoRoute(
+          path: 'habits',
+          builder: (context, state) => const _HabitsPage(),
+        ),
+        GoRoute(
+          path: 'memories',
+          builder: (context, state) => const _MemoriesPage(),
+        ),
+      ],
+    ),
+    // 设置页：整屏 push 进入（不再占一个底部标签位）。
+    //
+    // 它自带 Scaffold / AppBar / PopScope（`SettingsPage`），放哪里都成立；
+    // 从列表 `push` 进来，返回即回列表（草稿保护由 `PopScope` 负责，
+    // 见 §6.53）。
+    GoRoute(
+      path: SpbRoutes.settings,
+      builder: (context, state) =>
+          _SettingsTab(initialTab: _settingsTabFromQuery(state)),
+      routes: [
+        // 旧「交付物同步页」的兼容重定向（见桌面端同名注释）。
+        GoRoute(
+          path: 'sync',
+          redirect: (context, state) => SpbRoutes.settingsSyncTab,
         ),
       ],
     ),
@@ -533,38 +543,7 @@ class _SessionLockPage extends ConsumerWidget {
   }
 }
 
-/// 底部标签栏外壳。
-class _AppShell extends StatelessWidget {
-  const _AppShell({required this.navigationShell});
-
-  final StatefulNavigationShell navigationShell;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: navigationShell,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: navigationShell.currentIndex,
-        // goBranch 会切到对应分支并恢复它的导航栈。
-        onDestinationSelected: navigationShell.goBranch,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.chat_bubble_outline),
-            selectedIcon: Icon(Icons.chat_bubble),
-            label: '对话',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: '设置',
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 「对话」标签：对话列表。
+/// 首页：对话列表。
 ///
 /// 管理动作（改名/归档/删除）交给 `groupActionProvider`（异常 → 用户可读提示
 /// 的翻译在那里）。长按条目打开菜单。
@@ -625,11 +604,14 @@ class _ConversationsTab extends ConsumerWidget {
       onOpenWorks: () => context.push(SpbRoutes.works),
       // 习惯：两端都接（端点与页面都是共享的，见 `spb_features` 的 `HabitsPage`）。
       onOpenHabits: () => context.push(SpbRoutes.habits),
-      // 全局设置：移动端**不接**。设置是底部标签栏的第二个 tab（`_AppShell`
-      // 的 `NavigationBar`），在列表 AppBar 再放一个图标就是同一目标的第二个
-      // 入口——而窄屏 AppBar 已有 5 个常驻图标（§6.16 的溢出教训）。
-      // 该差异已登记在 `tools/check_wiring_parity.sh` 的 exempt["desktop"]
-      // （`onOpenSettings` 是桌面端独有的接线）。
+      // 记忆：与习惯并列（同属「对话的衍生视图」），两端都接。
+      onOpenMemories: () => context.push(SpbRoutes.memories),
+      // 全局设置：两端都接。
+      //
+      // 窄屏进 `≡` 菜单（`menu-group-list-settings`）、宽屏常驻图标
+      // （`group-list-settings`）——由 `GroupListPage` 按宽度分档。用 `push`
+      // 而不是 `go`：设置是整屏页，返回要回到列表原样（滚动位置不丢）。
+      onOpenSettings: () => context.push(SpbRoutes.settings),
       // 对话列表缓存（issue #26 切片 A）。与桌面端同构，理由见桌面端 router 注释：
       // userId 必须走本地优先的 `cachedUserIdProvider`，否则断网时拿不到 userId、
       // 回落失效（而断网正是本功能要覆盖的场景）。
@@ -651,6 +633,10 @@ class _ConversationsTab extends ConsumerWidget {
       onOpenQuickCapture: () => context.push(SpbRoutes.overlay),
       // 不需要 userId：身份来自网关注入的 `X-User-ID`，请求体里没有 user_id。
       onCreateGroup: (title) => api.createGroup(title: title),
+      // 新建入口用 FAB（＋）：桌面端靠 AppBar 图标，移动端靠拇指可达的 FAB。
+      // 显式声明而不是让页面读平台（`flutter test` 的 defaultTargetPlatform
+      // 恒为 android，桌面用例会跑错分支，见 `GroupListPage.createInFab` 文档）。
+      createInFab: true,
     );
   }
 }
@@ -797,8 +783,8 @@ class _MyTurnsPage extends ConsumerWidget {
 
 /// 习惯管理页。
 ///
-/// 与桌面端 `_HabitsPage` 逐字同构（除导航：移动端 `context.go` 到对话会在
-/// 当前分支里推进，符合标签栏栈语义）。
+/// 与桌面端 `_HabitsPage` 逐字同构（除导航：移动端 `context.go` 到对话是同级
+/// 推进，返回键回习惯页；桌面端两栏布局下同一动作会替换右栏内容）。
 class _HabitsPage extends ConsumerStatefulWidget {
   const _HabitsPage();
 
@@ -884,7 +870,64 @@ class _HabitsPageState extends ConsumerState<_HabitsPage> {
   }
 }
 
-/// 「设置」标签（接线到注入的设置读写与平台能力）。
+/// 用户记忆页。
+///
+/// 与 [HabitsPage] 同一装配取向：页面只收回调，HTTP 与错误翻译在这里完成。
+/// 来源对话标题按需预取（`/api/memories` 只给 `sourceGroupId`），查不到就静默
+/// 退化成显示 id——标题只是辅助信息，不该让整页失败。
+class _MemoriesPage extends ConsumerStatefulWidget {
+  const _MemoriesPage();
+
+  @override
+  ConsumerState<_MemoriesPage> createState() => _MemoriesPageState();
+}
+
+class _MemoriesPageState extends ConsumerState<_MemoriesPage> {
+  /// groupId → title 缓存（有界，[GroupTitleCache]，docs/memory-audit.md G3）。
+  final _titles = GroupTitleCache();
+
+  @override
+  Widget build(BuildContext context) {
+    final api = ref.watch(memoryApiProvider);
+    return MemoryPage(
+      loadMemories: (status) async {
+        final items = await api.listMemories(status: status);
+        await Future.wait(
+          items.map((m) async {
+            final gid = m.sourceGroupId;
+            if (gid == null || gid.isEmpty || _titles.contains(gid)) return;
+            try {
+              final g = await ref.read(chatApiProvider).getGroup(gid);
+              _titles.remember(gid, g.title);
+            } on Object catch (e) {
+              // 标题查不到不该让列表失败（展示 id 即可）。
+              SpbLog.debug('记忆来源对话标题预取失败', {
+                'group_id': gid,
+                'error': e.toString(),
+              });
+            }
+          }),
+        );
+        return items;
+      },
+      updateMemory: (id, {content, category, status}) => api.updateMemory(
+        id,
+        content: content,
+        category: category,
+        status: status,
+      ),
+      archiveMemory: api.archiveMemory,
+      // 记忆的来源就是普通对话：`go` 到那一轮会让返回栈直接回到列表
+      // （与习惯执行记录的 `onOpenTurn` 同一取向）。
+      onOpenGroup: (gid) => context.go(SpbRoutes.chat(gid)),
+      groupTitleOf: (gid) => _titles.titleOf(gid),
+    );
+  }
+}
+
+/// 设置页（接线到注入的设置读写与平台能力）。
+///
+/// 2026-11 起它不是底部标签，而是从列表 `push` 进来的整屏页（§6.115）。
 ///
 /// ## 与桌面端的差异
 ///

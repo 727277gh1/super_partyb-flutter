@@ -335,6 +335,53 @@ void main() {
       expect(find.text('weekly report'), findsOneWidget);
     });
 
+    testWidgets('对话列表点「记忆」进入记忆页（拿到 /api/memories）', (tester) async {
+      // 端到端验证 router 把 onOpenMemories 接到真实路由与端点。
+      // 来源对话字段留空，避免额外的 getGroup 预取。
+      final h = await pumpApp(
+        tester,
+        beforePump: (adapter) {
+          adapter.onGet(
+            '/api/memories',
+            (server) => server.reply(200, {
+              'items': [
+                {
+                  'id': 'mem_1',
+                  'userId': 'usr_1',
+                  'category': 'preference',
+                  'topicKey': 'reply-language',
+                  'topicId': 'topic_1',
+                  'content': '偏好中文回复',
+                  'contentJson': {'String': '{}', 'Valid': true},
+                  'sourceGroupId': {'String': '', 'Valid': false},
+                  'sourceTurnId': {'String': '', 'Valid': false},
+                  'confidence': 0.8,
+                  'learnedFromTurns': 2,
+                  'status': 'active',
+                  'lastReinforcedAt': {
+                    'Time': '2026-11-20T10:00:00Z',
+                    'Valid': true,
+                  },
+                },
+              ],
+            }),
+            queryParameters: {'status': 'active', 'limit': 200, 'offset': 0},
+          );
+        },
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('group-list-memories')));
+      await tester.pumpAndSettle();
+
+      expect(
+        h.router.state.matchedLocation,
+        SpbRoutes.memories,
+        reason: '点记忆入口必须真的导航到记忆页，否则入口是摆设',
+      );
+      expect(find.text('偏好中文回复'), findsOneWidget);
+    });
+
     testWidgets('未注入 habit 回调时习惯页仍可浏览（只读不炸）', (tester) async {
       final h = await pumpApp(
         tester,

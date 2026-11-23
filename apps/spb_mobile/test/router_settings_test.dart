@@ -394,7 +394,7 @@ void main() {
       'nextFireAt': {'Time': '0001-01-01T00:00:00Z', 'Valid': false},
     };
 
-    testWidgets('对话列表点「习惯」进入习惯页（挂在对话标签的栈下）', (tester) async {
+    testWidgets('对话列表点「习惯」进入习惯页（挂在首页对话栈下）', (tester) async {
       // 端到端验证 router 把 onOpenHabits 接到真实路由与两个端点。
       final h = await pumpApp(
         tester,
@@ -423,8 +423,58 @@ void main() {
         reason: '点习惯入口必须真的导航到习惯页，否则入口是摆设',
       );
       expect(find.text('weekly report'), findsOneWidget);
-      // 挂在 shell 内（对话标签的栈），故底部标签栏仍在。
-      expect(find.byType(NavigationBar), findsOneWidget);
+      // 扁平结构：习惯挂在首页对话栈下（`go`），没有底部标签栏。
+      expect(find.byType(NavigationBar), findsNothing);
+    });
+  });
+
+  group('记忆（移动端接线）', () {
+    testWidgets('对话列表点「记忆」进入记忆页（挂在首页对话栈下）', (tester) async {
+      // 端到端验证 router 把 onOpenMemories 接到真实路由与端点
+      // （`GET /api/memories`）。来源对话字段留空，避免额外的 getGroup 预取。
+      final h = await pumpApp(
+        tester,
+        beforePump: (adapter) {
+          adapter.onGet(
+            '/api/memories',
+            (server) => server.reply(200, {
+              'items': [
+                {
+                  'id': 'mem_1',
+                  'userId': 'usr_1',
+                  'category': 'preference',
+                  'topicKey': 'reply-language',
+                  'topicId': 'topic_1',
+                  'content': '偏好中文回复',
+                  'contentJson': {'String': '{}', 'Valid': true},
+                  'sourceGroupId': {'String': '', 'Valid': false},
+                  'sourceTurnId': {'String': '', 'Valid': false},
+                  'confidence': 0.8,
+                  'learnedFromTurns': 2,
+                  'status': 'active',
+                  'lastReinforcedAt': {
+                    'Time': '2026-11-20T10:00:00Z',
+                    'Valid': true,
+                  },
+                },
+              ],
+            }),
+            queryParameters: {'status': 'active', 'limit': 200, 'offset': 0},
+          );
+        },
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('group-list-memories')));
+      await tester.pumpAndSettle();
+
+      expect(
+        h.router.state.matchedLocation,
+        SpbRoutes.memories,
+        reason: '点记忆入口必须真的导航到记忆页，否则入口是摆设',
+      );
+      expect(find.text('偏好中文回复'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
     });
   });
 

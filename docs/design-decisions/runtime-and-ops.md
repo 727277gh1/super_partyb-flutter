@@ -15,7 +15,7 @@ Go API 还有一批**运营 / 排障面**端点，Flutter 客户端**有意不�
 |---|---|
 | `/api/api-keys` | 用户自助 API Key 的签发 / 吊销 / scope |
 | `/api/users/:user_id/variables`、`/api/admin/variable-defs` | 用户变量与变量定义 |
-| `/api/memories` | 记忆条目 CRUD（按 API Key scope 读写分级） |
+| ~~`/api/memories`~~ | ~~记忆条目 CRUD~~ → **2026-11 已接入**：登录态不受 `requireScope` 约束，属用户面，见 [§6.116](#6116-用户记忆接入客户端api-memories-不是管理面2026-11) |
 | `/api/skills` | 技能注册 / 启停（服务端扫描 `SkillsDir`） |
 | `/api/router-preferences` | 决策链分层配置（catalog / editable / bands） |
 | `/me/im-bindings` | IM 绑定（代理 idp） |
@@ -251,14 +251,14 @@ issue #12 登记了 webapp 有而客户端没有的 10 个面板。逐项核实�
 # 核对本节的数字（只查「标注了复现命令」的这几处，见 §6.19 的守卫清单）。
 
 # 决策时（issue #23 创建于 f446250）的基线：782
-# 当前（HEAD）量：1213
+# 当前（HEAD）量：1304
 cd packages/spb_features && grep -rhoP "'[^']*[\x{4e00}-\x{9fa5}][^']*'" --include=*.dart lib | wc -l
-# <!-- number-check: name=spb_features_hardcoded_zh value=1213 -->
+# <!-- number-check: name=spb_features_hardcoded_zh value=1304 -->
 
 # 全仓（9 个 packages + 2 个 apps 的 lib/）
-# 决策时基线：约 1200（未单独记录）；当前（HEAD）量：2312
+# 决策时基线：约 1200（未单独记录）；当前（HEAD）量：2387
 grep -rhoP "'[^']*[\x{4e00}-\x{9fa5}][^']*'" --include=*.dart packages/*/lib apps/*/lib | wc -l
-# <!-- number-check: name=repo_hardcoded_zh value=2312 -->
+# <!-- number-check: name=repo_hardcoded_zh value=2387 -->
 
 # 是否已接入 i18n（应为空输出）
 grep -rn 'AppLocalizations\|flutter_localizations\|package:intl' --include=*.dart packages/*/lib apps/*/lib
@@ -1115,3 +1115,74 @@ Windows 桌面端「通知自检」报 **「通知插件初始化失败，通知
 单测证明「设置项齐全、插件不再因此抛 `ArgumentError`」；**证明不了 toast 真的弹、
 点了真的回到应用**——仍需 Windows 真机（§9），且 `flutter run -d windows` 才能在控制台
 看到那条 `[notifications] …` 日志。
+
+---
+
+### 6.116 用户记忆接入客户端：`/api/memories` 不是「管理面」（2026-11）
+
+**结论**：记忆（`user_memories`）是**用户面**功能，两端各有一个独立页
+`/memories`；§6.9 把它列进「有意不做的管理面端点族」的那条判据**经实测不成立**，
+已从该表移除。
+
+#### 旧判据为什么错了
+
+§6.9 的理由是「按 API Key scope 读写分级」。`requireScope` 的真实实现只约束
+API Key 分支：
+
+```go
+// super_partyb/apps/go-api/internal/server/api_key_auth.go:133
+if !isAPIKeyAuth(c) { c.Next() }   // 登录态不受 scope 约束
+```
+
+客户端走网关注入 `X-User-ID`（§5.1，`AUTH_MODE=header`），是登录态
+→ `GET` / `PATCH` / `DELETE` 全部可用，**不需要 API Key**。而 §5.1 的铁律是
+「客户端不申请 API Key」——若真按旧判据理解，这个功能会被误判为永不可达。
+
+产品面同样是用户面：webapp 的 `dashboard/memories` 与小程序的 `listMemories`
+都是普通导航项（`components/layout/sidebar.tsx:309-315` 与 `habits` 并列），
+不是 dashboard 的管理配置页。
+
+#### 判据（写下来避免再被归错）
+
+| 端点 | 归哪 | 判据 |
+|---|---|---|
+| `/api/memories` | **用户面**（已接） | 登录态可读写；影响「agent 记得我什么」，属**用户自己的对话行为** |
+| `/api/api-keys`、`/api/skills`、`/api/router-preferences`、`/api/admin/*` | 运维面（不接） | 改动会影响所有用户或服务端凭据，承载点是 webapp dashboard |
+
+#### 页面形态（对齐 webapp）
+
+| webapp | 客户端 |
+|---|---|
+| `statusFilter`（active / archived / all，默认 active） | 顶部 `ChoiceChip`（`memory-filter-*`） |
+| 按 `category` 分桶、桶内 `updatedAt` 倒序 | 同（`fact` / `preference` / `goal` / `state` / 未分类） |
+| `MemoryCard`：正文 + 来源 + 相对时间 | 同；来源可点进对话（`memory-source-<id>`） |
+| `EditMemoryDialog`：内容 / 分类 / 状态 | 同（`memory-edit-dialog`） |
+| 归档是软删，可手动恢复 | 列表「归档」按钮 + 「恢复」按钮（同一个 `PATCH`） |
+
+**不做手动新建**：内部面 `POST /api/memories` 要求 `topic_id`——服务端解析
+`topic_key` 后写入的**内部外键**，客户端没有合法值来源；外部面 `/open/memories`
+改成 `topic_key` + 服务端 upsert，但要 API Key（客户端不持有）。记忆本来由提取器
+写入，用户来这一页的诉求是「看它在记什么、改掉/删掉记错的」。
+
+#### 契约坑（照抄 `habit.dart` 的处理）
+
+`c.JSON(gin.H{"items": [...]})` 直接序列化 sqlc 的 `queries.UserMemory`：
+
+| 字段 | Go 类型 | 实际 JSON |
+|---|---|---|
+| `contentJson` / `sourceGroupId` / `sourceTurnId` | `sql.NullString` | `{"String":"x","Valid":true}`（**不是裸串**） |
+| `lastReinforcedAt` | `sql.NullTime` | `{"Time":"…","Valid":true}` |
+
+`Valid:false` 与零值时间（`0001-01-01T00:00:00Z`）**必须**归一成 `null`，
+否则界面会显示「1970 年前强化」而不是「从未强化」。另有一份 snake_case 形状
+（webapp / 小程序的类型声明），故 `UserMemory.fromJson` 双读键名。
+用例：`packages/spb_models/test/memory_test.dart`。
+
+#### 入口与守卫
+
+- 路由 `/memories` 挂**首页对话栈下**（与 `/habits`、`/my-turns` 同级，`push`
+  进入、返回回列表）：记忆是「从对话里学到的东西」，从列表进符合心智。
+- 窄屏入口在 `≡` 菜单（`menu-group-list-memories`），宽屏常驻
+  （`group-list-memories`）——分档规则见 §6.115。
+- `check_wiring_parity.sh` 新增 `MemoryPage` 目标，两端都接、无单端豁免
+  （漏接的表现是「一端能编辑、这端不能」）。

@@ -257,6 +257,91 @@ router，且 `WindowRole.settings` 的映射也在本类里（`_navigateToRole`�
 
 **设置页的另一个入口在对话列表 AppBar**（`GroupListPage.onOpenSettings`，
 `Icons.settings_outlined`）：桌面端各应用都把设置放在主界面标题栏，托盘是辅助
-入口。移动端**不接**这个参数——那里设置是底部标签栏的一级 tab，AppBar 再放一个
-就是同一目标的第二个入口，而窄屏 AppBar 已有 5 个常驻图标（[§6.16](ui.md) 的溢出教训）。
-该差异登记在 `tools/check_wiring_parity.sh` 的 `exempt["desktop"]`。
+入口。
+
+移动端**现在也接**这个参数（2026-11，[§6.115](#6115-移动端去掉底部标签栏首页入口按频率分档2026-11)）：
+去掉底部标签栏之后，`≡` 菜单是设置唯一入口，`check_wiring_parity.sh` 里那条
+`exempt["desktop"]` 已随之删除。
+
+---
+
+### 6.115 移动端去掉底部标签栏：首页入口按频率分档（2026-11）
+
+**结论**：移动端不再是「对话 / 设置」两个底部标签，**首页就是对话列表**；
+目标存在两种载体（新建 / 待确认 / 搜索常驻，其余进 `≡` 菜单），而不是一间
+「设置标签」加一间「对话标签」。
+
+#### 为什么去掉
+
+原来设置独占一个 shell 分支（`StatefulShellRoute.indexedStack`），代价与收益
+不成比例：
+
+| 成本 | 说明 |
+|---|---|
+| 一整层导航栈语义 | 分支栈 / `goBranch` / `isActive` 判据 / `NavigationBar` 底部安全区，只为「切标签时保留状态」 |
+| 底部常驻一条 80dp 的条 | 挤掉列表可视区，而设置一天用不到一次 |
+| `check_wiring_parity.sh` 的 `exempt["desktop"]` | `onOpenSettings` 被登记成「桌面端独有」，成了**永久的单端差异** |
+
+收益只有一条「设置页草稿在切标签后仍活着」——而该保护本来就有 `PopScope`
+（§6.53「草稿保护与首屏操作」），与标签无关。
+
+#### 扁平化后的路由形状
+
+```
+/login /lock /qr-login      （shell 外，整屏）
+/                          对话列表（唯一根）
+├ chat/:groupId  ├ search  ├ confirmations  ├ my-turns  ├ habits  ├ memories   ← go（同级，返回回列表）
+/settings(?tab=sync) /miniapp/works /overlay                                   ← push（整屏，返回恢复列表）
+```
+
+判据是**返回语义**而不是「页面层级」：同级衍生视图用 `go`（返回键回列表），
+整屏功能页用 `push`（下层列表不销毁，滚动位置与已加载分页都保留）。
+
+#### 入口分档（频率判据）
+
+| 层 | 判据 | 内容 |
+|---|---|---|
+| primary（常驻图标） | 与「当前这页在干什么」直接相关 | 新建 / 待确认（带角标）/ 搜索 |
+| `≡` 菜单（窄屏） | 跨对话的衍生视图 + 应用级功能 | 工作台 / 习惯 / 记忆 / 快速对话 / 设置 |
+| 宽屏常驻（≥720dp） | 同上，只是有位置直接摆 | 同上五项 |
+| 本端专属常驻 | 只有这个平台需要 | 桌面「刷新」（鼠标滚不出 `RefreshIndicator` 的 overscroll） |
+
+⚠️ 「设置频率高」是本仓库明确**否决**的直觉：§6.88.3 实测 320dp + 系统字号
+2.0 时 `Text('对话')` 宽度已经是 **0**，窄屏只有 3 个常驻位。设置是改一次管
+几个月的低频项，进 `≡` 菜单（窄屏路径：`≡` → 「设置」，多一步）。
+
+#### 新建入口：FAB（＋）取代 FAB（闪电）
+
+| 载体 | 端 | 说明 |
+|---|---|---|
+| FAB `＋` | 移动端 | 最高频动作放拇指可达处；同时把窄屏 AppBar 的一个图标位让给搜索 |
+| AppBar `＋` | 桌面端 | 标题栏是平台惯例；窗口没有「拇指可达」，FAB 会遮住列表最后一行 |
+
+载体由 **`GroupListPage.createInFab` 显式声明**（`apps/spb_mobile/lib/router.dart`
+传 `true`，桌面端用默认 `false`），**不读 `SpbTheme.isDesktopPlatform`**：
+`flutter test` 的 `defaultTargetPlatform` 恒为 android，桌面端 router 用例会跑
+到移动分支，而**断言不会红**（§6.88.3 记的是同一类假绿）。改坏的表现是
+「桌面端两个 ＋」或「移动端点不到建新对话」。
+
+**快速输入（原 FAB 闪电）移到 `≡` 菜单**（`menu-group-list-quick-capture`，宽屏
+为常驻 `group-list-quick-capture`）：它保住了 §6.7 的「无归属入口两端各有一条
+路径」——删掉这个入口会让 `/overlay` 在移动端彻底不可达（该页与端点都还在，
+用户却碰不到）。
+
+#### 代价（认下的）
+
+- 窄屏进设置多一步（`≡` → 设置）；宽屏不受影响（≥720dp 常驻图标）。
+- 列表页不再由 shell 常驻：从对话页 `push` 设置再返回，列表**实例**仍在
+  （`push` 不销毁下层），但若是 `go` 到同级页再返回，列表会重建——滚动位置
+  由 `PageStorage` 与 provider 缓存兜住，不额外做状态提升。
+- `settings` 的 `PopScope` 成为**唯一**草稿保护；`router_layout_test` 里
+  「切标签保留草稿」那条用例随之改写为「根路由返回确认后交回宿主」。
+
+#### 守卫与用例
+
+| 位置 | 内容 |
+|---|---|
+| `tools/check_wiring_parity.sh` | 删掉 `exempt["desktop"]` 的 `onOpenSettings`（两端都接）；新增 `GroupListPage` 的 `createInFab` 归 `mobile` 单端 |
+| `apps/spb_mobile/test/router_list_test.dart` | 无 `NavigationBar`、FAB ＋ 建新对话、`≡` 菜单进快速输入/设置、`push` 设置后返回回来源页 |
+| `apps/spb_mobile/test/router_settings_test.dart` | 习惯 / 记忆入口都挂在首页栈下（`NavigationBar` findsNothing） |
+| `packages/spb_features/test/chat/group_list_page_test.dart` | 窄屏分档（新建不在 AppBar、五项都在菜单）+ `createInFab: false` 的桌面载体反向用例 |

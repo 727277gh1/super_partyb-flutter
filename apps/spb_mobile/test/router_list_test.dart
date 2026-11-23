@@ -180,7 +180,7 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('首页渲染对话列表 + 底部标签栏', (tester) async {
+  testWidgets('首页渲染对话列表（无底部标签栏）', (tester) async {
     final dio = createDio(baseUrl: 'https://api.test/pba');
     final adapter = DioAdapter(dio: dio);
     adapter.onGet(
@@ -255,13 +255,18 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
 
     expect(find.text('移动端测试对话'), findsOneWidget);
-    // 底部标签栏的两个标签。
-    expect(find.byType(NavigationBar), findsOneWidget);
+    // 没有底部标签栏：首页只有列表 + AppBar，设置等低频入口在 `≡` 菜单里。
+    expect(find.byType(NavigationBar), findsNothing);
     expect(find.text('对话'), findsWidgets);
-    expect(find.text('设置'), findsOneWidget);
+    // 新建对话的入口是 FAB（＋）：上一版是闪电（快速输入），现已让位。
+    expect(
+      find.byKey(const ValueKey('group-list-create-fab')),
+      findsOneWidget,
+      reason: '移动端最高频的动作应在拇指可达处',
+    );
   });
 
-  testWidgets('对话列表的 FAB 进入 /overlay（无归属入口在移动端可达）', (tester) async {
+  testWidgets('对话列表 ≡ 菜单进入 /overlay（无归属入口在移动端可达）', (tester) async {
     // ## 本用例防的是什么
     //
     // `/overlay` 路由、页面、provider 接线、甚至自己的用例此前**全都在**，
@@ -272,17 +277,28 @@ void main() {
     //
     // ## 为什么没有 `/quick-capture` 的对应用例
     //
-    // 那条路由已删：它无任何导航调用点（本 FAB 与桌面端的 Alt+Space / 托盘
+    // 那条路由已删：它无任何导航调用点（≡ 菜单与桌面端的 Alt+Space / 托盘
     // 都指向 `/overlay`），且走的是无附件的同步端点——纯文本场景两者等价，
     // 保留功能更弱的那个反而误导用户。那个 quick-capture 路径常量也不存在
     // 了——重加一条死路由会先在编译期报 `undefined_getter`。
+    //
+    // ## 为什么这里要窄屏窗口
+    //
+    // `≡` 菜单只在窄屏（<720dp）渲染；默认测试窗口 800dp 走宽屏分支，
+    // 快速输入是常驻图标（`group-list-quick-capture`）。本用例验的是手机的
+    // 真实路径，故显式设成 375×812。
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
     final h = await pumpApp(tester);
     await tester.pumpAndSettle();
 
-    final fab = find.byKey(const ValueKey('group-list-quick-capture'));
-    expect(fab, findsOneWidget, reason: '移动端必须有进入无归属入口的入口');
-
-    await tester.tap(fab);
+    await tester.tap(find.byKey(const ValueKey('group-list-overflow')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('menu-group-list-quick-capture')),
+    );
     await tester.pumpAndSettle();
 
     // 到的是**带附件**那条链路（enqueue），不是无附件的 /quick-capture。
@@ -343,14 +359,14 @@ void main() {
     );
 
     expect(
-      find.byKey(const ValueKey('group-list-create')),
+      find.byKey(const ValueKey('group-list-create-fab')),
       findsOneWidget,
-      reason: '移动端同样需要开新对话的入口',
+      reason: '移动端同样需要开新对话的入口（FAB 的 ＋）',
     );
 
     // 新建不再需要输入标题：点一下就用默认占位标题建（见 GroupListPage 的
     // `defaultGroupTitle`）。
-    await tester.tap(find.byKey(const ValueKey('group-list-create')));
+    await tester.tap(find.byKey(const ValueKey('group-list-create-fab')));
     await tester.pumpAndSettle();
 
     // 不能 pumpAndSettle：对话页的加载态是无限动画。
@@ -952,9 +968,9 @@ void main() {
     );
   });
 
-  testWidgets('StatefulShellRoute：切标签后返回，保留分支导航栈', (tester) async {
-    // 这是用 shell route 的理由：在「对话」分支里进入某对话后切到「设置」，
-    // 再切回「对话」应回到那个对话而非列表。
+  testWidgets('push 进设置再返回：回到来源页（对话栈不被重建）', (tester) async {
+    // 扁平化之后没有分支栈，等价语义由 `push` 提供：设置压在当前页之上，
+    // 返回即回到**进入设置的那一页**（这里是某个对话），而不是列表。
     //
     // 必须注入假 SseClient：进入对话页会建 SSE 长连接，真实现会按指数退避
     // 安排重连定时器，测试结束时留下 pending Timer 直接报错。
@@ -1010,46 +1026,49 @@ void main() {
     // 同名，用户看不出自己是否真的进了某个对话（见 `_appBarTitle`）。
     expect(find.text('分支恢复用对话'), findsOneWidget);
 
-    // 切到「设置」。
-    h.router.go(SpbRoutes.settings);
+    // `push` 进设置（与列表页 `onOpenSettings` 的接线一致）。
+    // 不 `await`：它的 Future 在设置页 pop 时才完成，await 会挂住用例。
+    unawaited(h.router.push(SpbRoutes.settings));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('settings-tabs')), findsOneWidget);
+    expect(find.text('分支恢复用对话'), findsNothing, reason: '设置是整屏页，遮住下层');
 
-    // 用 goBranch 切回「对话」分支（模拟点底部标签）。
-    final shell = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    shell.onDestinationSelected?.call(0);
+    // 返回：应回到那个对话（ConversationPage），而非列表。
+    await tester.pageBack();
     await tester.pumpAndSettle();
-
-    // 分支恢复：应回到 chat 路由（ConversationPage），而非列表。
-    // 故用「时间线的空提示」区分二者。
+    expect(h.router.state.matchedLocation, SpbRoutes.chat('grp_x'));
     expect(find.text('还没有对话，输入消息开始吧'), findsOneWidget);
   });
 
-  /// 移动端的全局设置入口是**底部标签栏**，不是列表 AppBar 图标。
+  /// 窄屏的设置入口在 `≡` 菜单（不是底部标签栏，也不是常驻图标）。
   ///
   /// ## 本用例防的是什么
   ///
-  /// `GroupListPage.onOpenSettings` 只在桌面端接线（移动端设置已是一级目的地，
-  /// 见 `check_wiring_parity.sh` 的 exempt）。若将来有人「为了对称」把它也
-  /// 接到移动端，窄屏 AppBar 会多一个图标——而那里已经有 5 个常驻项
-  /// （§6.16 的溢出教训）。故这里同时钉住两件事：标签可达 + AppBar 无重复图标。
-  testWidgets('全局设置入口在底部标签栏（AppBar 不重复放图标）', (tester) async {
-    final h = await pumpApp(tester);
+  /// 去掉底部标签栏之后，设置的唯一入口就是列表 AppBar 的分档入口：
+  /// 窄屏进菜单（`menu-group-list-settings`）、宽屏常驻
+  /// （`group-list-settings`）。两件事一起钉住——入口可达 + 窄屏不挤占图标位
+  /// （§6.88.3 实测 320dp 时标题宽度已经是 0）。
+  testWidgets('窄屏设置入口在 ≡ 菜单（AppBar 常驻位留给对话相关动作）', (tester) async {
+    // 设置页是长 ListView，窗口要够高才能命中底部区块。
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
 
-    final shell = tester.widget<NavigationBar>(find.byType(NavigationBar));
-    shell.onDestinationSelected?.call(1);
+    final h = await pumpApp(tester);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('group-list-settings')),
+      findsNothing,
+      reason: '窄屏 AppBar 只留新建/待确认/搜索，设置收进 ≡ 菜单',
+    );
+
+    await tester.tap(find.byKey(const ValueKey('group-list-overflow')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('menu-group-list-settings')));
     await tester.pumpAndSettle();
 
     expect(h.router.state.matchedLocation, SpbRoutes.settings);
     expect(find.byKey(const ValueKey('settings-tabs')), findsOneWidget);
-
-    // 回到对话标签，确认列表 AppBar 没有第二个设置入口。
-    shell.onDestinationSelected?.call(0);
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('group-list-settings')),
-      findsNothing,
-      reason: '移动端设置是一级 tab，AppBar 再放一个就是同一目标的第二个入口',
-    );
   });
 }

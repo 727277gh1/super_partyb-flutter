@@ -27,6 +27,9 @@ export 'src/message_attachment.dart';
 //   Miniapp*                     —— 小程序工作台 BFF 契约（work/artifact/confirmation/通知）
 //   UserHabit / HabitRun / HabitSuggestion / HabitInsightsSummary
 //                                —— 习惯契约（pattern / 执行记录 / 候选建议 / 洞察）
+//   UserMemory / UserMemoryCategory / UserMemoryStatus
+//                                —— 用户记忆契约（`/api/memories` 的 camelCase
+//                                  形状 + sql.NullString/NullTime 归一）
 //   UserPreferences / PreferenceChannelOption
 //                                —— 用户偏好（回复语言 / 昵称 / 头像 / 默认 agent / 习惯推送渠道）
 //   Agent / GroupSession / GroupAgentSwitchResult
@@ -53,6 +56,7 @@ export 'src/event_category.dart';
 export 'src/event_types.dart';
 export 'src/goal.dart';
 export 'src/habit.dart';
+export 'src/memory.dart';
 export 'src/miniapp.dart';
 export 'src/pagination.dart';
 export 'src/ufs_file_entry.dart';

@@ -90,6 +90,11 @@ class SpbRoutes {
   /// 习惯管理（规则列表 + 执行历史）。
   static const habits = '/habits';
 
+  /// 用户记忆（`/api/memories`）：对话里学到的事实 / 偏好 / 目标 / 状态。
+  ///
+  /// 与 [habits] 并列（同为「对话的衍生视图」），路径与移动端逐字一致。
+  static const memories = '/memories';
+
   /// 小程序工作台：工作列表。
   ///
   /// 与移动端**路径逐字一致**（`/miniapp/works`）：`work.id` 就是 group id
@@ -340,6 +345,11 @@ List<RouteBase> buildDesktopRoutes() {
               desktopPage(state, const _HabitsPage()),
         ),
         GoRoute(
+          path: 'memories',
+          pageBuilder: (context, state) =>
+              desktopPage(state, const _MemoriesPage()),
+        ),
+        GoRoute(
           path: 'settings',
           pageBuilder: (context, state) => desktopPage(
             state,
@@ -506,6 +516,8 @@ class _HomePage extends ConsumerWidget {
       // 的一层，返回应回到对话列表并保留滚动位置。
       onOpenWorks: () => context.push(SpbRoutes.works),
       onOpenHabits: () => context.push(SpbRoutes.habits),
+      // 记忆：与习惯并列，同用 `push`（从列表深入一层，返回保留滚动位置）。
+      onOpenMemories: () => context.push(SpbRoutes.memories),
       // 全局设置页（两个标签：通用 = 外观 / 通知 / 个人偏好 / 桌面集成 /
       // 账号；交付物同步 = 目录 / 范围 / 过滤 / 自动同步 / 立即同步 / 回传）。
       //
@@ -697,6 +709,58 @@ class _MyTurnsPage extends ConsumerWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 用户记忆页。
+///
+/// 与移动端逐字同构：页面只收回调，HTTP 与错误翻译在这里完成；
+/// 来源对话标题按需预取（`/api/memories` 只给 `sourceGroupId`）。
+class _MemoriesPage extends ConsumerStatefulWidget {
+  const _MemoriesPage();
+
+  @override
+  ConsumerState<_MemoriesPage> createState() => _MemoriesPageState();
+}
+
+class _MemoriesPageState extends ConsumerState<_MemoriesPage> {
+  /// groupId → title 缓存（有界，[GroupTitleCache]，docs/memory-audit.md G3）。
+  final _titles = GroupTitleCache();
+
+  @override
+  Widget build(BuildContext context) {
+    final api = ref.watch(memoryApiProvider);
+    return MemoryPage(
+      loadMemories: (status) async {
+        final items = await api.listMemories(status: status);
+        await Future.wait(
+          items.map((m) async {
+            final gid = m.sourceGroupId;
+            if (gid == null || gid.isEmpty || _titles.contains(gid)) return;
+            try {
+              final g = await ref.read(chatApiProvider).getGroup(gid);
+              _titles.remember(gid, g.title);
+            } on Object catch (e) {
+              SpbLog.debug('记忆来源对话标题预取失败', {
+                'group_id': gid,
+                'error': e.toString(),
+              });
+            }
+          }),
+        );
+        return items;
+      },
+      updateMemory: (id, {content, category, status}) => api.updateMemory(
+        id,
+        content: content,
+        category: category,
+        status: status,
+      ),
+      archiveMemory: api.archiveMemory,
+      // 来源是普通对话：`go` 到那一轮，返回栈直接回列表（与习惯 `onOpenTurn` 同）。
+      onOpenGroup: (gid) => context.go(SpbRoutes.chat(gid)),
+      groupTitleOf: (gid) => _titles.titleOf(gid),
     );
   }
 }

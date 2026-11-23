@@ -9,6 +9,7 @@
 ///   auth          —— 登录页与认证状态（登录页不直接开浏览器，由 app 注入）
 ///   chat          —— 对话列表 / 时间线 / 输入框 / 各类 item 组件
 ///   habit         —— 习惯管理页（规则列表 / 执行历史 / 新建）
+///   memory        —— 用户记忆页（浏览 / 编辑 / 归档 / 恢复）
 ///   miniapp       —— 小程序工作台（工作列表 / 详情 / 产物下载 / 确认卡）
 ///   quickCapture  —— 悬浮输入窗（无归属入口，不接受 group_id）
 ///   settings      —— 设置页（同步目录/范围/过滤/清理，读写由 app 注入）
@@ -20,6 +21,7 @@ export 'src/settings/notice_banner.dart';
 export 'src/auth/auth.dart';
 export 'src/chat/chat.dart';
 export 'src/habit/habit.dart';
+export 'src/memory/memory.dart';
 export 'src/miniapp/miniapp.dart';
 export 'src/quick_capture/quick_capture.dart';
 export 'src/settings/settings.dart';

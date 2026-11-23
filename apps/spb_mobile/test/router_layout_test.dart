@@ -107,7 +107,7 @@ void main() {
     });
   }
 
-  testWidgets('设置分支保留草稿，系统返回确认后才交回宿主', (tester) async {
+  testWidgets('设置页根路由：未保存草稿拦截系统返回，确认后才交回宿主', (tester) async {
     tester.view.physicalSize = const Size(1000, 1800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -130,10 +130,8 @@ void main() {
     final toggle = find.byKey(const ValueKey('settings-include-media'));
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(NavigationDestination).first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byType(NavigationDestination).last);
-    await tester.pumpAndSettle();
+    // 扁平结构下没有「切标签」这一步：设置页是顶层路由，草稿保护只由
+    // `PopScope` 负责（§6.53 的「草稿保护与首屏操作」）。
     expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

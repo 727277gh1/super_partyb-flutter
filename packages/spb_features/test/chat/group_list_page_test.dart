@@ -122,6 +122,9 @@ void main() {
     Map<String, GroupFileSummary>? fileSummary,
     String? Function(String agentId)? agentNameOf,
     int pageSize = 30,
+    // 默认按**移动端**装配：新建入口是 FAB。桌面端载体（AppBar ＋）由
+    // `createInFab: false` 覆盖，见「新建入口载体」用例。
+    bool createInFab = true,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -130,6 +133,7 @@ void main() {
           api: api,
           onOpenGroup: onOpenGroup,
           onCreateGroup: onCreateGroup,
+          createInFab: createInFab,
           onGroupAction: onGroupAction,
           groupUpdates: groupUpdates,
           pendingConfirmations: pendingConfirmations,
@@ -300,7 +304,7 @@ void main() {
       },
     );
 
-    await tester.tap(find.byKey(const ValueKey('group-list-create')));
+    await tester.tap(find.byKey(const ValueKey('group-list-create-fab')));
     await tester.pumpAndSettle();
 
     // 不再有「输入标题」对话框：点了就建。
@@ -327,7 +331,7 @@ void main() {
           ChatGroup.fromJson(createdJson(id: 'g_new', title: title)),
     );
 
-    await tester.tap(find.byKey(const ValueKey('group-list-create')));
+    await tester.tap(find.byKey(const ValueKey('group-list-create-fab')));
     await tester.pumpAndSettle();
 
     // 列表里能看到新项（不必等下拉刷新）。
@@ -346,11 +350,12 @@ void main() {
       },
     );
 
-    await tester.tap(find.byKey(const ValueKey('group-list-create')));
+    await tester.tap(find.byKey(const ValueKey('group-list-create-fab')));
     await tester.pump();
 
-    IconButton entry() => tester.widget<IconButton>(
-      find.byKey(const ValueKey('group-list-create')),
+    // 入口现在是 FAB（不是 AppBar 的 IconButton）：两者都能表达「往返期间禁用」。
+    FloatingActionButton entry() => tester.widget<FloatingActionButton>(
+      find.byKey(const ValueKey('group-list-create-fab')),
     );
     expect(entry().onPressed, isNull, reason: '请求还在飞时再点一次会建出两个对话');
 
@@ -369,11 +374,33 @@ void main() {
       onCreateGroup: (title) async => throw const NetworkError('网络请求失败'),
     );
 
-    await tester.tap(find.byKey(const ValueKey('group-list-create')));
+    await tester.tap(find.byKey(const ValueKey('group-list-create-fab')));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('创建失败'), findsOneWidget);
     expect(opened, isEmpty, reason: '没建成就跳走会让用户以为成功了，然后看到一个不存在的对话');
+  });
+
+  testWidgets('新建入口载体：createInFab=false 时在 AppBar（桌面端）', (tester) async {
+    // ## 为什么需要这条
+    //
+    // 载体由 `createInFab` 声明（而不是读 `Theme.platform`）：`flutter test`
+    // 的 `defaultTargetPlatform` 恒为 android，桌面端 router 的用例读平台会
+    // 跑错分支且**断言不会红**（§6.88.3 的假绿）。故这里反向钉住桌面载体。
+    mockPage(offset: 0, items: [groupJson(id: 'g1')]);
+    await pumpPage(
+      tester,
+      theme: SpbTheme.lightFor(TargetPlatform.linux),
+      onCreateGroup: (_) async => ChatGroup.fromJson(createdJson()),
+      createInFab: false,
+    );
+
+    expect(find.byKey(const ValueKey('group-list-create')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('group-list-create-fab')),
+      findsNothing,
+      reason: '桌面端同一动作不该有两个入口（AppBar ＋ 与 FAB 重复）',
+    );
   });
 
   testWidgets('未注入 onCreateGroup 时不展示新建入口', (tester) async {
@@ -381,7 +408,7 @@ void main() {
     await pumpPage(tester);
 
     expect(
-      find.byKey(const ValueKey('group-list-create')),
+      find.byKey(const ValueKey('group-list-create-fab')),
       findsNothing,
       reason: '入口存在但点了没反应，比没有入口更糟（同 onSearch / onOpenWorks 约定）',
     );
@@ -846,7 +873,7 @@ void main() {
       // 初始加载已写一次（只有 g1）。
       expect(lastSaved(), hasLength(1));
 
-      await tester.tap(find.byKey(const ValueKey('group-list-create')));
+      await tester.tap(find.byKey(const ValueKey('group-list-create-fab')));
       await tester.pumpAndSettle();
 
       expect(
@@ -1981,8 +2008,11 @@ void main() {
             onOpenGroup: (_) {},
             onCreateGroup: (_) async =>
                 ChatGroup.fromJson(groupJson(id: 'g_new')),
+            createInFab: true,
             onOpenWorks: () => calls.add('works'),
             onOpenHabits: () => calls.add('habits'),
+            onOpenMemories: () => calls.add('memories'),
+            onOpenQuickCapture: () => calls.add('quick'),
             onOpenSettings: () => calls.add('settings'),
             onSearch: () => calls.add('search'),
             onOpenConfirmations: () => calls.add('confirmations'),
@@ -2002,9 +2032,10 @@ void main() {
       expect(tester.getSize(find.text('对话')).width, greaterThan(0));
       expect(find.byKey(const ValueKey('group-list-works')), findsNothing);
       expect(find.byKey(const ValueKey('group-list-habits')), findsNothing);
+      expect(find.byKey(const ValueKey('group-list-memories')), findsNothing);
       expect(find.byKey(const ValueKey('group-list-settings')), findsNothing);
-      // 常驻入口仍在（它们是「针对当前列表」的动作）。
-      expect(find.byKey(const ValueKey('group-list-create')), findsOneWidget);
+      // 新建在 FAB（窄屏 AppBar 不再放 ＋），其余常驻入口是「针对当前列表」的动作。
+      expect(find.byKey(const ValueKey('group-list-create')), findsNothing);
       expect(find.byKey(const ValueKey('group-list-search')), findsOneWidget);
 
       // 「只多一步」而不是「消失」：打开菜单还能用到。
@@ -2018,7 +2049,15 @@ void main() {
         find.byKey(const ValueKey('menu-group-list-settings')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const ValueKey('menu-group-list-memories')),
+        findsOneWidget,
+      );
 
+      expect(
+        find.byKey(const ValueKey('menu-group-list-quick-capture')),
+        findsOneWidget,
+      );
       await tester.tap(find.byKey(const ValueKey('menu-group-list-habits')));
       await tester.pumpAndSettle();
       expect(calls, ['habits']);

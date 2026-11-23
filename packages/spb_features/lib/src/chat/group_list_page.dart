@@ -82,9 +82,11 @@ class GroupListPage extends StatefulWidget {
     this.onSearch,
     this.onOpenWorks,
     this.onOpenHabits,
+    this.onOpenMemories,
     this.onOpenQuickCapture,
     this.onOpenSettings,
     this.onCreateGroup,
+    this.createInFab = false,
     this.pendingConfirmationCount = 0,
     this.pendingConfirmations,
     this.pendingConfirmationsUnavailable = false,
@@ -123,6 +125,12 @@ class GroupListPage extends StatefulWidget {
 
   /// 新建对话：入参是标题，返回值是服务端创建的**权威** [ChatGroup]。
   ///
+  /// ## 入口载体由 [createInFab] 决定
+  ///
+  /// 桌面端放在 AppBar（标题栏是平台惯例，窗口也没有「拇指可达」概念）；
+  /// 移动端放在 FAB（拇指可达，且把窄屏 AppBar 的图标位让给「搜索」这类
+  /// 与当前列表直接相关的动作）。
+  ///
   /// 标题由本页给**默认占位**（[defaultGroupTitle]），用户不需要输入——点
   /// 「新建对话」即建即进，之后再在对话设置里改名。这是 webapp 的既有取向
   /// （`use-workbench-state.ts` 的 `createGroup(title?)` 也是可选的）。
@@ -134,6 +142,19 @@ class GroupListPage extends StatefulWidget {
   ///
   /// 为 null 时**不展示**新建入口：入口存在但点了没反应，比没有入口更糟。
   final Future<ChatGroup> Function(String title)? onCreateGroup;
+
+  /// 新建入口是否渲染成 **FAB**（而不是 AppBar 图标）。
+  ///
+  /// ## 为什么是显式参数而不是读 `SpbTheme.isDesktopPlatform`
+  ///
+  /// 平台判据在 `flutter test` 里恒为 android（`defaultTargetPlatform`），
+  /// 桌面端 router 的用例读到的就是「非桌面」——于是桌面入口的载体在测试里
+  /// 与真实运行不一致，且**断言不会红**（§6.88.3 记过同一类假绿）。
+  /// 由装配层声明（`apps/*/router.dart` 传 true/false）就没有这个问题：
+  /// 测试跑的就是用户会看到的那个分支。
+  ///
+  /// 默认 `false`（桌面端 / 只读用法）：AppBar 图标。
+  final bool createInFab;
 
   /// 执行管理动作（改名/归档/取消归档/删除）。
   ///
@@ -168,13 +189,26 @@ class GroupListPage extends StatefulWidget {
   /// 习惯，但测试与只读用法不需要它。
   final VoidCallback? onOpenHabits;
 
+  /// 打开记忆页（用户记忆：对话里学到的事实 / 偏好 / 目标 / 状态）。
+  ///
+  /// 与 [onOpenHabits] 并列：两者都是**对话的衍生视图**（一条来自对话提取、
+  /// 一条驱动对话后续行为），故放在同一层菜单里，从列表进而不是从设置进。
+  ///
+  /// 为 null 时不展示（保持「只读列表」用法，与其余可选入口一致）。
+  final VoidCallback? onOpenMemories;
+
   /// 打开**无归属**快速输入入口（悬浮窗）。
   ///
-  /// ## 为什么挂在列表页而不是移动端的标签栏外壳上
+  /// ## 为什么挂在列表页
   ///
   /// 「没有对话 UI 的入口」在列表页是最自然的落点（没有聚焦的对话可发）。
-  /// 若挂到 `_AppShell`，它会同时出现在「设置」标签上——在设置页弹一个
-  /// 「发消息」按钮语义不成立。
+  ///
+  /// ## 挂在溢出菜单，不是 FAB
+  ///
+  /// FAB 让给了「新建对话」（`+`）：那是本页**最高频**的动作，应在拇指可达处；
+  /// 快速输入是低频兜底（真正的重度使用走桌面快捷键 / 移动端系统分享，
+  /// 见 §6.113）。移动端没有底部标签栏之后，`≡` 菜单是唯一能同时承载
+  /// 工作台 / 习惯 / 记忆 / 快速对话 / 设置的位置。
   ///
   /// ## 为什么指向带附件的那条链路
   ///
@@ -873,8 +907,9 @@ class _GroupListPageState extends State<GroupListPage> {
     final compact = SpbBreakpoints.isCompact(MediaQuery.sizeOf(context).width);
     final desktop = SpbTheme.isDesktopPlatform(context);
 
+    // 新建入口：AppBar 版只在**不是** FAB 载体的端渲染（见 [createInFab]）。
     final primary = <Widget>[
-      if (widget.onCreateGroup != null)
+      if (widget.onCreateGroup != null && !widget.createInFab)
         IconButton(
           key: const ValueKey('group-list-create'),
           icon: const Icon(Icons.add),
@@ -931,6 +966,21 @@ class _GroupListPageState extends State<GroupListPage> {
           tooltip: '习惯',
           onPressed: widget.onOpenHabits,
         ),
+      if (widget.onOpenMemories != null)
+        IconButton(
+          key: const ValueKey('group-list-memories'),
+          icon: const Icon(Icons.psychology_outlined),
+          tooltip: '记忆',
+          onPressed: widget.onOpenMemories,
+        ),
+      // 快速输入：宽屏常驻、窄屏进菜单（与上面三项同一分档）。
+      if (widget.onOpenQuickCapture != null)
+        IconButton(
+          key: const ValueKey('group-list-quick-capture'),
+          icon: const Icon(Icons.bolt),
+          tooltip: '快速对话',
+          onPressed: widget.onOpenQuickCapture,
+        ),
       if (desktop)
         IconButton(
           key: const ValueKey('group-list-refresh'),
@@ -985,6 +1035,20 @@ class _GroupListPageState extends State<GroupListPage> {
         ),
       if (widget.onOpenHabits != null)
         ('menu-group-list-habits', Icons.repeat, '习惯', widget.onOpenHabits!),
+      if (widget.onOpenMemories != null)
+        (
+          'menu-group-list-memories',
+          Icons.psychology_outlined,
+          '记忆',
+          widget.onOpenMemories!,
+        ),
+      if (widget.onOpenQuickCapture != null)
+        (
+          'menu-group-list-quick-capture',
+          Icons.bolt,
+          '快速对话',
+          widget.onOpenQuickCapture!,
+        ),
       if (desktop)
         (
           'menu-group-list-refresh',
@@ -1055,15 +1119,18 @@ class _GroupListPageState extends State<GroupListPage> {
           ],
         ),
       ),
-      // 无归属快速输入入口（悬浮窗）。未注入时不展示——入口存在但点了没反应
-      // 比没有入口更糟（同 [onOpenWorks] 的取向）。
-      floatingActionButton: widget.onOpenQuickCapture == null
+      // 新建对话（FAB 载体，见 [createInFab]）。
+      //
+      // 桌面端不渲染：AppBar 的「＋」已经覆盖同一动作，而且桌面窗口没有
+      // 「拇指可达」这个概念，FAB 会遮住列表最后一行。
+      floatingActionButton:
+          (widget.onCreateGroup == null || !widget.createInFab)
           ? null
           : FloatingActionButton(
-              key: const ValueKey('group-list-quick-capture'),
-              tooltip: '快速对话',
-              onPressed: widget.onOpenQuickCapture,
-              child: const Icon(Icons.bolt),
+              key: const ValueKey('group-list-create-fab'),
+              tooltip: '新建对话',
+              onPressed: _creating ? null : _createGroup,
+              child: const Icon(Icons.add),
             ),
     );
   }

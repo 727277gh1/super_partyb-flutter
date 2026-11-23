@@ -1490,6 +1490,16 @@ final habitRunsProvider = FutureProvider<List<HabitRun>>((ref) async {
   return ref.watch(habitApiProvider).listAllRuns();
 });
 
+// ==================== 记忆（memory）====================
+//
+// 与另一端逐字同构（同一组端点，见 `spb_api` 的 [MemoryApi]）。
+// 两端各自持有 provider 而不共享：`apps/*` 之间不互相依赖（只依赖 `packages/*`）。
+
+/// 用户记忆 API 客户端（与 [chatApiProvider] 共用同一个 [dioProvider]）。
+final memoryApiProvider = Provider<MemoryApi>((ref) {
+  return MemoryApi(ref.watch(dioProvider));
+});
+
 // ==================== 交付物同步 ====================
 
 /// UFS API 客户端（独立 baseUrl，与 PartyB API 不同服务）。
