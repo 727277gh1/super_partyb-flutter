@@ -155,6 +155,8 @@ class BackgroundNotificationWorker {
           connectTimeout: const Duration(seconds: 15),
           receiveTimeout: const Duration(seconds: 30),
           sendTimeout: const Duration(seconds: 15),
+          // 令牌刷新同样只由后台这一轮发起，带同一标记便于在 IdP 侧对账。
+          headers: {'User-Agent': kBackgroundPollUserAgent},
         ),
       );
       final oidc = OidcClient(config: OidcConfig.fromEnv(), dio: oidcDio);
@@ -174,7 +176,11 @@ class BackgroundNotificationWorker {
             baseUrl: endpoints.apiBaseUrl,
             receiveTimeout: const Duration(seconds: 30),
             interceptors: [auth],
+            userAgent: kBackgroundPollUserAgent,
           );
+      // 注入的 client（测试 / 未来换实现）也要带同一个标记：否则「后台那一轮
+      // 到没到服务端」在日志里又变得不可判定。
+      dio.options.headers['User-Agent'] = kBackgroundPollUserAgent;
       if (apiClient != null) dio.interceptors.insert(0, auth);
       auth.replayDio = dio;
       // 数据源是 /me/notices（持久事实），不是 /chat/confirmations（卡片）。

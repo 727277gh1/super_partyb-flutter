@@ -239,6 +239,24 @@ void main() {
       // 跳过不写「上次成功」：那个时刻只代表真的成功过。
       expect(loggedOut.lastSuccessAt, isNull);
     });
+    test('后台请求带 spb-bg 标记，服务端日志才能把这一轮与前台轮询分开', () async {
+      // 前台 15 秒轮询与后台 worker 打的是同一个路径、同一个 API；唯一能区分的
+      // 就是 UA。它只用于观测，不得作为鉴权依据（见 kBackgroundPollUserAgent）。
+      final userAgents = <String?>[];
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            userAgents.add(options.headers['User-Agent'] as String?);
+            handler.next(options);
+          },
+        ),
+      );
+      stubUnread(0);
+      stubList([]);
+      expect(await worker().run(), isTrue);
+      expect(userAgents, contains(kBackgroundPollUserAgent));
+    });
+
     test('没有未读也拉取已读事实以撤销陈旧通知', () async {
       stubUnread(0);
       stubList([]);

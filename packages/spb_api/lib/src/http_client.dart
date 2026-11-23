@@ -5,6 +5,28 @@ import 'package:spb_core/spb_core.dart';
 import 'auth_interceptor.dart';
 import 'endpoint_health_interceptor.dart';
 
+/// 后台轮询请求的 `User-Agent` 标记。
+///
+/// ## 它解决什么问题
+///
+/// 移动端后台检查（`WorkManager`，§6.111）打的是 `GET /me/notices`——**与前台
+/// 15 秒轮询完全相同的路径、相同的 UA**。于是服务端日志里只能看到「有人拉了
+/// 通知」，分不清是「前台轮询」还是「后台任务被唤醒了」。而「后台任务到底跑
+/// 没跑」正是排查「收不到通知」时唯一分不清的那一步：设备端读数（
+/// `notifications.db`）回答「跑了但没成」，服务端日志回答「请求到没到」。
+///
+/// ## 为什么是 UA 后缀而不是自定义头
+///
+/// api-gateway 的访问日志**已经**记 `user_agent`（`pkg/middleware/logger.go`），
+/// 自定义头要改服务端日志字段才看得见；UA 是现成的采集列，服务端**一行不改**
+/// 就能 `grep 'spb-bg'` 数出「15 分钟一轮到底有没有」。
+///
+/// ## 它不是身份、不得作为任何判据
+///
+/// 客户端可任意伪造这个串。它只用于**观测与排查**：鉴权仍只认网关注入的
+/// `X-User-ID` / OIDC 凭证，服务端不得据此放行、限流或改变行为。
+const String kBackgroundPollUserAgent = 'spb-bg/1';
+
 /// Dio 工厂：统一 baseUrl、超时、拦截器与错误映射。
 ///
 /// ## 端点前缀说明（易踩坑）
@@ -22,6 +44,12 @@ Dio createDio({
   List<Interceptor> interceptors = const [],
   Duration connectTimeout = const Duration(seconds: 15),
   Duration receiveTimeout = const Duration(seconds: 60),
+
+  /// 覆盖默认 `User-Agent`（Dio/dart:io 自带的 `Dart/x.y (dart:io)`）。
+  ///
+  /// 只有后台轮询这类「需要在服务端日志里被单独认出」的调用方才传，见
+  /// [kBackgroundPollUserAgent]。默认 null = 不动，保持与其它客户端一致。
+  String? userAgent,
 }) {
   final dio = Dio(
     BaseOptions(
@@ -35,6 +63,7 @@ Dio createDio({
       headers: {
         'Accept': 'application/json',
         'Content-Type': 'application/json',
+        if (userAgent != null) 'User-Agent': userAgent,
       },
       // 不让 dio 对 4xx/5xx 抛异常——统一在拦截器里转成 SpbError，
       // 使调用方只需 catch 一种类型。
