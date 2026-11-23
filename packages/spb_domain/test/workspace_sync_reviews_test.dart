@@ -179,4 +179,34 @@ void main() {
     expect(snapshot.failedGroups, 1);
     expect(snapshot.entries.map((e) => e.review.id), ['a1']);
   });
+
+  test('queriedGroupIds 记下真的查过的 group（空 id 不计）', () async {
+    final snapshot = await collectWorkspaceSyncReviews(
+      groups: const [
+        WorkspaceSyncReviewGroup(id: 'g1'),
+        WorkspaceSyncReviewGroup(id: '  '),
+        WorkspaceSyncReviewGroup(id: 'g2'),
+      ],
+      fetch: (gid) async => page(const []),
+    );
+
+    expect(snapshot.queriedGroupIds, {
+      'g1',
+      'g2',
+    }, reason: 'todo.changed 靠它判断「这次通知是否可能改变本快照」');
+    expect(
+      snapshot.queriedGroupIds,
+      isNot(contains('')),
+      reason: '空 id 没查过（计为失败），不得混进查询集',
+    );
+  });
+
+  test('空 group 列表时 queriedGroupIds 为空集', () async {
+    final snapshot = await collectWorkspaceSyncReviews(
+      groups: const [],
+      fetch: (gid) async => page(['x']),
+    );
+
+    expect(snapshot.queriedGroupIds, isEmpty);
+  });
 }

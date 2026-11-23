@@ -89,6 +89,7 @@ class SyncRunSection extends StatefulWidget {
     this.uploadChanges,
     this.loadSyncReviews,
     this.resolveSyncReview,
+    this.todoChanges,
   });
 
   /// 执行一轮同步。
@@ -135,6 +136,12 @@ class SyncRunSection extends StatefulWidget {
 
   /// 处理一条待确认项。必须与 [loadSyncReviews] 成对提供。
   final ResolveSyncReviewAction? resolveSyncReview;
+
+  /// 待办失效通知流（`todo.changed`）。null = 只靠待确认区块自己的轮询。
+  ///
+  /// 与 [loadSyncReviews] 独立：没有通知流只是「不那么快」，区块仍能工作；
+  /// 没有 [loadSyncReviews] 则整个区块不渲染，此时本字段没有意义。
+  final Stream<TodoChange>? todoChanges;
 
   @override
   State<SyncRunSection> createState() => _SyncRunSectionState();
@@ -356,12 +363,16 @@ class _SyncRunSectionState extends State<SyncRunSection> {
         // 取舍：换成「切走就销毁」会连带丢掉回传清单与同步结果（见设置页那段
         // 「为什么是一个 ListView + Offstage」的说明）。代价是设置页打开期间每
         // 15 秒会查一轮（1 次 group 列表 + 每个对话 1 次 reviews）。
+        //
+        // 有了 `todo.changed` 之后多等 15 秒的窗口基本消失（事件到达即重拉），
+        // 但轮询**不删**：事件是 Transient，断线/切后台会丢（见区块类文档）。
         if (widget.loadSyncReviews != null &&
             widget.resolveSyncReview != null) ...[
           const SizedBox(height: SpbSpacing.lg),
           WorkspaceSyncReviewsSection(
             load: widget.loadSyncReviews!,
             resolve: widget.resolveSyncReview!,
+            todoChanges: widget.todoChanges,
           ),
         ],
         if (_uploadEnabled) ...[

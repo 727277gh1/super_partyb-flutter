@@ -959,6 +959,9 @@ class _SettingsTab extends ConsumerWidget {
       // 待确认同步项（与桌面端同源同构，见桌面对应注释）。
       loadSyncReviews: ref.watch(loadSyncReviewsActionProvider),
       resolveSyncReview: ref.watch(resolveSyncReviewActionProvider),
+      // 待办失效通知（`todo.changed`）：区块收到即重拉，不必等 15 秒轮询。
+      // 复用同一条 user 级 SSE（ensureConnected 幂等），不新建连接。
+      todoChanges: ref.watch(todoChangesProvider),
       // 移动端没有托盘/全局快捷键（触屏），恒不展示「桌面集成」区块——
       // 直接传常量，无需为这一个布尔去读平台能力接口。
       desktopInfo: DesktopIntegrationInfo.hidden,

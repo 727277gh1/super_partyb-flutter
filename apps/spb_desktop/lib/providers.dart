@@ -1447,6 +1447,44 @@ final groupUpdatesProvider = Provider.autoDispose<Stream<GroupUpdate>>((ref) {
   return controller.groupUpdates;
 });
 
+/// 待办失效通知流（`todo.changed`）：设置页「待确认同步项」区块据此即时重拉。
+///
+/// ## 为什么必须 `ensureConnected()`
+///
+/// 设置页**从不建连**（SSE 连接由对话页 `start()` 或列表页
+/// [groupUpdatesProvider] 建立）。只加一个 `listen` 会「看起来接完了，但事件
+/// 永远不来」——与 [groupUpdatesProvider] 同一个坑，故走同一套写法：
+/// `ensureConnected()` 幂等（已有聚焦模式的连接就复用），否则以全局模式建连
+/// （不回填任何 group 的时间线）。
+///
+/// ## userId 未就绪时返回空流
+///
+/// 空流是占位而不是错误：`/api/auth/me` 返回后 `ref.watch` 会让本 provider 与
+/// 页面一起重建，那时才接上真流（区块的 `didUpdateWidget` 会重订阅）。
+/// **不得**用空串兜底建连（会连到 `/users//chat/stream`，见 issue #2）。
+///
+/// ## 为什么是裸流而不是 StreamProvider
+///
+/// 与 [groupUpdatesProvider] 同因：它是**逐条通知**（一次扫描可能连发 N 条
+/// `op=created`，只留最后一条会丢合并窗口的意义），而 `StreamProvider` 的
+/// `AsyncValue` 只保留最后一条。页面注入点也就是 `Stream<TodoChange>?`。
+///
+/// ## autoDispose
+///
+/// 与 [chatStreamControllerProvider] 同取向：它间接持有长连接，设置页退出即释放
+/// （移动端尤其重要：常驻连接会持续耗电与流量）。
+final todoChangesProvider = Provider.autoDispose<Stream<TodoChange>>((ref) {
+  final userId = ref.watch(currentUserIdProvider).value;
+  if (userId == null || userId.isEmpty) {
+    return const Stream<TodoChange>.empty();
+  }
+
+  final controller = ref.watch(chatStreamControllerProvider(userId));
+  // 不 await：provider body 必须同步返回。ensureConnected 幂等。
+  unawaited(controller.ensureConnected());
+  return controller.todoChanges;
+});
+
 /// 无归属入口用例（**带附件**，走 mq-server 通用入站渠道）。
 ///
 /// 与 [quickCaptureEnqueueUseCaseProvider] 的差别：本用例支持附件（上传 → 投递两步），
@@ -2307,9 +2345,10 @@ final uploadChangesActionProvider = Provider<UploadChangesAction>((ref) {
 // ==================== 待确认同步项（groupsync 挂起队列）====================
 //
 // 服务端只有**按 group** 的 `GET /chat/groups/:gid/workspace-sync/reviews`，
-// 没有跨 group 聚合端点（对照 `/chat/confirmations` 那个扁平列表），也**不 emit**
-// 任何 SSE 事件。故这里按【同步范围】拼出 group 清单，交给 domain 的
-// `collectWorkspaceSyncReviews` 并发查询，由设置页的区块定时轮询。
+// 没有跨 group 聚合端点（对照 `/chat/confirmations` 那个扁平列表）。故这里按
+// 【同步范围】拼出 group 清单，交给 domain 的 `collectWorkspaceSyncReviews`
+// 并发查询；设置页的区块定时轮询 + `todo.changed`（`todoChangesProvider`）
+// 即时重拉。
 
 /// 拉取待确认同步项（跨 group 聚合）。
 ///

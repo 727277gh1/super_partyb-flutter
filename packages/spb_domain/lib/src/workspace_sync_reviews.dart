@@ -69,6 +69,7 @@ class WorkspaceSyncReviewsSnapshot {
     this.entries = const [],
     this.failedGroups = 0,
     this.enabled = false,
+    this.queriedGroupIds = const {},
   });
 
   /// 待确认项（按传入的 group 顺序、组内按服务端给的路径顺序）。
@@ -82,6 +83,24 @@ class WorkspaceSyncReviewsSnapshot {
   /// 任一 group 返回 `enabled: true` 即为 true：全部 group 都未启用时才说明
   /// 服务端没跑 groupsync（此时候 UI 应整块隐藏，见 `WorkspaceSyncReviewsPage`）。
   final bool enabled;
+
+  /// 本轮**实际查询过**的 group id 集合（空 id 已剔除）。
+  ///
+  /// ## 为什么快照要带上它
+  ///
+  /// 待确认项可以靠 `todo.changed` 即时失效（设置页的
+  /// `WorkspaceSyncReviewsSection` 收到事件就重拉），而事件是**群级**的：
+  /// 一条通知对应一个 group，但本区块查的是「同步范围」里的一批 group。
+  ///
+  /// 没有这个集合，区块只能两种选：全部事件都重拉（范围是全部对话时，
+  /// 一次无关 group 的变更就要发 1 + N 个 GET），或全部不重拉（等于没接）。
+  /// 带上它，判据变成「这个 group 上一轮是否在查询集里」——不在则
+  /// **重拉也不可能多出内容**（区域范围的缺口另见装配层注释），故可以安全跳过。
+  ///
+  /// 取值来自 [collectWorkspaceSyncReviews] 的入参：它是**上次查询**的范围，
+  /// 不是当前设置的最新值。故消费方**不得**用它做权限/范围判据，只用于
+  /// 「这次通知是否可能改变本快照」的短路。
+  final Set<String> queriedGroupIds;
 
   bool get isEmpty => entries.isEmpty;
 }
@@ -131,9 +150,16 @@ Future<WorkspaceSyncReviewsSnapshot> collectWorkspaceSyncReviews({
   ]);
 
   final entries = <WorkspaceSyncReviewEntry>[];
+  final queriedGroupIds = <String>{};
   var enabled = false;
   for (var i = 0; i < groups.length; i++) {
     final page = pages[i];
+    // 只把**真的查过**的 group 记进来（空 id 在上面已按失败跳过）。
+    // 存原值（不 trim）：与 [WorkspaceSyncReviewEntry.groupId] 逐字一致，
+    // 消费方拿事件里的 groupId 做 contains 时不会因为两侧归一化不同而错判。
+    if (groups[i].id.trim().isNotEmpty) {
+      queriedGroupIds.add(groups[i].id);
+    }
     if (page == null || !page.enabled) continue;
     enabled = true;
     for (final review in page.items) {
@@ -151,5 +177,6 @@ Future<WorkspaceSyncReviewsSnapshot> collectWorkspaceSyncReviews({
     entries: entries,
     failedGroups: failed,
     enabled: enabled,
+    queriedGroupIds: queriedGroupIds,
   );
 }

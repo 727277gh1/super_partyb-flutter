@@ -29,11 +29,16 @@ typedef ResolveSyncReviewAction = Future<void> Function(
 /// 东西解释这件事——本区块就是那个解释 + 处理入口（对齐 webapp 的
 /// `WorkspaceSyncReviews`）。
 ///
-/// ## 为什么只能轮询
+/// ## 为什么不能只靠轮询
 ///
-/// 服务端不为挂起/解除 emit 任何 SSE 事件（`chatbus/catalog.go` 里没有对应事件），
-/// webapp 也是 15 秒轮询。故本组件自带 [pollInterval] 定时器，页面关闭（dispose）
-/// 即停。
+/// 服务端在「新挂起项出现」与「用户拍板完成」时会广播 `todo.changed`
+/// （`Transient`，不落库、无 turn；真源仍是本区块的 GET）。此前唯一手段是
+/// [pollInterval] 的 15 秒轮询——另一端停在待办页时最长要等 15 秒才看到新卡，
+/// 而那段时间里用户以为「没有待办」。
+///
+/// 现在两条腿都留着：事件到达即重拉（省掉那段等待），事件丢了（断线、切后台）
+/// 则回落轮询。**不得**把轮询删成「只靠事件」——`Transient` 不保证送达，
+/// 服务端也明确写了「断线丢失只是晚一轮」。
 ///
 /// ## 为什么不复用确认卡（`confirmation_required`）
 ///
@@ -51,7 +56,9 @@ class WorkspaceSyncReviewsSection extends StatefulWidget {
     super.key,
     required this.load,
     required this.resolve,
+    this.todoChanges,
     this.pollInterval = const Duration(seconds: 15),
+    this.coalesceWindow = const Duration(milliseconds: 400),
   });
 
   /// 拉取聚合后的待确认项。
@@ -65,6 +72,28 @@ class WorkspaceSyncReviewsSection extends StatefulWidget {
   /// 可缩短/关闭是为了无头测试：真实间隔下 widget test 要么等待 15 秒，
   /// 要么留下未完成的定时器。
   final Duration pollInterval;
+
+  /// 待办失效通知流（`todo.changed`）。null = 只轮询（旧行为）。
+  ///
+  /// 由装配层接上 `ChatStreamController.todoChanges`（**必须**先
+  /// `ensureConnected()`，否则流永远为空）。收到后只做一件事：重拉一次 GET。
+  ///
+  /// **不得**从事件推导列表或计数：载荷只有 `op` 是保证的，且它与后续真状态
+  /// 可能不一致（服务端注释原话：payload 会丢，会与后续状态不一致）。
+  ///
+  /// ## 为什么是注入流而不是组件内自建订阅
+  ///
+  /// 组件不知道 SSE 从哪来、谁负责连接、登录态是否就绪。注入后本组件可在
+  /// 无网络、无 Riverpod 的 widget test 里完整验证（与 `groupUpdates` 同一约定）。
+  final Stream<TodoChange>? todoChanges;
+
+  /// 连续多条事件合并成一个重拉窗口。
+  ///
+  /// 一次扫描拦下 N 个目录会发 N 条 `op=created`，逐条重拉会把失效通知退化成
+  /// 突发请求（装配层一次重拉 = 1 次 group 列表 + 每个 group 一次 reviews）。
+  ///
+  /// `Duration.zero` 表示不合并（立即重拉），供测试使用。
+  final Duration coalesceWindow;
 
   @override
   State<WorkspaceSyncReviewsSection> createState() =>
@@ -86,6 +115,16 @@ class _WorkspaceSyncReviewsSectionState
   /// 单飞：轮询与手动刷新可能同时触发，复用同一份在途 Future。
   Future<void>? _inFlight;
 
+  /// `todo.changed` 订阅。
+  ///
+  /// 与轮询定时器**分开**维护：事件流是外部注入的，可能在 [didUpdateWidget]
+  /// （登录态就绪、provider 重建）时被换掉，而定时器只跟 [pollInterval] 有关。
+  StreamSubscription<TodoChange>? _todoSub;
+
+  /// 合并窗口里已有待重拉（后面的同类事件直接被吃掉）。
+  bool _coalescePending = false;
+  Timer? _coalesceTimer;
+
   /// 列表展开上限（与 webapp 的 10 条一致）。
   int _visible = 10;
 
@@ -96,6 +135,7 @@ class _WorkspaceSyncReviewsSectionState
     super.initState();
     unawaited(_refresh());
     _startPolling();
+    _subscribeTodoChanges();
   }
 
   @override
@@ -107,6 +147,59 @@ class _WorkspaceSyncReviewsSectionState
       _timer = null;
       _startPolling();
     }
+    // 事件流被换掉（userId 从 null 变成真值 → 占位空流换成真流）：重订阅。
+    // 不重订阅的表现是「登录后本页拿到的仍是那个占位空流，事件永远不来」。
+    if (!identical(oldWidget.todoChanges, widget.todoChanges)) {
+      _subscribeTodoChanges();
+    }
+  }
+
+  /// 重订阅 [WorkspaceSyncReviewsSection.todoChanges]。
+  ///
+  /// `unawaited(cancel())` 安全：broadcast 流的 cancel 同步生效，旧流不会再
+  /// 回调本 State（回调里另有 [mounted] 护栏）。
+  void _subscribeTodoChanges() {
+    unawaited(_todoSub?.cancel());
+    _todoSub = widget.todoChanges?.listen(_onTodoChange);
+  }
+
+  /// 收到一条「待办变了」通知：只做失效短路 + 合并重拉。
+  ///
+  /// 不碰任何状态：真正的列表仍由 [_refresh] 的 GET 决定。
+  void _onTodoChange(TodoChange change) {
+    if (!_todoChangeMatches(change)) return;
+    if (widget.coalesceWindow <= Duration.zero) {
+      unawaited(_refresh());
+      return;
+    }
+    // 窗口内已有一次待重拉：新事件吃掉。列表是 GET 拿的，多刷一次没有意义；
+    // 而且 [`_inFlight`] 的单飞只挡「同时在途」，不挡排队。
+    if (_coalescePending) return;
+    _coalescePending = true;
+    _coalesceTimer = Timer(widget.coalesceWindow, () {
+      _coalescePending = false;
+      _coalesceTimer = null;
+      if (!mounted) return;
+      unawaited(_refresh());
+    });
+  }
+
+  /// 这条通知是否可能改变本区块的快照。
+  ///
+  /// 1. 还没有快照（首屏未回填）→ 重拉：没有查询集可比；
+  /// 2. 否则按**上一轮**的查询集判定（[TodoChange.matchesAnyGroup]：事件
+  ///    groupId 缺失视为「不确定」→ 重拉）。
+  ///
+  /// ## 为什么可以跳过范围外的 group
+  ///
+  /// 本区块查的是「同步范围」里的一批对话，范围外的 group 即使待办变了，重拉
+  /// 也不可能多出内容。⚠️ 但查询集是**上次查询**的范围、不是最新设置，故它只用来
+  /// 省一次请求，**不得**当权限判据：范围刚改过时可能多等一轮轮询（15 秒），
+  /// 下一次 [_refresh] 就会带上新范围。
+  bool _todoChangeMatches(TodoChange change) {
+    final snapshot = _snapshot;
+    if (snapshot == null) return true;
+    return change.matchesAnyGroup(snapshot.queriedGroupIds);
   }
 
   void _startPolling() {
@@ -120,6 +213,10 @@ class _WorkspaceSyncReviewsSectionState
   void dispose() {
     _timer?.cancel();
     _timer = null;
+    _coalesceTimer?.cancel();
+    _coalesceTimer = null;
+    unawaited(_todoSub?.cancel());
+    _todoSub = null;
     super.dispose();
   }
 

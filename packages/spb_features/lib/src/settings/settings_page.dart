@@ -223,6 +223,7 @@ class SettingsPage extends StatefulWidget {
     this.uploadChanges,
     this.loadSyncReviews,
     this.resolveSyncReview,
+    this.todoChanges,
     this.initialTab = SettingsTab.general,
     this.onSignOut,
     this.onOpenDirectory,
@@ -341,6 +342,12 @@ class SettingsPage extends StatefulWidget {
 
   /// 处理一条待确认项。null = 不展示该区块。
   final ResolveSyncReviewAction? resolveSyncReview;
+
+  /// 待办失效通知流（`todo.changed`）：让待确认项区块不必等 15 秒轮询。
+  ///
+  /// null = 只轮询（区块仍可用）。装配层未登录时给空流占位，登录后 provider
+  /// 重建、页面换流（区块的 `didUpdateWidget` 会重订阅）。
+  final Stream<TodoChange>? todoChanges;
 
   /// 首次展示哪个标签。
   ///
@@ -1681,6 +1688,7 @@ class _SettingsPageState extends State<SettingsPage>
                   uploadChanges: widget.uploadChanges,
                   loadSyncReviews: widget.loadSyncReviews,
                   resolveSyncReview: widget.resolveSyncReview,
+                  todoChanges: widget.todoChanges,
                 ),
                 const SizedBox(height: SpbSpacing.lg),
               ],

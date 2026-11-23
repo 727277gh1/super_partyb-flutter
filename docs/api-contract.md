@@ -795,13 +795,18 @@ payload 只保证 `op`，其余键（`review_id`/`path`/`reason`/`turn_id`）客
   列表或计数；断线丢失只是晚一轮轮询。
 - 群级通知（`user_id` + `group_id`），与本文件其它 turn 级事件不同，**不能**当
   断线续传游标（不落库，用它做 `Last-Event-ID` 会回放查空、丢掉窗口内的事件）。
-- webapp 已接入（待办分区与文件面板即时 `mutate`）；本仓**仍轮询**，事件只为
-  契约对齐登记（`EventTypes.todoChanged`），收到后的默认分支是静默。
+- webapp 与 SPBF 都已接入：`ChatStreamController` 按事件类型把它挡在缓冲与游标
+  之外，推到 `todoChanges` 通道（`TodoChange`：`op` 未知不丢、可选键缺失照常
+  送达、`matchesGroup` / `matchesAnyGroup` 提供「缺失即保守刷新」判据）；两端
+  `todoChangesProvider` 用 `ensureConnected()` 复用同一条 user 级 SSE，设置页的
+  待确认同步项区块收到即合并重拉（400ms 窗口），**15 秒轮询保留作兜底**——事件
+  Transient，丢了只是晚一轮。
 
 客户端落点：`spb_models`（`WorkspaceSyncReview` / `WorkspaceSyncReviewsPage`）→
 `spb_api`（`listWorkspaceSyncReviews` / `resolveWorkspaceSyncReview`）→
 `spb_domain`（`collectWorkspaceSyncReviews`，跨 group 聚合，4 路并发、单 group 失败
-不影响其余项）→ `spb_features`（`WorkspaceSyncReviewsSection`，住设置页「交付物同步」
+不影响其余项；`TodoChange` 是 `todo.changed` 的归一化载荷，只是失效通知）
+→ `spb_features`（`WorkspaceSyncReviewsSection`，住设置页「交付物同步」
 标签，无待确认项时整块不渲染）。
 
 ### 独立额度服务拒绝（2026-11）

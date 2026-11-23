@@ -17,8 +17,9 @@
 ///
 /// 两者没有任何关联，**不能**用确认卡那套端点处理。服务端只为它发一条
 /// `todo.changed`（Transient，见 `EventTypes.todoChanged`），那只是「清单过期了」
-/// 的失效通知，**不携带任何 review 数据**——列表仍只能靠 GET
-/// （本仓因此照旧轮询，见 `spb_domain/workspace_sync_reviews.dart`）。
+/// 的失效通知，**不携带任何 review 数据**——列表仍只能靠 GET。本仓的消费方
+/// （设置页 `WorkspaceSyncReviewsSection`）收到事件就重拉一次，同时保留轮询
+/// 作兜底（事件会丢，见 `spb_domain/workspace_sync_reviews.dart`）。
 ///
 /// ## 字段名是 snake_case
 ///

@@ -3213,9 +3213,12 @@ class _SettingsPage extends ConsumerWidget {
       scanDirtyFiles: ref.watch(scanDirtyFilesActionProvider),
       uploadChanges: ref.watch(uploadChangesActionProvider),
       // 待确认同步项：服务端 groupsync 把超限文件挂起后，这里是唯一的解释与
-      // 处理入口（无 SSE 事件，区块自己轮询）。
+      // 处理入口（区块自己轮询 15 秒，另由下面的 todo.changed 即时失效）。
       loadSyncReviews: ref.watch(loadSyncReviewsActionProvider),
       resolveSyncReview: ref.watch(resolveSyncReviewActionProvider),
+      // 待办失效通知（`todo.changed`）：区块收到即重拉，不必等 15 秒轮询。
+      // 复用同一条 user 级 SSE（ensureConnected 幂等），不新建连接。
+      todoChanges: ref.watch(todoChangesProvider),
       // 退出登录：清凭证 → 回登录页。
       //
       // ## 显式 `go(login)` 是「双保险」，路由守卫已能兜住

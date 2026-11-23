@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_core/spb_core.dart';
@@ -47,10 +49,15 @@ void main() {
     List<WorkspaceSyncReviewEntry> entries, {
     int failedGroups = 0,
     bool enabled = true,
+    Set<String>? queriedGroupIds,
   }) => WorkspaceSyncReviewsSnapshot(
     entries: entries,
     failedGroups: failedGroups,
     enabled: enabled,
+    // 真实实现由 collectWorkspaceSyncReviews 按「查过的 group」填；这里缺省
+    // 用条目自带的 groupId 推出同样的集合（否则 todo.changed 的短路判据在
+    // 测试里恒为「范围外」）。
+    queriedGroupIds: queriedGroupIds ?? {for (final e in entries) e.groupId},
   );
 
   Future<void> pumpSection(
@@ -58,6 +65,8 @@ void main() {
     required LoadSyncReviewsAction load,
     required ResolveSyncReviewAction resolve,
     Duration pollInterval = Duration.zero,
+    Stream<TodoChange>? todoChanges,
+    Duration coalesceWindow = Duration.zero,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -68,6 +77,8 @@ void main() {
                 load: load,
                 resolve: resolve,
                 pollInterval: pollInterval,
+                todoChanges: todoChanges,
+                coalesceWindow: coalesceWindow,
               ),
             ],
           ),
@@ -333,5 +344,157 @@ void main() {
     await tester.pump();
 
     expect(find.byKey(const ValueKey('sync-reviews-card')), findsOneWidget);
+  });
+
+  group('todo.changed 即时重拉（事件只做失效通知）', () {
+    /// 造一条通知（默认属于本次查询集里的 grp_1）。
+    TodoChange change(String groupId) =>
+        TodoChange(groupId: groupId, op: TodoChangeOp.created);
+
+    testWidgets('同组通知到达 → 立即重拉一次，不必等轮询', (tester) async {
+      var loads = 0;
+      final events = StreamController<TodoChange>.broadcast();
+      addTearDown(events.close);
+
+      await pumpSection(
+        tester,
+        load: () async {
+          loads++;
+          return snapshot([entry('r1')]);
+        },
+        resolve: (e, a) async {},
+        todoChanges: events.stream,
+      );
+      expect(loads, 1, reason: '挂载时先取一次');
+
+      events.add(change('grp_1'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(loads, 2);
+    });
+
+    testWidgets('范围外 group 的通知不重拉（重拉也查不到内容）', (tester) async {
+      var loads = 0;
+      final events = StreamController<TodoChange>.broadcast();
+      addTearDown(events.close);
+
+      await pumpSection(
+        tester,
+        load: () async {
+          loads++;
+          // 上一轮只查了 grp_1。
+          return snapshot([entry('r1', groupId: 'grp_1')]);
+        },
+        resolve: (e, a) async {},
+        todoChanges: events.stream,
+      );
+
+      events.add(change('grp_other'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(loads, 1, reason: '同步范围里没有 grp_other，刷了也白刷');
+    });
+
+    testWidgets('groupId 缺失的通知保守重拉（不确定范围）', (tester) async {
+      var loads = 0;
+      final events = StreamController<TodoChange>.broadcast();
+      addTearDown(events.close);
+
+      await pumpSection(
+        tester,
+        load: () async {
+          loads++;
+          return snapshot([entry('r1')]);
+        },
+        resolve: (e, a) async {},
+        todoChanges: events.stream,
+      );
+
+      events.add(change(''));
+      await tester.pump();
+      await tester.pump();
+
+      expect(loads, 2);
+    });
+
+    testWidgets('合并窗口内连发多条只重拉一次（一次扫描会连发 N 条）', (tester) async {
+      var loads = 0;
+      final events = StreamController<TodoChange>.broadcast();
+      addTearDown(events.close);
+
+      await pumpSection(
+        tester,
+        load: () async {
+          loads++;
+          return snapshot([entry('r1')]);
+        },
+        resolve: (e, a) async {},
+        todoChanges: events.stream,
+        coalesceWindow: const Duration(milliseconds: 400),
+      );
+
+      events.add(change('grp_1'));
+      await tester.pump();
+      events.add(change('grp_1'));
+      events.add(change('grp_1'));
+      await tester.pump();
+      // 窗口未到时不得已经重拉。
+      expect(loads, 1);
+
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump();
+
+      expect(loads, 2, reason: '三条事件合并成一次重拉');
+    });
+
+    testWidgets('首屏加载失败（没有快照）时收到通知 → 重拉并恢复', (tester) async {
+      var loads = 0;
+      final events = StreamController<TodoChange>.broadcast();
+      addTearDown(events.close);
+
+      await pumpSection(
+        tester,
+        load: () async {
+          loads++;
+          // 首屏失败 → 快照为 null（此时没有查询集可比）。
+          if (loads == 1) throw const NetworkError('网关抖动');
+          return snapshot([entry('r1')]);
+        },
+        resolve: (e, a) async {},
+        todoChanges: events.stream,
+      );
+      expect(loads, 1);
+      expect(find.byKey(const ValueKey('sync-reviews-error')), findsOneWidget);
+
+      events.add(change('grp_1'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(loads, 2, reason: '没有快照时无法判断范围，宁可多刷一次');
+      expect(
+        find.byKey(const ValueKey('sync-reviews-card')),
+        findsOneWidget,
+        reason: '重拉成功应替换掉错误横幅',
+      );
+    });
+
+    testWidgets('未注入事件流时行为不变（不崩、不重拉）', (tester) async {
+      var loads = 0;
+      await pumpSection(
+        tester,
+        load: () async {
+          loads++;
+          return snapshot([entry('r1')]);
+        },
+        resolve: (e, a) async {},
+      );
+
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(loads, 1);
+      expect(find.byKey(const ValueKey('sync-reviews-card')), findsOneWidget);
+    });
   });
 }

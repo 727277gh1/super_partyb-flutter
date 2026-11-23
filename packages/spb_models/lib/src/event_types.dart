@@ -179,9 +179,11 @@ class EventTypes {
   /// 扫描/文件事件里，多数与 turn 无关，`chat_events.turn_id` 是 NOT NULL，
   /// 故服务端只广播不落库）。
   ///
-  /// 本仓目前**不据此刷新**（`WorkspaceSyncReviewsSection` 仍走
-  /// `collectWorkspaceSyncReviews` 的轮询，事件丢了也只是晚一轮）。登记在这里
-  /// 的唯一理由是契约对齐：它必须出现在目录对拍的 `all` 里，否则
+  /// 本仓的接法：`ChatStreamController` 按**事件类型**提前分流到
+  /// `todoChanges` 通道（`TodoChange`），不落缓冲、不推进游标；消费方是设置页
+  /// 的待确认同步项区块（收到即重拉，15 秒轮询保留作兜底——事件只省掉那段等待，
+  /// 丢了也不坏事）。登记在这里还有第二个理由：它必须出现在
+  /// 目录对拍的 `all` 里，否则
   /// `shouldSurfaceUnknown` 会把它当成「服务端新增的时间线事件」——虽然
   /// Transient 让它本就走不到那一步，但「既没实现也没登记」是灰区，而灰区正是
   /// #116 要消灭的东西。
