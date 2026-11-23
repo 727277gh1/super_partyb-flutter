@@ -142,6 +142,58 @@ void main() {
     expect(await second.lastCheckAt(), at);
   });
 
+  test('最近一次结局跨 engine 可见，且失败/跳过不擦掉上次成功时刻', () async {
+    final ok = DateTime.utc(2026, 11, 16, 9, 32);
+    await first.recordBackgroundCheck(
+      BackgroundCheckResult(
+        outcome: BackgroundCheckOutcome.ok,
+        at: ok,
+        unread: 2,
+        fetched: 5,
+        shown: 1,
+      ),
+    );
+    var report = await second.backgroundCheckReport();
+    expect(report.lastSuccessAt, ok);
+    expect(report.last!.outcome, BackgroundCheckOutcome.ok);
+    expect(report.last!.fetched, 5);
+    expect(report.last!.shown, 1);
+
+    // 失败：时刻保留（它确实成功过），但「最近一次」必须是失败。
+    final failedAt = DateTime.utc(2026, 11, 16, 10, 0);
+    await second.recordBackgroundCheck(
+      BackgroundCheckResult(
+        outcome: BackgroundCheckOutcome.failed,
+        at: failedAt,
+        failure: BackgroundCheckFailure.request,
+        error: 'DioException [connection timeout]',
+      ),
+    );
+    report = await first.backgroundCheckReport();
+    expect(report.lastSuccessAt, ok);
+    expect(report.last!.outcome, BackgroundCheckOutcome.failed);
+    expect(report.last!.failure, BackgroundCheckFailure.request);
+    expect(report.last!.error, contains('timeout'));
+
+    // 跳过：同理，且要能读出「为什么没弹」。
+    await first.recordBackgroundCheck(
+      BackgroundCheckResult(
+        outcome: BackgroundCheckOutcome.skipped,
+        at: DateTime.utc(2026, 11, 16, 10, 15),
+        skip: BackgroundCheckSkip.noPermission,
+      ),
+    );
+    report = await second.backgroundCheckReport();
+    expect(report.lastSuccessAt, ok);
+    expect(report.last!.skip, BackgroundCheckSkip.noPermission);
+  });
+
+  test('升级前的库没有最近一次记录时读出 null（而不是抛）', () async {
+    final report = await first.backgroundCheckReport();
+    expect(report.lastSuccessAt, isNull);
+    expect(report.last, isNull);
+  });
+
   test('读凭证不占互斥锁：刷新持锁期间仍能读', () async {
     // 若 `read` 走 `exclusive`，每个 HTTP 请求都要做一次 SQLite 写事务，
     // 而且会排在另一个 engine 的刷新（跨网络）后面。这里用一个持锁不放的

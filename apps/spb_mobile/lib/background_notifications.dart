@@ -134,16 +134,22 @@ class BackgroundNotificationWorker {
     final tokens = createTokens(state, sink);
     final deadline = Timer(const Duration(minutes: 2), stop);
     try {
-      if (await isForeground()) return true;
-      if (!await sink.hasPermission()) return true;
+      if (await isForeground()) {
+        return await _skip(state, BackgroundCheckSkip.foreground);
+      }
+      if (!await sink.hasPermission()) {
+        return await _skip(state, BackgroundCheckSkip.noPermission);
+      }
       final generation = await state.exclusive(() async {
         if (await tokens.read() == null) return null;
         return state.generation();
       });
-      if (generation == null) return true;
+      if (generation == null) {
+        return await _skip(state, BackgroundCheckSkip.loggedOut);
+      }
 
       final endpoints = await resolveEndpoints();
-      if (_stopped) return false;
+      if (_stopped) return await _skip(state, BackgroundCheckSkip.interrupted);
       final oidcDio = _oidcDio = Dio(
         BaseOptions(
           connectTimeout: const Duration(seconds: 15),
@@ -177,15 +183,15 @@ class BackgroundNotificationWorker {
       final api = NoticesApi(dio);
       // 数量不变也可能更新内容；包含已读通知才能撤销别端已读的横幅。
       final page = await api.list(limit: 200);
-      if (_stopped) return false;
+      if (_stopped) return await _skip(state, BackgroundCheckSkip.interrupted);
       return await state.exclusive(() async {
         // 网络请求期间可能登出或换账号，旧响应不得发到新会话。
         if (generation != await state.generation() ||
             await tokens.read() == null) {
-          return true;
+          return await _skip(state, BackgroundCheckSkip.sessionChanged);
         }
         if (_stopped || await isForeground()) {
-          return true;
+          return await _skip(state, BackgroundCheckSkip.foreground);
         }
         final inbox = ConfirmationNotificationInbox(
           store: state,
@@ -201,7 +207,17 @@ class BackgroundNotificationWorker {
         // complete 恒为 false：拉的是有上限的一页，不能据「缺席」推断已处理。
         // 撤销靠 notice 的 read_at（已读即 resolved），不靠缺席。
         final sent = await inbox.handleNotices(page.notices, focused: false);
-        await state.markChecked(DateTime.now());
+        // 成功也写：读数要能回答「这一次跑成功了吗」，不能只有失败才留痕。
+        await _record(
+          state,
+          BackgroundCheckResult(
+            outcome: BackgroundCheckOutcome.ok,
+            at: DateTime.now(),
+            unread: page.unread,
+            fetched: page.notices.length,
+            shown: sent.length,
+          ),
+        );
         SpbLog.info('后台通知检查完成', {
           'unread': page.unread,
           'fetched': page.notices.length,
@@ -212,14 +228,60 @@ class BackgroundNotificationWorker {
     } on AuthError catch (error) {
       // 后台不清除凭证、不跳登录；再次登录后任务仍可继续。
       SpbLog.warn('后台通知暂时无法认证', {'error': error.message});
+      await _record(
+        state,
+        BackgroundCheckResult(
+          outcome: BackgroundCheckOutcome.failed,
+          at: DateTime.now(),
+          failure: BackgroundCheckFailure.auth,
+          error: error.message,
+        ),
+      );
       return true;
     } catch (error) {
       SpbLog.warn('后台通知检查失败，将退避重试', {'error': error.toString()});
+      await _record(
+        state,
+        BackgroundCheckResult(
+          outcome: BackgroundCheckOutcome.failed,
+          at: DateTime.now(),
+          failure: BackgroundCheckFailure.request,
+          error: error.toString(),
+        ),
+      );
       return false;
     } finally {
       deadline.cancel();
       stop();
       await state.close();
+    }
+  }
+
+  /// 记一条「有意不发」并返回「本轮算成功」（不触发退避重试）。
+  Future<bool> _skip(
+    NotificationStateStore state,
+    BackgroundCheckSkip skip,
+  ) async {
+    await _record(
+      state,
+      BackgroundCheckResult(
+        outcome: BackgroundCheckOutcome.skipped,
+        at: DateTime.now(),
+        skip: skip,
+      ),
+    );
+    return true;
+  }
+
+  /// 落盘失败只记日志：诊断读数写不进去，绝不能连累「这一轮发不发通知」。
+  Future<void> _record(
+    NotificationStateStore state,
+    BackgroundCheckResult result,
+  ) async {
+    try {
+      await state.recordBackgroundCheck(result);
+    } on Object catch (error) {
+      SpbLog.warn('后台检查结果落盘失败', {'error': error.toString()});
     }
   }
 }

@@ -132,15 +132,14 @@ final noticeCenterProvider = Provider.autoDispose<NoticeCenter?>((ref) {
   return center;
 });
 
-/// 「上一次后台检查成功」的时刻（设置页展示用）。
+/// 后台检查读数（上次成功时刻 + 最近一次结局，设置页展示用）。
 ///
 /// 返回 null = 该端根本没有后台排程（桌面端 / iOS），设置页据此不展示那一行。
-final lastBackgroundCheckProvider = Provider<Future<DateTime?> Function()?>((
-  ref,
-) {
-  if (!supportsBackgroundNotifications) return null;
-  return ref.watch(notificationStateStoreProvider).lastCheckAt;
-});
+final backgroundCheckReportProvider =
+    Provider<Future<BackgroundCheckReport> Function()?>((ref) {
+      if (!supportsBackgroundNotifications) return null;
+      return ref.watch(notificationStateStoreProvider).backgroundCheckReport;
+    });
 
 final notificationPollingSchedulerProvider =
     Provider<NotificationPollingScheduler>(

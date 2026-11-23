@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -123,6 +125,7 @@ void main() {
   });
 
   group('后台 Worker 使用真实 API 适配和通知判定', () {
+    late Directory directory;
     late NotificationStateStore state;
     late InMemoryTokenStore tokens;
     late _Sink sink;
@@ -130,8 +133,33 @@ void main() {
     late DioAdapter adapter;
     late bool foreground;
     late int endpointCalls;
+    File file() => File('${directory.path}/state.db');
+
+    /// 直接建同步连接（不走 `NotificationStateStore.open` 的
+    /// `createInBackground`）：同一进程里同时开多个后台 isolate 连接会让 drift
+    /// 在测试环境下报「Channel was closed」，而这里要的只是「同一文件多个连接」。
+    NotificationStateStore openStore() =>
+        NotificationStateStore(AppDatabase(NativeDatabase(file())));
+
+    /// worker 的 finally 会 close 掉它自己那份 store（后台 isolate 每轮自开库），
+    /// 故回读一律另开一个连接——这也顺带验证了「读数确实落了盘」。
+    Future<BackgroundCheckReport> report() async {
+      final reader = openStore();
+      try {
+        return await reader.backgroundCheckReport();
+      } finally {
+        await reader.close();
+      }
+    }
+
+    tearDown(() async {
+      await state.close();
+      await directory.delete(recursive: true);
+    });
     setUp(() async {
-      state = NotificationStateStore(AppDatabase(NativeDatabase.memory()));
+      directory = await Directory.systemTemp.createTemp('spb-bg-notify-');
+      state = openStore();
+      await state.generation();
       tokens = InMemoryTokenStore();
       await tokens.write(const StoredTokens(accessToken: 'test-token'));
       sink = _Sink();
@@ -141,7 +169,7 @@ void main() {
       adapter = DioAdapter(dio: dio);
     });
     BackgroundNotificationWorker worker() => BackgroundNotificationWorker(
-      openState: () => state,
+      openState: openStore,
       sink: sink,
       apiClient: dio,
       createTokens: (_, _) => tokens,
@@ -182,6 +210,34 @@ void main() {
       expect(await worker().run(), isTrue);
       expect(sink.shown.single.payload, '/chat/g1');
       expect(sink.shown.single.title, '需要你确认');
+      // 成功也要留读数：否则设置页只能回答「跑过没有」，答不了「这次跑成没有」。
+      final after = await report();
+      expect(after.last!.outcome, BackgroundCheckOutcome.ok);
+      expect(after.last!.fetched, 1);
+      expect(after.last!.shown, 1);
+      expect(after.lastSuccessAt, isNotNull);
+    });
+
+    test('每种「有意不发」都留下可读的成因（否则用户只能猜）', () async {
+      // 前台
+      foreground = true;
+      expect(await worker().run(), isTrue);
+      expect((await report()).last!.skip, BackgroundCheckSkip.foreground);
+      foreground = false;
+
+      // 没权限
+      sink.permitted = false;
+      expect(await worker().run(), isTrue);
+      expect((await report()).last!.skip, BackgroundCheckSkip.noPermission);
+      sink.permitted = true;
+
+      // 未登录
+      await tokens.clear();
+      expect(await worker().run(), isTrue);
+      final loggedOut = await report();
+      expect(loggedOut.last!.skip, BackgroundCheckSkip.loggedOut);
+      // 跳过不写「上次成功」：那个时刻只代表真的成功过。
+      expect(loggedOut.lastSuccessAt, isNull);
     });
     test('没有未读也拉取已读事实以撤销陈旧通知', () async {
       stubUnread(0);
@@ -214,6 +270,11 @@ void main() {
       expect(await worker().run(), isFalse);
       expect(await tokens.read(), isNotNull);
       expect(sink.shown, isEmpty);
+      // 失败要留痕：这是「退避重试」与「压根没跑」的唯一区分点。
+      final failed = await report();
+      expect(failed.last!.outcome, BackgroundCheckOutcome.failed);
+      expect(failed.last!.failure, BackgroundCheckFailure.request);
+      expect(failed.last!.error, isNotNull);
     });
     test('网络等待期间换账号，旧响应不能发通知', () async {
       dio.interceptors.add(
@@ -230,6 +291,7 @@ void main() {
       stubList([notice()]);
       expect(await worker().run(), isTrue);
       expect(sink.shown, isEmpty);
+      expect((await report()).last!.skip, BackgroundCheckSkip.sessionChanged);
     });
     test('网络等待期间回到前台，不补弹通知', () async {
       dio.interceptors.add(

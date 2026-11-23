@@ -244,7 +244,7 @@ class SettingsPage extends StatefulWidget {
     this.onRunNotificationSelfTest,
     this.noticeCenter,
     this.onOpenNotice,
-    this.loadLastBackgroundCheck,
+    this.loadBackgroundCheck,
     this.onOpenAccountSecurity,
     this.onScanQr,
     this.onQrScanned,
@@ -471,7 +471,11 @@ class SettingsPage extends StatefulWidget {
   /// 分钟，Doze / 待机分桶 / 被划掉都会推迟或取消）。没有这个读数时，用户和
   /// 我们都只能猜「到底跑过没有」——而「没收到通知」的两种原因（没跑 / 跑了
   /// 但没卡）处置方式完全不同。只陈述事实，不承诺时效。
-  final Future<DateTime?> Function()? loadLastBackgroundCheck;
+  ///
+  /// 读数含**最近一次**的结局（不只是上次成功时刻）：「这一次为什么没弹」要看
+  /// 它——在前台 / 没权限 / 在退避 三种处置完全不同，而它们都会让
+  /// 「上次成功」停在一个旧时刻上。
+  final Future<BackgroundCheckReport> Function()? loadBackgroundCheck;
 
   /// 是否展示「自动同步」区块（启动时 / 周期）。
   ///
@@ -585,11 +589,11 @@ class _SettingsPageState extends State<SettingsPage>
   /// 我们（或截图），而 SnackBar 几秒后就没了。
   NotificationSelfTestReport? _notificationSelfTestReport;
 
-  /// 上一次后台检查成功的时刻（null = 从未成功过）。
-  DateTime? _lastBackgroundCheck;
+  /// 后台检查读数（上次成功时刻 + 最近一次结局）。null = 还没读到。
+  BackgroundCheckReport? _backgroundCheck;
 
   /// 是否已经读过一次（区分「从未成功」与「还没读到」）。
-  bool _loadedLastBackgroundCheck = false;
+  bool _loadedBackgroundCheck = false;
 
   /// 读取本身失败（区别于「读到了、就是从未成功」）。
   bool _lastBackgroundCheckReadFailed = false;
@@ -673,8 +677,8 @@ class _SettingsPageState extends State<SettingsPage>
       unawaited(_loadLaunchAtStartup());
       unawaited(_loadThemeMode());
       unawaited(_loadBiometricLock());
-      if (widget.loadLastBackgroundCheck != null) {
-        unawaited(_loadLastBackgroundCheck());
+      if (widget.loadBackgroundCheck != null) {
+        unawaited(_loadBackgroundCheck());
       }
       if (!settings.scope.allGroups) unawaited(_loadGroups());
     } catch (e) {
@@ -919,42 +923,58 @@ class _SettingsPageState extends State<SettingsPage>
     );
   }
 
-  /// 读「上次后台检查成功」的时刻。失败不报错，只当没读到。
-  Future<void> _loadLastBackgroundCheck() async {
-    final loader = widget.loadLastBackgroundCheck;
+  /// 读后台检查读数（上次成功时刻 + 最近一次结局）。失败不报错，只当没读到。
+  Future<void> _loadBackgroundCheck() async {
+    final loader = widget.loadBackgroundCheck;
     if (loader == null) return;
-    DateTime? at;
+    BackgroundCheckReport? report;
     var failed = false;
     try {
-      at = await loader();
+      report = await loader();
     } on Object catch (e) {
       failed = true;
-      SpbLog.warn('读取后台通知检查时间失败', {'error': e.toString()});
+      SpbLog.warn('读取后台通知检查读数失败', {'error': e.toString()});
     }
     if (!mounted) return;
     setState(() {
-      _lastBackgroundCheck = at;
+      _backgroundCheck = report;
       _lastBackgroundCheckReadFailed = failed;
-      _loadedLastBackgroundCheck = true;
+      _loadedBackgroundCheck = true;
     });
   }
 
   static String _two(int value) => value.toString().padLeft(2, '0');
 
-  /// 「后台检查」行的副标题：只陈述事实（周期 + 上次成功的时刻）。
+  /// 「后台检查」行的副标题：只陈述事实（周期 + 上次成功 + 最近一次结局）。
   ///
   /// 不写「保证送达」之类的承诺——`WorkManager` 在 Doze / 待机分桶 / 用户
   /// 划掉应用时会被推迟甚至取消，写死承诺只会在没收到时误导排查方向。
+  ///
+  /// ## 为什么要多给一段「最近一次」
+  ///
+  /// 只有「上次成功」时，「这次没收到」的三种成因（在前台 / 没权限 / 在退避）
+  /// 全都表现为「时刻停在很早以前」，用户与我们都只能猜。最近一次结局把
+  /// 处置方向直接分开：前两种要用户去系统设置，第三种等着就行。
+  ///
+  /// 最近一次是**成功**时不追加：那一轮已经由「上次成功：…」表达了，重复一遍
+  /// 只会把同一件事说两次。
   String get _backgroundCheckSubtitle {
-    if (!_loadedLastBackgroundCheck) return '每 15 分钟检查一次待确认事项（读取中…）';
+    const head = '每 15 分钟检查一次待确认事项';
+    if (!_loadedBackgroundCheck) return '$head（读取中…）';
     if (_lastBackgroundCheckReadFailed) {
       // 「读不到」与「从未跑过」处置不同：前者可能是存储故障，后者是还没跑。
-      return '每 15 分钟检查一次待确认事项（上次检查时间读取失败）';
+      return '$head（上次检查时间读取失败）';
     }
-    final at = _lastBackgroundCheck;
+    final report = _backgroundCheck;
+    final last = report?.last;
+    final recent = last == null || last.outcome == BackgroundCheckOutcome.ok
+        ? null
+        : describeBackgroundCheckResult(last);
+    final at = report?.lastSuccessAt;
     if (at == null) {
-      return '每 15 分钟检查一次待确认事项；尚未成功执行过'
-          '（需已登录并允许通知）';
+      return recent == null
+          ? '$head；尚未成功执行过（需已登录并允许通知）'
+          : '$head；尚未成功执行过，最近一次：$recent';
     }
     final local = at.toLocal();
     final now = DateTime.now();
@@ -966,7 +986,8 @@ class _SettingsPageState extends State<SettingsPage>
         ? '今天 ${_two(local.hour)}:${_two(local.minute)}'
         : '${_two(local.month)}-${_two(local.day)} '
               '${_two(local.hour)}:${_two(local.minute)}';
-    return '每 15 分钟检查一次待确认事项；上次成功：$stamp（系统可能延迟或跳过）';
+    final success = '$head；上次成功：$stamp（系统可能延迟或跳过）';
+    return recent == null ? success : '$success；最近一次：$recent';
   }
 
   /// 打开 IdP 账号安全页（Passkey / 双因素）。
@@ -2095,7 +2116,7 @@ class _SettingsPageState extends State<SettingsPage>
 
               // 后台检查（仅 Android 注入）：WorkManager 是尽力而为的，
               // 这行读数就是「到底跑过没有」的唯一证据。
-              if (widget.loadLastBackgroundCheck != null) ...[
+              if (widget.loadBackgroundCheck != null) ...[
                 const SizedBox(height: SpbSpacing.lg),
                 Card(
                   margin: EdgeInsets.zero,

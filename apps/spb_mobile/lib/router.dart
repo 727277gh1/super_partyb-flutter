@@ -999,7 +999,7 @@ class _SettingsTab extends ConsumerWidget {
       onOpenNotice: (route) => context.go(route),
       // 后台检查（仅 Android）：没有远程推送，这条链路是尽力而为的，
       // 设置页据此展示「上次成功」时刻（§6.110）。桌面端不注入 → 不展示。
-      loadLastBackgroundCheck: ref.watch(lastBackgroundCheckProvider),
+      loadBackgroundCheck: ref.watch(backgroundCheckReportProvider),
       // 账号安全（Passkey / 双因素）：交给系统浏览器，理由见
       // `_openAccountSecurityPage` 与 `SpbEnv.accountSecurityUrl` 的文档。
       onOpenAccountSecurity: _openAccountSecurityPage,

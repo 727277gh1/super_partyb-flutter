@@ -160,7 +160,7 @@ TARGETS = [
                 'saveBiometricLock',
                 'onScanQr',
                 'onQrScanned',
-                'loadLastBackgroundCheck',
+                'loadBackgroundCheck',
             },
         },
     },

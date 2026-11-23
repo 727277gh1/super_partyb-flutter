@@ -91,8 +91,8 @@ void main() {
         isFalse,
         reason: '只有 Android 有可靠的后台排程；其他平台不得注册定时任务',
       );
-      // 没有排程就没有「上次成功」可读 → 设置页不展示那一行。
-      expect(container.read(lastBackgroundCheckProvider), isNull);
+      // 没有排程就没有后台检查读数可读 → 设置页不展示那一行。
+      expect(container.read(backgroundCheckReportProvider), isNull);
     });
   });
 

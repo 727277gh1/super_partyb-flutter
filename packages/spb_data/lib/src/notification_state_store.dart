@@ -35,6 +35,7 @@ class NotificationStateStore implements ConfirmationReceiptStore {
   static const _receiptsKey = 'notifications.receipts.v1';
   static const _generationKey = 'notifications.session_generation';
   static const _lastCheckKey = 'notifications.last_success';
+  static const _lastResultKey = 'notifications.last_check_result.v1';
 
   /// 上一次后台检查**成功**的时刻（null = 从未成功过）。
   ///
@@ -46,6 +47,65 @@ class NotificationStateStore implements ConfirmationReceiptStore {
 
   Future<void> markChecked(DateTime at) =>
       preferences.setString(_lastCheckKey, at.toUtc().toIso8601String());
+
+  /// 设置页的完整读数：上次成功时刻 + **最近一次**（任意结局）。
+  ///
+  /// 两者缺一不可：`lastSuccessAt` 回答「跑通过没有」，`last` 回答「这一次
+  /// 为什么没弹」。只给前者时，用户报「收不到通知」我们区分不了「在前台」
+  /// 「没权限」「在退避」。
+  Future<BackgroundCheckReport> backgroundCheckReport() async =>
+      BackgroundCheckReport(
+        lastSuccessAt: await lastCheckAt(),
+        last: _decodeResult(await preferences.getString(_lastResultKey)),
+      );
+
+  /// 记一轮后台检查的结局（成功也写）。
+  ///
+  /// 成功时顺带刷新 [lastCheckAt]：两者是同一次事实的两个视角，分成两处写
+  /// 会出现「最近一次成功、上次成功时刻却是旧的」这种自相矛盾的读数。
+  ///
+  /// 失败/跳过**不动** [lastCheckAt]——旧时刻代表「确实成功过」，不是本轮。
+  Future<void> recordBackgroundCheck(BackgroundCheckResult result) async {
+    if (result.outcome == BackgroundCheckOutcome.ok) {
+      await markChecked(result.at);
+    }
+    await preferences.setString(
+      _lastResultKey,
+      jsonEncode({
+        'outcome': result.outcome.name,
+        'at': result.at.toUtc().toIso8601String(),
+        if (result.skip != null) 'skip': result.skip!.name,
+        if (result.failure != null) 'failure': result.failure!.name,
+        if (result.unread != null) 'unread': result.unread,
+        if (result.fetched != null) 'fetched': result.fetched,
+        if (result.shown != null) 'shown': result.shown,
+        if (result.error != null) 'error': result.error,
+      }),
+    );
+  }
+
+  /// 解析失败一律当「没有这条记录」：诊断读数坏掉不能连累排程与设置页。
+  static BackgroundCheckResult? _decodeResult(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      final at = DateTime.tryParse(data['at'] as String? ?? '');
+      final outcome = _byName(BackgroundCheckOutcome.values, data['outcome']);
+      if (at == null || outcome == null) return null;
+      return BackgroundCheckResult(
+        outcome: outcome,
+        at: at,
+        skip: _byName(BackgroundCheckSkip.values, data['skip']),
+        failure: _byName(BackgroundCheckFailure.values, data['failure']),
+        unread: data['unread'] as int?,
+        fetched: data['fetched'] as int?,
+        shown: data['shown'] as int?,
+        error: data['error'] as String?,
+      );
+    } on Object {
+      return null;
+    }
+  }
 
   @override
   Future<T> exclusive<T>(Future<T> Function() action) {
@@ -101,6 +161,19 @@ class NotificationStateStore implements ConfirmationReceiptStore {
       );
 
   Future<void> close() => db.close();
+}
+
+/// 按枚举 `name` 反查（未知值返回 null，不抛）。
+///
+/// 不用 `package:collection` 的 `firstOrNull`：本包只在测试里用它，为一行反查
+/// 引一个运行期依赖不值得；而「升级/回滚时读到未来版本的枚举名」必须当成
+/// 「没有这条记录」而不是异常。
+T? _byName<T extends Enum>(List<T> values, Object? name) {
+  if (name is! String) return null;
+  for (final value in values) {
+    if (value.name == name) return value;
+  }
+  return null;
 }
 
 /// 凭证仍在 Keystore；所有 engine 的**登录、登出和 refresh** 共享数据库互斥。

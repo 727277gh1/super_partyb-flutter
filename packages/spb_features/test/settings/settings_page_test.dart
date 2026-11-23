@@ -2330,7 +2330,7 @@ void _notificationSelfTestTests() {
 void _backgroundCheckTests() {
   Future<void> pumpRow(
     WidgetTester tester, {
-    required Future<DateTime?> Function()? load,
+    required Future<BackgroundCheckReport> Function()? load,
   }) async {
     tester.view.physicalSize = const Size(1000, 2400);
     tester.view.devicePixelRatio = 1.0;
@@ -2349,7 +2349,7 @@ void _backgroundCheckTests() {
           executePrune: (_) async => const PruneOutcome(deleted: 0, failed: {}),
           pickDirectory: () async => null,
           desktopInfo: DesktopIntegrationInfo.hidden,
-          loadLastBackgroundCheck: load,
+          loadBackgroundCheck: load,
         ),
       ),
     );
@@ -2368,7 +2368,7 @@ void _backgroundCheckTests() {
     });
 
     testWidgets('从未成功过时明说「尚未成功执行过」', (tester) async {
-      await pumpRow(tester, load: () async => null);
+      await pumpRow(tester, load: () async => BackgroundCheckReport.empty);
 
       expect(
         find.byKey(const ValueKey('settings-background-check')),
@@ -2379,7 +2379,19 @@ void _backgroundCheckTests() {
 
     testWidgets('有时刻时展示它（今天的用「今天 HH:mm」）', (tester) async {
       final at = DateTime.now();
-      await pumpRow(tester, load: () async => at);
+      await pumpRow(
+        tester,
+        load: () async => BackgroundCheckReport(
+          lastSuccessAt: at,
+          last: BackgroundCheckResult(
+            outcome: BackgroundCheckOutcome.ok,
+            at: at,
+            unread: 1,
+            fetched: 3,
+            shown: 1,
+          ),
+        ),
+      );
 
       final local = at.toLocal();
       final hh = local.hour.toString().padLeft(2, '0');
@@ -2387,6 +2399,61 @@ void _backgroundCheckTests() {
       expect(find.textContaining('上次成功：今天 $hh:$mm'), findsOneWidget);
       // 只陈述事实：不给「一定送达」的承诺。
       expect(find.textContaining('保证'), findsNothing);
+    });
+
+    testWidgets('从未成功且最近一次是「没权限」时，指出成因而不是只说没跑过', (tester) async {
+      await pumpRow(
+        tester,
+        load: () async => BackgroundCheckReport(
+          last: BackgroundCheckResult(
+            outcome: BackgroundCheckOutcome.skipped,
+            at: DateTime.now(),
+            skip: BackgroundCheckSkip.noPermission,
+          ),
+        ),
+      );
+
+      expect(find.textContaining('尚未成功执行过'), findsOneWidget);
+      expect(find.textContaining('没有通知权限'), findsOneWidget);
+    });
+
+    testWidgets('有成功时刻但最近一次失败时，两件事都说', (tester) async {
+      final at = DateTime.now().subtract(const Duration(hours: 3));
+      await pumpRow(
+        tester,
+        load: () async => BackgroundCheckReport(
+          lastSuccessAt: at,
+          last: BackgroundCheckResult(
+            outcome: BackgroundCheckOutcome.failed,
+            at: DateTime.now(),
+            failure: BackgroundCheckFailure.request,
+            error: 'DioException [connection timeout]',
+          ),
+        ),
+      );
+
+      expect(find.textContaining('上次成功：'), findsOneWidget);
+      expect(find.textContaining('最近一次：请求失败'), findsOneWidget);
+      expect(find.textContaining('connection timeout'), findsOneWidget);
+    });
+
+    testWidgets('最近一次成功不重复说（那一轮已由「上次成功」表达）', (tester) async {
+      final at = DateTime.now();
+      await pumpRow(
+        tester,
+        load: () async => BackgroundCheckReport(
+          lastSuccessAt: at,
+          last: BackgroundCheckResult(
+            outcome: BackgroundCheckOutcome.ok,
+            at: at,
+            unread: 0,
+            fetched: 0,
+            shown: 0,
+          ),
+        ),
+      );
+
+      expect(find.textContaining('最近一次'), findsNothing);
     });
 
     testWidgets('读取失败与「从未跑过」区分开', (tester) async {
