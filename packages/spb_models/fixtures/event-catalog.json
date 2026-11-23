@@ -487,7 +487,8 @@
       "optional": [
         "elapsed_ms",
         "first_token_ms",
-        "finalizer"
+        "finalizer",
+        "reason"
       ],
       "producer": [
         "internal/chat/turn_worker.go:processTurn",
@@ -924,6 +925,50 @@
       ],
       "consumers": [
         "debug"
+      ],
+      "actions": []
+    },
+    {
+      "type": "goal_gate_replan",
+      "form": "durable",
+      "category": "event",
+      "timeline": true,
+      "persist": true,
+      "broadcast": true,
+      "diagnostics_exempt": false,
+      "retention": "permanent",
+      "log": {
+        "level": "WARN",
+        "fields": [
+          "task_id",
+          "rounds",
+          "threshold"
+        ],
+        "aggregation": "per_turn",
+        "distinct": "task_id"
+      },
+      "envelope": [
+        "group_id",
+        "turn_id",
+        "request_id"
+      ],
+      "required": [
+        "task_id",
+        "rounds",
+        "threshold"
+      ],
+      "optional": [
+        "max_rounds_per_task",
+        "reason",
+        "task_title"
+      ],
+      "producer": [
+        "internal/chatgate/goal_gate.go:decide"
+      ],
+      "consumers": [
+        "webapp",
+        "miniapp",
+        "flutter"
       ],
       "actions": []
     },
@@ -2085,6 +2130,40 @@
         "webapp",
         "miniapp",
         "flutter"
+      ],
+      "actions": []
+    },
+    {
+      "type": "todo.changed",
+      "form": "delta",
+      "category": "event",
+      "timeline": false,
+      "persist": false,
+      "broadcast": true,
+      "diagnostics_exempt": false,
+      "retention": "permanent",
+      "log": null,
+      "envelope": [
+        "user_id",
+        "group_id"
+      ],
+      "required": [
+        "op"
+      ],
+      "optional": [
+        "group_id",
+        "review_id",
+        "path",
+        "directory",
+        "reason",
+        "turn_id"
+      ],
+      "producer": [
+        "internal/workers/groupsync/control.go:notifyTodoChanged"
+      ],
+      "consumers": [
+        "webapp",
+        "miniapp"
       ],
       "actions": []
     },

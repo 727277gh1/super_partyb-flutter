@@ -17,8 +17,11 @@ packages/spb_models/fixtures/event-catalog.json        ← 本文件（与本仓
 producer/consumers/actions`（`entries`），以及用户动作表（`actions`：
 端点 / 提交字段 / 幂等键 / 回执事件）。
 
-上一次同步基线（2026-11-16）：`entries=62`、`类型=60`、`timeline 类型=20`、
+上一次同步基线（2026-11-20）：`entries=66`、`类型=63`、`timeline 类型=21`、
 `动作=5`、`schema_version=1`。
+
+本次同步一并引入两条此前缺失的类型：`goal_gate_replan`（落库、进时间线，已补
+归约 case 与渲染器）与 `todo.changed`（Transient 通知，仅登记、本仓不据此刷新）。
 
 ## 更新流程（三仓联动，顺序不能颠倒）
 

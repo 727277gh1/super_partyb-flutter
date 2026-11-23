@@ -116,6 +116,17 @@ class EventTypes {
   // ---- Goal Gate ----
   static const goalGateDecision = 'goal_gate_decision';
   static const goalGateStopped = 'goal_gate_stopped';
+
+  /// 任务轮次诊断通知（`chatgate/goal_gate.go`）。
+  ///
+  /// **落库事件**（`FormDurable`，`timeline: true`）：同一任务累计占用轮次达阈值
+  /// 时，本轮被换成「先诊断规划」的诊断轮。payload `{task_id, rounds, threshold}`
+  /// + 可选 `{max_rounds_per_task, reason, task_title}`。
+  ///
+  /// 与 [goalGateStopped] 是**一对相反的结论**：本项说「还在跑，但先回头审计划」，
+  /// 后者说「已经停了」。归约结果为 `GoalGateReplanItem`（见 `event_reducer.dart`）。
+  static const goalGateReplan = 'goal_gate_replan';
+
   static const scheduleCreated = 'schedule_created';
   static const groupMetadataUpdated = 'group_metadata_updated';
 
@@ -308,6 +319,7 @@ class EventTypes {
     routingFeedbackRequest,
     goalGateDecision,
     goalGateStopped,
+    goalGateReplan,
     scheduleCreated,
     groupMetadataUpdated,
     goalUpdated,
@@ -346,6 +358,10 @@ class EventTypes {
     followUpSuggested,
     goalGateDecision,
     goalGateStopped,
+    // 任务轮次诊断：本轮被换成「先诊断规划」（见 [goalGateReplan]）。
+    // 父集合必须收录，否则 [shouldSurfaceUnknown] 会把它当新增时间线事件上报；
+    // 归约器已有显式 case，渲染为一条居中窄条提示。
+    goalGateReplan,
     // 自动续跑排程（`chatgate/goal_gate.go:519` 的 emitScheduleCreated）。
     //
     // 与 [goalGateStopped] 是**一对**：本项说「即将继续」，后者说「已停止」。
