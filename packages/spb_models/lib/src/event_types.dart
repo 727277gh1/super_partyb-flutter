@@ -157,6 +157,25 @@ class EventTypes {
   /// 客户端收到后应重新拉 group 详情，而非把 payload 里的标题当权威值渲染。
   static const groupTitleUpdated = 'group_title_updated';
 
+  /// 待办清单失效通知（`internal/workers/groupsync/control.go:notifyTodoChanged`）。
+  ///
+  /// **Transient**：真源是 GET（`workspace-sync/reviews` 的挂起队列 + `local-files`
+  /// 的 `sync_state`），事件只提示「你手上的清单过期了」。payload 只保证 `op`
+  /// （`created` = 新挂起项 / `resolved` = 已被处理），其余键（`review_id`、
+  /// `path`、`reason`…）客户端**必须能缺失**——不得从事件推导列表或计数。
+  ///
+  /// 信封是群级 `{user_id, group_id}`，**没有 turn**（同步拦截发生在 worker 的
+  /// 扫描/文件事件里，多数与 turn 无关，`chat_events.turn_id` 是 NOT NULL，
+  /// 故服务端只广播不落库）。
+  ///
+  /// 本仓目前**不据此刷新**（`WorkspaceSyncReviewsSection` 仍走
+  /// `collectWorkspaceSyncReviews` 的轮询，事件丢了也只是晚一轮）。登记在这里
+  /// 的唯一理由是契约对齐：它必须出现在目录对拍的 `all` 里，否则
+  /// `shouldSurfaceUnknown` 会把它当成「服务端新增的时间线事件」——虽然
+  /// Transient 让它本就走不到那一步，但「既没实现也没登记」是灰区，而灰区正是
+  /// #116 要消灭的东西。
+  static const todoChanged = 'todo.changed';
+
   /// pigo session 文件缺失（`internal/chatexec/pigo_session_file.go`）。
   ///
   /// 属诊断事件：说明某个 agent 绑定的 session 已丢失，服务端会自愈重建。
@@ -294,6 +313,7 @@ class EventTypes {
     goalUpdated,
     confirmationExpired,
     groupUpdated,
+    todoChanged,
     groupTitleUpdated,
     pigoSessionMissing,
     habitSuggestionCreated,

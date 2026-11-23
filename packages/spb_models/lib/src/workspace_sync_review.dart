@@ -15,8 +15,10 @@
 /// 自己的挂起队列：目录待同步文件数 / 总量 / 突增数超过阈值、或单文件超过上限时，
 /// worker **不派发上传**，把这些文件按目录或按文件挂起，等人工确认。
 ///
-/// 两者没有任何关联，**不能**用确认卡那套端点处理；服务端也不会为它 emit 事件
-/// （故客户端只能轮询，见 `spb_domain/workspace_sync_reviews.dart`）。
+/// 两者没有任何关联，**不能**用确认卡那套端点处理。服务端只为它发一条
+/// `todo.changed`（Transient，见 `EventTypes.todoChanged`），那只是「清单过期了」
+/// 的失效通知，**不携带任何 review 数据**——列表仍只能靠 GET
+/// （本仓因此照旧轮询，见 `spb_domain/workspace_sync_reviews.dart`）。
 ///
 /// ## 字段名是 snake_case
 ///

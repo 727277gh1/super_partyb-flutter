@@ -589,6 +589,12 @@ auto_turn_count, max_auto_turns}`（唯一产出点 `chatgate/goal_gate.go`）�
 的 `reason` 可能取新值 `task_timeout`（任务级超时熔断）。全部是**加法**，旧客户端
 按未知键忽略即可。
 
+**`goal_gate_replan`（2026-11-20）**：同一任务累计占用轮次达阈值时，本轮被换成
+「先诊断规划」的诊断轮。payload `{task_id, rounds, threshold}`，可选
+`{max_rounds_per_task, reason, task_title}`。**落库事件**（`timeline: true`）。
+本仓目前只在 `EventTypes.timelineVisible` 登记（过目录对拍），渲染器未实现，
+归约结果为「未知事件」行——可见而非静默（见 §5.4.1b）。
+
 **任务重试端点（#123 解封入口）**：`POST /chat/goals/:goal_id/tasks/:task_id/retry`，
 body 可选 `{"error_reason": "..."}`（人工备注）。仅 `blocked` / `error_stopped`
 任务可调（其余 409 `task_not_blocked`）；成功返回 `{task, progress}`，效果 =
@@ -778,8 +784,17 @@ agent 又写了文件），客户端应**刷新列表让用户重新决定**，�
 **`ignore` 的语义是「写进基线」，不是删除**：文件仍在 workspace，之后即使内容再变也要
 等下一条新改动才重新进入候选（服务端只对「当前快照」放行）。
 
-**没有 SSE 事件**：`chatbus/catalog.go` 没有对应事件，服务端也不为挂起/解除 emit。
-webapp（`WorkspaceSyncReviews.tsx`）与客户端都只能轮询（15 秒）。
+**有一条失效通知，但不是数据通道**：`todo.changed`（`FormDelta`，`Persist: false`，
+信封 `{user_id, group_id}`，**无 turn**）。新挂起项出现（`op: created`）与拍板完成
+（`op: resolved`）时由 `workers/groupsync/control.go:notifyTodoChanged` 广播。
+payload 只保证 `op`，其余键（`review_id`/`path`/`reason`/`turn_id`）客户端必须能缺失。
+
+- 它**只表示「你手上的清单过期了」**：客户端收到后重拉 GET，**不得**从事件推导
+  列表或计数；断线丢失只是晚一轮轮询。
+- 群级通知（`user_id` + `group_id`），与本文件其它 turn 级事件不同，**不能**当
+  断线续传游标（不落库，用它做 `Last-Event-ID` 会回放查空、丢掉窗口内的事件）。
+- webapp 已接入（待办分区与文件面板即时 `mutate`）；本仓**仍轮询**，事件只为
+  契约对齐登记（`EventTypes.todoChanged`），收到后的默认分支是静默。
 
 客户端落点：`spb_models`（`WorkspaceSyncReview` / `WorkspaceSyncReviewsPage`）→
 `spb_api`（`listWorkspaceSyncReviews` / `resolveWorkspaceSyncReview`）→
