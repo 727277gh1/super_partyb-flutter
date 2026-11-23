@@ -788,8 +788,12 @@ agent 又写了文件），客户端应**刷新列表让用户重新决定**，�
 
 **有一条失效通知，但不是数据通道**：`todo.changed`（`FormDelta`，`Persist: false`，
 信封 `{user_id, group_id}`，**无 turn**）。新挂起项出现（`op: created`）与拍板完成
-（`op: resolved`）时由 `workers/groupsync/control.go:notifyTodoChanged` 广播。
+（`op: resolved`）、文件删除导致挂起项自动消失（`op: removed`）时由
+`workers/groupsync/control.go:notifyTodoChanged` 广播。
 payload 只保证 `op`，其余键（`review_id`/`path`/`reason`/`turn_id`）客户端必须能缺失。
+
+`local-files.sync_state` 的 `synced` 必须有有效上传快照支持；历史基线和忽略的
+未上传版本为 `unsynced`（仍可有 `sync_included: true`）。SPBF 当前不读取该字段。
 
 - 它**只表示「你手上的清单过期了」**：客户端收到后重拉 GET，**不得**从事件推导
   列表或计数；断线丢失只是晚一轮轮询。

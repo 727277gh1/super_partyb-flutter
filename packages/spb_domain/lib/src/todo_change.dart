@@ -2,10 +2,10 @@ import 'package:spb_models/spb_models.dart';
 
 /// 待办清单变更的 `op`（服务端 `todo.changed` 的 payload 必填键）。
 ///
-/// 值域来自 Go `workers/groupsync/control.go` 的 `todoOpCreated` / `todoOpResolved`
-/// 两个常量：新挂起项出现（`created`）与用户拍板完成（`resolved`）。
+/// 值域来自 Go `workers/groupsync/control.go`：新挂起项出现（`created`）、
+/// 用户拍板完成（`resolved`）与文件删除等引起的自动清理（`removed`）。
 ///
-/// 保持 enum 而非 String 的**唯一**目的：让消费方「认识的两个值」有名字；
+/// 保持 enum 而非 String 的**唯一**目的：让消费方认识的值有名字；
 /// [unknown] 的存在保证服务端将来新增 op 时**不会**被静默丢弃——那会让
 /// 「拍板后清单没刷新」这种症状重新出现。
 enum TodoChangeOp {
@@ -14,6 +14,9 @@ enum TodoChangeOp {
 
   /// 某条挂起项已被处理（`ResolveReview` 成功路径发）。
   resolved('resolved'),
+
+  /// 挂起项因文件删除等原因自动消失，消费方仍需重拉列表。
+  removed('removed'),
 
   /// 服务端新增了本客户端还不认识的 op。
   ///

@@ -36,7 +36,7 @@ void main() {
       );
     });
 
-    test('op=created 与 op=resolved 识别', () {
+    test('识别 created、resolved 与 removed', () {
       expect(
         TodoChange.fromEvent(event(payload: {'op': 'created'}))!.op,
         TodoChangeOp.created,
@@ -44,6 +44,10 @@ void main() {
       expect(
         TodoChange.fromEvent(event(payload: {'op': 'resolved'}))!.op,
         TodoChangeOp.resolved,
+      );
+      expect(
+        TodoChange.fromEvent(event(payload: {'op': 'removed'}))!.op,
+        TodoChangeOp.removed,
       );
     });
 
