@@ -27,6 +27,7 @@
 
 - [x] PWA / SPBF 站内通知对齐（[#120](https://git.atjog.com/dever/super_partyb-flutter/issues/120)）：桌面/移动应用级接入、共享通知中心/前台提示、完成与失败通知、持久版本判重、跨端已读与 Go 契约样本；实现已落地，验证结果见该 issue，Windows/macOS 真机与发布仍独立验收。
 - [x] Android 通知栏一直为空（release 包）：资源压缩把只被 Dart 字符串引用的 `ic_notification` 删了，`show()` 抛 `invalid_icon` 后静默降级；修法 `res/raw/keep.xml` + 产物级守卫，已在本地 release 产物验证（见 [§6.114](design-decisions/build-and-release.md)）。
+- [x] 桌面端点通知落回对话列表而不是那个 group：`showWindow` 的「切到默认页」导航晚于 payload 落位，把它顶掉；修法 = 新增 `revealWindow`（只提前台不换路由）+ 两端落位守卫（见 [§6.117](design-decisions/platform.md)）；本地自动化回归通过，桌面真机点击待复核。
 
 
 - [x] OIDC 登录（自实现 PKCE + loopback，非 `flutter_appauth`）

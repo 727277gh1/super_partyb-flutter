@@ -9,7 +9,13 @@ import 'package:spb_api/spb_api.dart';
 import 'package:spb_data/spb_data.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
+import 'package:spb_platform/spb_platform.dart';
 
+import 'package:flutter_local_notifications/flutter_local_notifications.dart'
+    show
+        NotificationAppLaunchDetails,
+        NotificationResponse,
+        NotificationResponseType;
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 
 import 'package:spb_mobile/providers.dart';
@@ -101,6 +107,55 @@ void main() {
       );
     });
   });
+  group('点通知落位到对应 group', () {
+    // 通知的 payload 是 `/chat/{groupId}`（`Notice.route` / 确认卡路径两条入口
+    // 都归到这里）。它必须真的导航到那个 group——否则「弹出了、也点回来了、
+    // 但回到的是对话列表」会被用户读成「通知没用」，而当前这一跳在卡片/通知
+    // 内容全对的情况下仍然可能是错的（落点由接线决定，不由文案决定）。
+    testWidgets('热路径（进程存活时点击）：落到该 group', (tester) async {
+      final sink = RecordingNotificationSink();
+      final h = await pumpApp(
+        tester,
+        notificationSink: sink,
+        // 从设置页出发：证明落位不是「本来就在那个对话」。
+        initialLocation: SpbRoutes.settings,
+      );
+      await tester.pump();
+
+      expect(sink.onSelect, isNotNull, reason: '必须接上插件的点击回调');
+      sink.onSelect!.call('/chat/grp_notified');
+      await tester.pumpAndSettle();
+
+      expect(h.router.state.matchedLocation, '/chat/grp_notified');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('冷启动（进程被杀后点击）：落到该 group', (tester) async {
+      final h = await pumpApp(
+        tester,
+        notificationSink: _LaunchFromNotification('/chat/grp_cold'),
+      );
+      await tester.pump();
+      // 冷启动的导航排在首帧回调里（initState 阶段路由栈尚未就绪）。
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(h.router.state.matchedLocation, '/chat/grp_cold');
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('冷启动：空 payload 退化为普通启动（不导航到空路径）', (tester) async {
+      final h = await pumpApp(
+        tester,
+        notificationSink: _LaunchFromNotification(null),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(h.router.state.matchedLocation, SpbRoutes.conversations);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
   group('应用级站内通知接线', () {
     for (final kind in [
       'confirmation_required',
@@ -749,4 +804,29 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+}
+
+/// 真的 [LocalNotificationSink]（能进 `is LocalNotificationSink` 分支），但把
+/// 平台通道里的「启动详情」换成固定值。
+///
+/// `flutter test` 没有插件通道，基类实现只会返回 null——那样就观测不到
+/// 「App 被杀后点通知」这条互斥于热路径的入口。
+class _LaunchFromNotification extends LocalNotificationSink {
+  _LaunchFromNotification(this.payload);
+
+  final String? payload;
+
+  @override
+  Future<bool> requestPermission() async => true;
+
+  @override
+  Future<NotificationAppLaunchDetails?> launchDetails() async =>
+      NotificationAppLaunchDetails(
+        true,
+        notificationResponse: NotificationResponse(
+          notificationResponseType:
+              NotificationResponseType.selectedNotification,
+          payload: payload,
+        ),
+      );
 }

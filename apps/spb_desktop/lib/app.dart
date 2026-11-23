@@ -238,10 +238,17 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
     // （`_router` 此时已存在，故其实可以）——选择 `_router` 是为了不依赖
     // `context` 在 `initState` 阶段的可用性（`GoRouter.of(context)` 在
     // `initState` 里拿不到 InheritedWidget）。
+    // ## 为什么是 `revealWindow` 而不是 `showWindow`
+    //
+    // `showWindow` 按角色**导航**（`main` → 首页，托盘/快捷键的语义），而它
+    // 的导航发生在 `windowManager.show()/focus()` 之后——也就是**晚于**下面
+    // 这行 `_router.go(payload)`。用 `showWindow` 时那个迟到的 `go('/')` 会把
+    // 刚设好的 `/chat/{groupId}` 顶掉，用户点完通知回到的是对话列表（不是
+    // 对应 group）。`revealWindow` 只负责「窗口出现在眼前」，路由归本回调。
     notifier.attach(
       onNavigate: (payload) {
         unawaited(
-          ref.read(desktopCapabilitiesProvider).showWindow(WindowRole.main),
+          ref.read(desktopCapabilitiesProvider).revealWindow(WindowRole.main),
         );
         _router.go(payload);
       },

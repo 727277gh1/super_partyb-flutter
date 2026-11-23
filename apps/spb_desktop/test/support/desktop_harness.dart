@@ -709,8 +709,25 @@ class FakeDesktopCapabilities implements DesktopCapabilities {
   @override
   Future<void> initialize() async {}
 
+  /// 收到的「显示窗口」请求（按角色、按顺序）。
+  ///
+  /// 与 [revealWindowCalls] 分开记：`showWindow` 会按角色导航
+  /// （`main` → 首页），通知点击用错了它就会把 `/chat/{groupId}` 顶掉——
+  /// 而那正是 `notification_click_test.dart` 钉住的回归。
+  final showWindowCalls = <WindowRole>[];
+
+  /// 收到的「提到前台、不改路由」请求（按角色、按顺序）。
+  final revealWindowCalls = <WindowRole>[];
+
   @override
-  Future<void> showWindow(WindowRole role) async {}
+  Future<void> showWindow(WindowRole role) async {
+    showWindowCalls.add(role);
+  }
+
+  @override
+  Future<void> revealWindow(WindowRole role) async {
+    revealWindowCalls.add(role);
+  }
 
   @override
   Future<void> hideWindow(WindowRole role) async {}

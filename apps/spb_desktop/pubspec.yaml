@@ -60,6 +60,9 @@ dev_dependencies:
   # 测试用：mock HTTP 响应，禁止真实网络。必须显式声明，
   # 否则 analyzer 报 depend_on_referenced_packages。
   http_mock_adapter: ^0.6.1
+  # 测试用：构造「冷启动通知点击」的 `NotificationAppLaunchDetails`。
+  # 运行时不直接 import（真实 sink 在 spb_platform 里封装）。
+  flutter_local_notifications: ^22.3.1
   build_runner: ^2.4.13
 
 flutter:

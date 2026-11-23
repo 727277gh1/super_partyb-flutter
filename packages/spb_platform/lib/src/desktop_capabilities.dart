@@ -130,8 +130,24 @@ abstract interface class DesktopCapabilities {
   /// 初始化（创建托盘、注册快捷键等）。应用启动时调用一次。
   Future<void> initialize();
 
-  /// 显示/聚焦某个角色的窗口。窗口不存在时创建。
+  /// 显示/聚焦某个角色的窗口，并**切到该角色的默认页面**。窗口不存在时创建。
+  ///
+  /// 「切页面」是托盘菜单与全局快捷键的语义（用户点「设置…」就是要去设置页）。
+  /// 只想让窗口出现在眼前、**不换页面**时用 [revealWindow]。
   Future<void> showWindow(WindowRole role);
+
+  /// 把窗口提到前台（显示 + 聚焦），**不改变当前页面**。
+  ///
+  /// ## 为什么与 [showWindow] 分开
+  ///
+  /// 通知点击是「我已经知道要去哪，你只要把窗口弄出来」：路由由调用方
+  /// （payload = `/chat/{groupId}`）决定。若这里走 [showWindow]，实现方会在
+  /// 它自己的异步流程末尾导航到角色默认页（`main` → `/`），把刚设好的
+  /// 对话路由顶掉——表现正是「点了通知，回到的是对话列表而不是那个 group」。
+  ///
+  /// 两者不能合并成一个带 `bool` 参数的方法：`showWindow` 的「导航」还连带着
+  /// 悬浮窗形态切换（见 `DesktopIntegration`），是**一整套流程**而不是一个开关。
+  Future<void> revealWindow(WindowRole role);
 
   /// 隐藏窗口（不销毁）。
   Future<void> hideWindow(WindowRole role);
@@ -591,6 +607,11 @@ class NoopDesktopCapabilities implements DesktopCapabilities {
   @override
   Future<void> showWindow(WindowRole role) async {
     SpbLog.debug('showWindow 在当前平台不可用', {'role': role.name});
+  }
+
+  @override
+  Future<void> revealWindow(WindowRole role) async {
+    SpbLog.debug('revealWindow 在当前平台不可用', {'role': role.name});
   }
 
   @override

@@ -317,7 +317,15 @@ class PlatformDesktopCapabilities
 
   @override
   Future<void> showWindow(WindowRole role) async {
-    // 单窗口模型：先确保主窗口可见/聚焦，再通知上层切到对应路由。
+    await revealWindow(role);
+    // 路由切换由上层负责（本层不依赖 go_router）。
+    _onShowWindow?.call(role);
+  }
+
+  @override
+  Future<void> revealWindow(WindowRole role) async {
+    // 单窗口模型：确保窗口可见/聚焦。**不通知路由**——通知点击的落点
+    // 由调用方（payload → `/chat/{groupId}`）决定（见接口文档）。
     // ⚠️ 这两行也要有日志：与 _applyOverlayStep 同一取向，原生层崩溃
     // 不走 Dart catch，若死在 show()/focus() 里，没有这行就分不清
     // 「死在导航前」还是「死在属性改写中」。
@@ -336,16 +344,13 @@ class PlatformDesktopCapabilities
     final revealedByOverlay =
         role == WindowRole.quickCapture && !isOverlayModeActive;
 
-    if (!revealedByOverlay) {
-      try {
-        await windowManager.show();
-        await windowManager.focus();
-      } catch (e) {
-        SpbLog.warn('显示窗口失败', {'role': role.name, 'error': '$e'});
-      }
+    if (revealedByOverlay) return;
+    try {
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (e) {
+      SpbLog.warn('显示窗口失败', {'role': role.name, 'error': '$e'});
     }
-    // 路由切换由上层负责（本层不依赖 go_router）。
-    _onShowWindow?.call(role);
   }
 
   @override

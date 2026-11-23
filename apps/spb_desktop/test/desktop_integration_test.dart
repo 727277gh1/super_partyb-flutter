@@ -128,8 +128,14 @@ class _WiringCapabilities
   // ---- 被托盘菜单触发的动作 ----
   final shown = <WindowRole>[];
 
+  /// 收到的「只要出现在眼前、不换页面」请求（通知点击路径专用）。
+  final revealed = <WindowRole>[];
+
   @override
   Future<void> showWindow(WindowRole role) async => shown.add(role);
+
+  @override
+  Future<void> revealWindow(WindowRole role) async => revealed.add(role);
 
   // ---- 其余能力（本测试不关心） ----
   @override
@@ -188,6 +194,8 @@ class _PlainCapabilities implements DesktopCapabilities {
   Future<void> initialize() async {}
   @override
   Future<void> showWindow(WindowRole role) async {}
+  @override
+  Future<void> revealWindow(WindowRole role) async {}
   @override
   Future<void> hideWindow(WindowRole role) async {}
   @override

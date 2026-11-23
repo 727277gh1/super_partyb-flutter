@@ -832,3 +832,62 @@ MSDN 签名手写，真机报障先看日志里的 `hr=0x...` 字段。
 - **不让 `normalizeWindowsPath` 返回「尽力归一化的原串」**：归一化不了的输入
   递给 explorer 就是缺陷形态本身；显式失败（提示「无法定位」）好于静默打开
   错误窗口。
+
+### 6.117 点系统通知回到对话列表而不是那个 group：`showWindow` 的导航晚于 payload 落位（2026-11）
+
+**症状**：桌面端点「任务已完成 / 任务执行失败」通知，应用被提到前台，但落在
+**对话列表**（`/`）而不是通知对应的 group；全程无报错，通知文案与 payload
+（`/chat/{groupId}`）都对。
+
+#### 根因：两个导航源抢同一次点击
+
+```
+onNavigate(payload)                      # payload = /chat/<gid>
+├─ unawaited(caps.showWindow(main))     # 异步：show() → focus() → 之后才导航
+└─ _router.go(payload)                  # 同步：先落位 /chat/<gid>
+        ↓（几毫秒后）
+DesktopIntegration._navigateToRole(main) → _router.go('/')   # 把落点顶掉
+```
+
+`showWindow` 是**托盘图标/全局快捷键**的语义：显示窗口 **并且**切到该角色的
+默认页（`main → /`，由 `DesktopIntegration._navigateToRole` 实现，被
+`desktop_integration_test.dart` 的 `main → /` 用例钉住）。而它的导航排在
+`windowManager.show()/focus()` **之后**，即**晚于**通知回调里那次 `go`。
+`_navigateToRole` 的「已在目标路由就跳过」保护在这里不生效：当前已是
+`/chat/<gid>`，目标 `/` 不同 → 照常导航。
+
+通知只在窗口**非聚焦**时发（`ConfirmationNotifier` 规则 3 / 桌面
+`NoticeCenter` 的 `show` 前置判定），所以这条路径**几乎每次点击**都会走到
+`showWindow`——用户看到的就是「点了通知，回到对话列表」。
+
+#### 修法：把「提到前台」与「切页面」拆成两个能力
+
+| 层 | 改动 |
+|---|---|
+| `spb_platform` `DesktopCapabilities` | 新增 `revealWindow(role)`：显示 + 聚焦，**不改路由**；`showWindow` 的文档改为「显示并切到该角色的默认页」 |
+| `spb_platform` `NoopDesktopCapabilities` | `revealWindow` 静默降级（与 `showWindow` 同构） |
+| `apps/spb_desktop` `bootstrap.dart` | `showWindow` = `revealWindow` + `onShowWindow`（原有的悬浮窗形态切换与 show/focus 逻辑全部留在 `revealWindow`，两条路径不会漂移） |
+| `apps/spb_desktop` `app.dart` | 通知点击改调 `revealWindow(main)`，`_router.go(payload)` 仍是唯一落点来源 |
+
+为什么不是「合并成一个带 `bool` 参数的 `showWindow`」：`showWindow` 的导航还
+牵着悬浮窗形态切换（`_enterOverlayWindow` / `_exitOverlayWindow`）与「已在目标
+路由就跳过」的保护，是一整套流程而不是一个开关；用一个 `navigate: false` 关掉
+其中一半，会让两条调用点共用一段谁也不敢改的代码。
+
+#### 守卫
+
+`apps/spb_desktop/test/notification_click_test.dart` 钉两件事：
+
+| 用例 | 钉住 |
+|---|---|
+| 热路径（进程存活时点击） | 落点 = `/chat/<gid>`；**`revealWindowCalls == [main]` 且 `showWindowCalls` 为空** |
+| 冷启动（进程被杀后点击） | 启动详情里的 payload 同样落位到 group |
+| 冷启动 + 空 payload | 留在默认路由（不能拼出空/`null` location） |
+
+反向验证：把 `app.dart` 里的 `revealWindow` 改回 `showWindow`，第一条用例立刻
+红（`showWindowCalls` 非空）——测试桩的 `showWindow` 是空实现，只断言落点的
+用例**抓不到**这个缺陷，所以必须同时断言「调了哪个能力」。
+
+`apps/spb_mobile/test/router_notify_test.dart` 补同型三条：移动端没有
+`showWindow` 那层导航，但「点击 → 落到该 group」此前也没有用例守着，而它是
+`payload` 正确之后唯一的失败点。

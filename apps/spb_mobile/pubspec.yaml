@@ -83,6 +83,9 @@ dev_dependencies:
   # 使「待验证登录请求跨进程恢复」能在无平台通道的 flutter test 里跑。
   plugin_platform_interface: ^2.1.8
   flutter_secure_storage_platform_interface: ^1.1.2
+  # 测试用：构造「冷启动通知点击」的 `NotificationAppLaunchDetails`。
+  # 运行时不直接 import（真实 sink 在 spb_platform 里封装）。
+  flutter_local_notifications: ^22.3.1
   build_runner: ^2.4.13
 
 flutter:

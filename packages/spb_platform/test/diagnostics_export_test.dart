@@ -571,6 +571,8 @@ class _RecordingCapabilities implements DesktopCapabilities {
   @override
   Future<void> showWindow(WindowRole role) async {}
   @override
+  Future<void> revealWindow(WindowRole role) async {}
+  @override
   Future<void> hideWindow(WindowRole role) async {}
   @override
   Future<bool> registerHotkey(String id, HotkeyBinding binding) async => false;
