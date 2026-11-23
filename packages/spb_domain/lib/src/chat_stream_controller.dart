@@ -69,11 +69,7 @@ class ChatStreamController {
   /// 实时循环，探测若跑得太早会把「回放还在路上」误判成缺口。
   final Duration replayGapProbeDelay;
 
-  /// 判定缺口前的「静默窗口」：本地 `globalSeq` 在这段时间内**不再前进**，
-  /// 且仍落后于服务端，才认定回放被截断。
-  ///
-  /// 单纯「落后」不足以判定——HTTP 探测的响应完全可能跑在 SSE 投递前面
-  /// （两个独立连接）。故先等一个窗口再看本地是否还在追。
+  /// 兼容已有构造调用；重连现在按分页覆盖范围恢复，不再按静默窗口猜测缺口。
   final Duration replayGapSettle;
 
   /// timeline 只读缓存（issue #26 切片 B / issue #29）。
@@ -397,6 +393,7 @@ class ChatStreamController {
   /// 挂起的缺口探测 / 已重试次数。
   Timer? _gapProbeTimer;
   int _gapProbeAttempts = 0;
+  int _gapProbeGeneration = 0;
 
   StreamSubscription<SseFrame>? _frameSub;
   StreamSubscription<SseState>? _stateSub;
@@ -2052,89 +2049,90 @@ class ChatStreamController {
     );
   }
 
-  /// 探测「断线回放是不是被服务端截断了」，是则改用 timeline 整段回填。
-  ///
-  /// ## 为什么客户端必须自己探测（服务端给不出任何信号）
-  ///
-  /// 服务端 `replayUserEvents`（`chat_stream.go`）只取该用户**最近 500 条**
-  /// 落库事件，在其中定位 cursor；**找不到就返回空**，然后照常进入实时循环。
-  /// 于是「断线期间超过 500 条事件」与「断线期间什么都没有」在线上**完全同形**
-  /// ——客户端不探测，就会带着一段永久空洞继续渲染（用户看到「回复少了一大块」）。
-  ///
-  /// `docs/api-contract.md` §5.4 早就写了「超出窗口时返回空 → 客户端应改用
-  /// timeline API 整段回填」，但本方法之前**没有实现**：`_backfill` 只在
-  /// `start` / `switchGroup` 调用，重连路径上一次也不拉。
-  ///
-  /// ## 判据（两道）
-  ///
-  /// 1. **不是「落后」，是「追不上」**：拉一条 `limit=1` 的 timeline 拿该 group
-  ///    的最新 globalSeq，与本地见过的最大值比。HTTP 探测的响应完全可能跑在
-  ///    SSE 投递前面（两个独立连接），故「落后」只作为必要条件；
-  /// 2. **静默窗口**：等 [replayGapSettle]，若本地最大值在这段时间里**还在前进**，
-  ///    说明回放仍在到达（或实时流仍在追），重新排一次探测（最多 2 次）；
-  ///    静默了整整一个窗口仍然落后，才判定为真缺口。
-  ///
-  /// 这两道缺一不可：只按「落后」判，正常流式期间的每次重连都会误触发整段回填
-  /// （把用户在看的正文重置成最新 200 条）；只按「静默」判，缓冲根本不动时
-  /// 永远判不出缺口（因为「不动」本身不代表回放结束了）。
-  ///
-  /// ## 修复动作就是既有路径
-  ///
-  /// 缺口意味着缓冲区**中间有洞**，拼接无意义（无法得知洞在哪、有多长）——
-  /// 与部分页拼接相比，整段回填是唯一不会「看起来连续但实际缺一段」的选择。
-  /// 代价是丢掉缓冲里更早的已加载页与滚动位置（文档已把它列为该路径的既有语义）。
+  /// 最大 globalSeq 只能证明最新帧到达，不能证明中间没有缺页。
+  /// 从最新页回溯到本次请求前的历史边界，再按 ID 合并，保留实时增量。
   Future<void> _probeReplayGap() async {
     final groupId = _groupId;
-    if (_disposed || groupId == null || _loadingOlder) return;
-    final localMax = _maxBufferedGlobalSeq;
-    // 本地还没有任何落库事件（首屏回填失败/离线）：无从对账，不得误判成缺口。
-    if (localMax == null) return;
-
-    CursorPage<ChatEvent> page;
+    if (_disposed || groupId == null) return;
+    final token = _backfillToken;
+    final generation = ++_gapProbeGeneration;
+    final boundary = _minGlobalSeqOf(_buffer);
+    final events = <ChatEvent>[];
+    int? cursor;
     try {
-      page = await _api.groupTimeline(groupId, limit: 1);
+      while (true) {
+        final page = await _api.groupTimeline(
+          groupId,
+          limit: 200,
+          beforeGlobalSeq: cursor?.toString(),
+        );
+        if (_disposed ||
+            token != _backfillToken ||
+            generation != _gapProbeGeneration) {
+          return;
+        }
+        final oldest = _minGlobalSeqOf(page.items);
+        if (page.items.isEmpty) break;
+        if (oldest == null || (cursor != null && oldest >= cursor)) {
+          throw StateError('历史分页游标未前进');
+        }
+        events.addAll(page.items);
+        cursor = oldest;
+        if (boundary == null ||
+            oldest <= boundary ||
+            events.length >= maxBufferEvents) {
+          break;
+        }
+      }
+      if (_disposed ||
+          token != _backfillToken ||
+          generation != _gapProbeGeneration) {
+        return;
+      }
+      final known = _buffer.map((e) => e.eventId).toSet();
+      final fresh = events.where((e) => known.add(e.eventId)).toList();
+      // 超出内存窗口时只保留连续的最新区间，翻页入口从此区间继续向前。
+      if (boundary != null && cursor != null && cursor > boundary) {
+        _buffer.removeWhere(
+          (e) => (e.globalSeq ?? 0) > 0 && e.globalSeq! < cursor!,
+        );
+        _oldestLoadedGlobalSeq = cursor;
+      }
+      // HTTP 回填后到达的 SSE 重放也可能已重复落入 buffer，一并按持久 ID 收敛。
+      final seen = <String>{};
+      _buffer.removeWhere(
+        (e) => !e.transient && e.eventId.isNotEmpty && !seen.add(e.eventId),
+      );
+      _buffer.addAll(fresh);
+      _buffer.sort((a, b) => (a.globalSeq ?? 0).compareTo(b.globalSeq ?? 0));
+      if (cursor != null &&
+          (_oldestLoadedGlobalSeq == null ||
+              cursor < _oldestLoadedGlobalSeq!)) {
+        _oldestLoadedGlobalSeq = cursor;
+      }
+      _reductionDirty = true;
+      _noteMaxGlobalSeq(events);
+      _trimBuffer();
+      if (fresh.isNotEmpty) _replayGapRepairs++;
+      _gapProbeAttempts = 0;
+      unawaited(_saveTimelineCache(groupId, events));
+      _setFromCache(false);
+      _emit();
     } on Object catch (e) {
-      // 探测失败不打扰用户：下一次重连会再探一次。debug 级（发布构建被过滤）。
-      SpbLog.debug('断线回放缺口探测失败（忽略）', {'error': e.toString()});
-      return;
-    }
-    if (_disposed || _groupId != groupId) return;
-
-    final serverMax = _maxGlobalSeqOf(page.items);
-    if (serverMax == null || serverMax <= localMax) return;
-
-    await Future<void>.delayed(replayGapSettle);
-    if (_disposed || _groupId != groupId) return;
-    final after = _maxBufferedGlobalSeq;
-    // 追上了：回放/实时流已经把差距补上——这正是「探测跑在 SSE 前面」的正常情况。
-    if (after == null || after >= serverMax) return;
-    // ⚠️ 与 [localMax]（**发请求之前**的值）比，不是与「响应到达后」的值比：
-    // 探针的响应可能已经把回放帧憋在路上，读到的是已经前进过的值，于是
-    // 「还在动」这个信号被吃掉（实测踩过：换成响应后重新读，「重排一次再
-    // 追上」那条用例直接跳到整段回填）。
-    if (after != localMax && _gapProbeAttempts < 2) {
+      if (_disposed ||
+          token != _backfillToken ||
+          generation != _gapProbeGeneration) {
+        return;
+      }
+      SpbLog.debug('重连历史补拉失败，稍后重试', {'error': e.toString()});
+      // 补拉失败不能依赖下一次重连，否则中间缺页会永久留在当前会话。
       _gapProbeAttempts++;
       _gapProbeTimer?.cancel();
       _gapProbeTimer = Timer(
-        replayGapSettle,
+        Duration(seconds: _gapProbeAttempts.clamp(1, 6) * 5),
         () => unawaited(_probeReplayGap()),
       );
-      return;
     }
-
-    _gapProbeAttempts = 0;
-    _replayGapRepairs++;
-    SpbLog.warn('断线回放被截断（cursor 已超出服务端回放窗口），改用 timeline 整段回填', {
-      'group_id': groupId,
-      'local_max_global_seq': after,
-      'server_max_global_seq': serverMax,
-      'repairs': _replayGapRepairs,
-    });
-    // 整段替换（replaceBuffer: true）：缓冲里已有事件与回填页之间隔着断线
-    // 造成的洞，拼接无意义（见方法文档）。注意令牌校验仍然生效——修复在途时
-    // 用户切组的话，修复结果照样会被丢弃。
-    await _backfill(groupId, replaceBuffer: true);
-    _emit();
   }
 
   void _onFrame(SseFrame frame) {

@@ -303,6 +303,10 @@ Go API 返回**裸 JSON**（如 `{items: [...]}`），**不是** Python 时代�
 - 超时（默认 10 分钟）只关「发送中」，**不删气泡、不放弃吸收**（服务端把 group 归档后
   会把缓冲标 `superseded`，那一轮永远不会来）。
 
+2026-11-23 补充：`user_message.payload.request_id` 为可选字符串，用于把 HTTP 请求与 SSE/历史中的权威帧精确关联；旧事件可能没有该字段，仍可用响应 `turn_id` 对账。手动批量 flush 还带 `inbox_message_ids: string[]`，单条消费同时保留 `inbox_message_id`，客户端应忽略未知可选字段。inbox 私有 `_turn_context` 不在响应契约内。
+
+撤回与 flush/自动消费在同一 SQLite writer 顺序上竞争；已撤回消息不能重新执行，相同 request_id 重试返回 409 `inbox_conflict`。取消当前 turn 后，其余 pending 由服务端恢复任务续跑；要取消缓冲输入应调用 `undo`。
+
 #### 5.3.2 发送被准入拒绝时的响应体（409 / 429）
 
 准入检查在入队前拒绝时不建 turn，响应体同时给**诊断串**与**面向用户文案**：
@@ -349,7 +353,7 @@ data: <json>
 | 机制 | 说明 |
 |---|---|
 | `cursor` 回放 | 传最后收到的 `eventId`，服务端回放其后**落库**的事件，上限 **500** 条 |
-| 超出窗口 | 返回空 → 客户端改用 timeline API 整段回填（**注意：返回空与「没有事件」不可区分**，故客户端必须主动探测，见 [§6.65](design-decisions/chat.md)） |
+| 超出窗口 | 返回空 → 客户端从最新 timeline 页分页补到已有历史边界（返回空与「没有事件」不可区分，最大 globalSeq 相等也不能排除中间缺页，见 [§6.65](design-decisions/chat.md)） |
 | 心跳 | `: heartbeat` 注释行，**不进业务事件流**，仅用于连接存活检测 |
 | 去重 | 服务端用 `seen` 按 eventId 去重（订阅→快照重叠窗口） |
 
