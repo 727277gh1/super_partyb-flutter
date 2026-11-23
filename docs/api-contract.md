@@ -303,7 +303,7 @@ Go API 返回**裸 JSON**（如 `{items: [...]}`），**不是** Python 时代�
 - 超时（默认 10 分钟）只关「发送中」，**不删气泡、不放弃吸收**（服务端把 group 归档后
   会把缓冲标 `superseded`，那一轮永远不会来）。
 
-2026-11-23 补充：`user_message.payload.request_id` 为可选字符串，用于把 HTTP 请求与 SSE/历史中的权威帧精确关联；旧事件可能没有该字段，仍可用响应 `turn_id` 对账。手动批量 flush 还带 `inbox_message_ids: string[]`，单条消费同时保留 `inbox_message_id`，客户端应忽略未知可选字段。inbox 私有 `_turn_context` 不在响应契约内。
+2026-11-23 补充：`user_message.payload.request_id` 为可选字符串，用于把 HTTP 请求与 SSE/历史中的权威帧精确关联；旧事件可能没有该字段，仍可用响应 `turn_id` 对账。手动批量 flush 还带 `inbox_message_ids: string[]`，单条消费同时保留 `inbox_message_id`，客户端应忽略未知可选字段。inbox 的私有 turn 上下文不在响应契约内（不对外暴露字段名，避免被当成契约）。
 
 撤回与 flush/自动消费在同一 SQLite writer 顺序上竞争；已撤回消息不能重新执行，相同 request_id 重试返回 409 `inbox_conflict`。取消当前 turn 后，其余 pending 由服务端恢复任务续跑；要取消缓冲输入应调用 `undo`。
 
