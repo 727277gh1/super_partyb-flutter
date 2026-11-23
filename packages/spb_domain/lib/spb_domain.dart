@@ -132,6 +132,7 @@ export 'src/sync_prune.dart';
 export 'src/workspace_sync_reviews.dart';
 export 'src/outbox.dart';
 export 'src/timeline_cache.dart';
+export 'src/todo_change.dart';
 export 'src/timeline_diagnostics.dart';
 export 'src/tool_call_batch.dart';
 export 'src/tts_audio_path.dart';

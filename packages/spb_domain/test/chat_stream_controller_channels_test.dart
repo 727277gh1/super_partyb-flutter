@@ -1304,4 +1304,193 @@ void main() {
       await c.dispose();
     });
   });
+
+  group('待办失效通知通道（todo.changed）', () {
+    /// 造一个 `todo.changed` 帧。
+    ///
+    /// 服务端形态是「无 turn、不落库」：`turnId` 空、`globalSeq` 0、
+    /// `transient: true`。
+    Map<String, dynamic> todoChangedEvent({
+      String id = 'evt_todo_1',
+      String groupId = 'grp_1',
+      Map<String, dynamic>? payload,
+      bool transient = true,
+    }) => sseEvent(
+      EventTypes.todoChanged,
+      id: id,
+      groupId: groupId,
+      turnId: '',
+      transient: transient,
+      globalSeq: 0,
+      payload: payload ?? {'op': 'created', 'review_id': 'rev_1'},
+    );
+
+    test('收到 todo.changed → todoChanges 流收到一条', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      final pushed = <TodoChange>[];
+      final sub = c.todoChanges.listen(pushed.add);
+
+      sse.push(EventTypes.todoChanged, todoChangedEvent());
+      await Future<void>.delayed(Duration.zero);
+
+      expect(pushed, hasLength(1));
+      expect(pushed.single.op, TodoChangeOp.created);
+      expect(pushed.single.groupId, 'grp_1');
+      expect(pushed.single.reviewId, 'rev_1');
+
+      await sub.cancel();
+      await c.dispose();
+    });
+
+    test('拍板完成（op=resolved）同样送达（另一端要能立刻收起那张卡）', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      final pushed = <TodoChange>[];
+      final sub = c.todoChanges.listen(pushed.add);
+
+      sse.push(
+        EventTypes.todoChanged,
+        todoChangedEvent(
+          payload: {
+            'op': 'resolved',
+            'review_id': 'rev_1',
+            'path': 'reports/weekly.md',
+            'reason': 'batch_too_large',
+          },
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(pushed, hasLength(1));
+      expect(pushed.single.op, TodoChangeOp.resolved);
+      expect(pushed.single.reason, WorkspaceSyncReviewReason.batchTooLarge);
+
+      await sub.cancel();
+      await c.dispose();
+    });
+
+    test('载荷只有 op（其余键全缺）也要送达', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      final pushed = <TodoChange>[];
+      final sub = c.todoChanges.listen(pushed.add);
+
+      sse.push(
+        EventTypes.todoChanged,
+        todoChangedEvent(id: 'evt_todo_min', payload: {'op': 'created'}),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(pushed, hasLength(1), reason: '缺键只该让字段缺失，不该让通知消失');
+      expect(pushed.single.reviewId, isNull);
+      expect(pushed.single.groupId, 'grp_1', reason: 'groupId 来自信封');
+
+      await sub.cancel();
+      await c.dispose();
+    });
+
+    test('未知 op 不丢弃（服务端新增 op 时照样重拉一次）', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      final pushed = <TodoChange>[];
+      final sub = c.todoChanges.listen(pushed.add);
+
+      sse.push(
+        EventTypes.todoChanged,
+        todoChangedEvent(payload: {'op': 'expired'}),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(pushed, hasLength(1));
+      expect(pushed.single.op, TodoChangeOp.unknown);
+
+      await sub.cancel();
+      await c.dispose();
+    });
+
+    test('⚠️ 核心：不推进游标（它不在 chat_events 表里）', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      sse.push(EventTypes.todoChanged, todoChangedEvent());
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        sse.recordedEventIds,
+        isEmpty,
+        reason:
+            'todo.changed 不落库：若被记作 cursor，服务端 replayUserEvents '
+            '定位不到该 ID 会返回 nil，丢掉整个断线回放窗口',
+      );
+      expect(sse.lastEventId, isNull, reason: '游标必须保持未变');
+
+      await c.dispose();
+    });
+
+    test('⚠️ 即便服务端哪天漏设 transient，也不推游标（按类型分流）', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      sse.push(
+        EventTypes.todoChanged,
+        todoChangedEvent(id: 'evt_todo_dirty', transient: false),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        sse.recordedEventIds,
+        isEmpty,
+        reason: '与 goal_updated 同策略：不依赖那个会漏设的标志位',
+      );
+
+      await c.dispose();
+    });
+
+    test('不进 items、不占缓冲区（无 turn、无 globalSeq）', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      sse.push(EventTypes.todoChanged, todoChangedEvent());
+      await Future<void>.delayed(Duration.zero);
+
+      expect(c.snapshot, isEmpty);
+      expect(c.bufferedEventCount, 0, reason: '通知类事件不占缓冲区');
+
+      await c.dispose();
+    });
+
+    test('不受 group 过滤影响：别的 group 的待办变更也能收到', () async {
+      final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+      mockTimeline();
+      await c.start(groupId: 'grp_1');
+
+      final pushed = <TodoChange>[];
+      final sub = c.todoChanges.listen(pushed.add);
+
+      sse.push(
+        EventTypes.todoChanged,
+        todoChangedEvent(id: 'evt_other', groupId: 'grp_other'),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      expect(pushed, hasLength(1), reason: '待确认同步项是跨 group 聚合的（设置页按同步范围看）');
+      expect(pushed.single.groupId, 'grp_other');
+      expect(pushed.single.matchesGroup('grp_1'), isFalse);
+
+      await sub.cancel();
+      await c.dispose();
+    });
+  });
 }

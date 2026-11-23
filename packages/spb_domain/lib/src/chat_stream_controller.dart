@@ -17,6 +17,7 @@ import 'goal_update.dart';
 import 'outbox.dart';
 import 'timeline_cache.dart';
 import 'timeline_diagnostics.dart';
+import 'todo_change.dart';
 import 'tts_status.dart';
 import 'turn_activity.dart';
 
@@ -170,6 +171,12 @@ class ChatStreamController {
   /// （[GroupUpdate] 是最小身份快照，[GoalUpdate] 是完整目标快照），且消费方
   /// 也不同（列表页 vs 对话页/设置面板）。
   final _goalUpdatesController = StreamController<GoalUpdate>.broadcast();
+
+  /// 待办清单失效通知流（`todo.changed`）。
+  ///
+  /// 与前面几个通知通道分开：载荷是 [TodoChange]（服务端只保证 `op`），
+  /// 消费方是设置页的「待确认同步项」区块（不是列表页/对话页）。
+  final _todoChangesController = StreamController<TodoChange>.broadcast();
   final _errorController = StreamController<SpbError>.broadcast();
   final _stateController = StreamController<SseState>.broadcast();
 
@@ -515,6 +522,34 @@ class ChatStreamController {
   ///
   /// 故 [_onFrame] 对它**提前分流并 return**，绝不落到 `recordEventId`。
   Stream<GoalUpdate> get goalUpdates => _goalUpdatesController.stream;
+
+  /// 待办清单失效通知流（`todo.changed`，逐条通知）。
+  ///
+  /// 消费方（设置页的待确认同步项区块）收到后**重拉一次 GET**即可：真源仍是
+  /// `workspace-sync/reviews`，本事件只表示「你手上的清单过期了」。**不得**
+  /// 从 [TodoChange] 的字段推导列表或计数。
+  ///
+  /// ## 为什么也绕开 group 过滤
+  ///
+  /// 信封的 `groupId` 指向「待办变了那个对话」，与「当前打开了哪个对话」无关。
+  /// 待确认同步项是**跨 group 聚合**的（设置页配置的是同步范围，不是某个
+  /// 对话），故必须像 [groupUpdates] / [goalUpdates] 一样在过滤**之前**推送——
+  /// 否则对话页以聚焦模式占着同一条 user 级连接时，「别的对话刚拦下文件」的
+  /// 通知会被整条丢掉。
+  ///
+  /// ## ⚠️ 本通道是游标安全的保障
+  ///
+  /// 服务端确实为它设了 `Transient: true`（`groupsync/control.go:435`，并在
+  /// `cmd/server/worker_setup.go` 透传到 `chat.Event`），故正常链路不会污染游标。
+  /// 但**不依赖**它：`goal_updated` 就是「注释写着不落库、字段却是 false」
+  /// 的事故形态（见 [GoalUpdate] 类文档）。[_onFrame] 按**事件类型**提前分流并
+  /// `return`，绝不落到 `recordEventId`——它没有 turn、不在 `chat_events` 表里，
+  /// 一旦被记作 cursor，服务端 `replayUserEvents` 定位不到该 ID 会返回 nil，
+  /// **整个断线回放窗口丢失**（不只是丢这一条）。
+  ///
+  /// 同样不进 [_buffer]：无 turn、无 `globalSeq`，对时间线没有任何贡献，
+  /// 放进去只会多一次全量归约（与 `dispatch_stage` 同一理由）。
+  Stream<TodoChange> get todoChanges => _todoChangesController.stream;
 
   Stream<SpbError> get errors => _errorController.stream;
 
@@ -2209,6 +2244,30 @@ class ChatStreamController {
       return;
     }
 
+    // `todo.changed`：待办清单失效通知（super_partyb `groupsync` 的
+    // `notifyTodoChanged`，新挂起项出现 / 用户拍板完成时发）。
+    //
+    // ## 为什么必须在这里显式分流 + return
+    //
+    // 1. 它**没有 turn**（同步拦截发生在 worker 的扫描/文件事件里，多数与 turn
+    //    无关），服务端因此只广播不落库。落到下面的通用路径会被 [_appendEvent]
+    //    收进 [_buffer] 并触发一次全量归约，而归约器对它没有 case——纯空转。
+    // 2. 它是 Transient，但**不能只靠那个标志位**：`goal_updated` 的教训是
+    //    「注释写着不落库、字段却是零值 false」。一旦落到通用路径，尾部那句
+    //    `if (!event.transient && event.eventId.isNotEmpty)` 把它记进游标，
+    //    服务端回放就查不到这个 ID，整个断线窗口的持久事件会被静默丢掉。
+    //    故与 [goalUpdates] 同策略：按**事件类型**分流，不依赖不可信字段。
+    // 3. 放在 group 过滤**之前**：它是群级通知（信封带 group_id），消费方是
+    //    跨 group 聚合的设置页区块；按聚焦 group 过滤会把「别的对话刚拦下
+    //    一批文件」的通知丢掉——那正是本事件要消灭的症状。
+    if (event.eventType == EventTypes.todoChanged) {
+      final change = TodoChange.fromEvent(event);
+      if (change != null && !_todoChangesController.isClosed) {
+        _todoChangesController.add(change);
+      }
+      return;
+    }
+
     // `dispatch_stage`：首 token 之前的分发进度（super_partyb#181 / issue #114）。
     //
     // ## 为什么必须在这里显式分流 + return（不能让它走通用路径）
@@ -3011,6 +3070,7 @@ class ChatStreamController {
     await _fromCacheController.close();
     await _groupUpdatesController.close();
     await _goalUpdatesController.close();
+    await _todoChangesController.close();
     await _errorController.close();
     await _stateController.close();
     await _usageSummaryController.close();
