@@ -31,12 +31,17 @@ void main() {
 
   Future<void> pumpPage(
     WidgetTester tester, {
-    required Future<List<UserMemory>> Function(UserMemoryStatus? status)
+    required Future<List<UserMemory>> Function(
+      UserMemoryStatus? status, {
+      int limit,
+      int offset,
+    })
     loadMemories,
     UpdateMemory? updateMemory,
     ArchiveMemory? archiveMemory,
     void Function(String)? onOpenGroup,
     String? Function(String)? groupTitleOf,
+    int pageSize = kMemoryPageSize,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -47,6 +52,7 @@ void main() {
           archiveMemory: archiveMemory,
           onOpenGroup: onOpenGroup,
           groupTitleOf: groupTitleOf,
+          pageSize: pageSize,
         ),
       ),
     );
@@ -57,7 +63,7 @@ void main() {
     final asked = <UserMemoryStatus?>[];
     await pumpPage(
       tester,
-      loadMemories: (status) async {
+      loadMemories: (status, {limit = kMemoryPageSize, offset = 0}) async {
         asked.add(status);
         return [
           UserMemory.fromJson(row(id: 'm1')),
@@ -77,7 +83,7 @@ void main() {
     final asked = <UserMemoryStatus?>[];
     await pumpPage(
       tester,
-      loadMemories: (status) async {
+      loadMemories: (status, {limit = kMemoryPageSize, offset = 0}) async {
         asked.add(status);
         return status == UserMemoryStatus.archived
             ? [
@@ -98,7 +104,11 @@ void main() {
   });
 
   testWidgets('空态文案区分筛选（active 解释记忆从哪来）', (tester) async {
-    await pumpPage(tester, loadMemories: (_) async => const []);
+    await pumpPage(
+      tester,
+      loadMemories: (_, {limit = kMemoryPageSize, offset = 0}) async =>
+          const [],
+    );
 
     expect(find.textContaining('对话里学到的偏好与事实会自动出现在这里'), findsOneWidget);
 
@@ -111,7 +121,7 @@ void main() {
     final archived = <String>[];
     await pumpPage(
       tester,
-      loadMemories: (_) async => [
+      loadMemories: (_, {limit = kMemoryPageSize, offset = 0}) async => [
         UserMemory.fromJson(row(id: 'm1')),
         UserMemory.fromJson(row(id: 'm2', content: '第二条')),
       ],
@@ -133,7 +143,7 @@ void main() {
     final patched = <({String id, UserMemoryStatus? status})>[];
     await pumpPage(
       tester,
-      loadMemories: (status) async => [
+      loadMemories: (status, {limit = kMemoryPageSize, offset = 0}) async => [
         UserMemory.fromJson(row(id: 'm3', content: '归档了的', status: 'archived')),
       ],
       updateMemory: (id, {content, category, status}) async {
@@ -159,7 +169,9 @@ void main() {
     final patched = <({String id, String? content, Object? category})>[];
     await pumpPage(
       tester,
-      loadMemories: (_) async => [UserMemory.fromJson(row(id: 'm1'))],
+      loadMemories: (_, {limit = kMemoryPageSize, offset = 0}) async => [
+        UserMemory.fromJson(row(id: 'm1')),
+      ],
       updateMemory: (id, {content, category, status}) async {
         patched.add((id: id, content: content, category: category));
         return UserMemory.fromJson(
@@ -196,7 +208,9 @@ void main() {
     var calls = 0;
     await pumpPage(
       tester,
-      loadMemories: (_) async => [UserMemory.fromJson(row(id: 'm1'))],
+      loadMemories: (_, {limit = kMemoryPageSize, offset = 0}) async => [
+        UserMemory.fromJson(row(id: 'm1')),
+      ],
       updateMemory: (id, {content, category, status}) async {
         calls++;
         return UserMemory.fromJson(row(id: id));
@@ -220,7 +234,7 @@ void main() {
     var attempts = 0;
     await pumpPage(
       tester,
-      loadMemories: (_) async {
+      loadMemories: (_, {limit = kMemoryPageSize, offset = 0}) async {
         attempts++;
         if (attempts == 1) throw const NetworkError('网络请求失败');
         return [UserMemory.fromJson(row(id: 'm1'))];
@@ -238,7 +252,9 @@ void main() {
   testWidgets('未注入 update/archive 时不渲染写入口（只读列表）', (tester) async {
     await pumpPage(
       tester,
-      loadMemories: (_) async => [UserMemory.fromJson(row(id: 'm1'))],
+      loadMemories: (_, {limit = kMemoryPageSize, offset = 0}) async => [
+        UserMemory.fromJson(row(id: 'm1')),
+      ],
     );
 
     expect(find.byKey(const ValueKey('memory-edit-m1')), findsNothing);
@@ -249,7 +265,9 @@ void main() {
     final opened = <String>[];
     await pumpPage(
       tester,
-      loadMemories: (_) async => [UserMemory.fromJson(row(id: 'm1'))],
+      loadMemories: (_, {limit = kMemoryPageSize, offset = 0}) async => [
+        UserMemory.fromJson(row(id: 'm1')),
+      ],
       onOpenGroup: opened.add,
       groupTitleOf: (_) => '周报对话',
     );
@@ -258,5 +276,147 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('memory-source-m1')));
     await tester.pumpAndSettle();
     expect(opened, ['grp_1']);
+  });
+
+  group('分页（issue #121）', () {
+    testWidgets('满页时出「加载更多」，点按追加第二页；尾页不满后按钮收起', (tester) async {
+      final calls = <({int limit, int offset})>[];
+      await pumpPage(
+        tester,
+        pageSize: 2,
+        loadMemories: (status, {limit = 0, offset = 0}) async {
+          calls.add((limit: limit, offset: offset));
+          return offset == 0
+              ? [
+                  UserMemory.fromJson(row(id: 'm1', content: '第一页甲')),
+                  UserMemory.fromJson(row(id: 'm2', content: '第一页乙')),
+                ]
+              : [UserMemory.fromJson(row(id: 'm3', content: '第二页丙'))];
+        },
+      );
+
+      expect(find.byKey(const ValueKey('memory-load-more')), findsOneWidget);
+      expect(find.text('第二页丙'), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('memory-load-more')));
+      await tester.pumpAndSettle();
+
+      expect(calls.map((c) => c.offset), [
+        0,
+        2,
+      ], reason: '第二页从 offset = 首屏条数接续');
+      expect(calls.every((c) => c.limit == 2), isTrue);
+      expect(find.text('第二页丙'), findsOneWidget);
+      // 尾页 1 条 < 2 → 判定没有下一页，按钮收起（`items.length == limit` 判据）。
+      expect(find.byKey(const ValueKey('memory-load-more')), findsNothing);
+    });
+
+    testWidgets('首屏不足一页时不出「加载更多」', (tester) async {
+      await pumpPage(
+        tester,
+        pageSize: 2,
+        loadMemories: (_, {limit = 0, offset = 0}) async => [
+          UserMemory.fromJson(row(id: 'm1')),
+        ],
+      );
+
+      expect(find.byKey(const ValueKey('memory-load-more')), findsNothing);
+    });
+
+    testWidgets('切筛选后分页窗口归零，不把旧筛选的第二页追加进来', (tester) async {
+      final calls = <({UserMemoryStatus? status, int offset})>[];
+      await pumpPage(
+        tester,
+        pageSize: 2,
+        loadMemories: (status, {limit = 0, offset = 0}) async {
+          calls.add((status: status, offset: offset));
+          final prefix = status?.wire ?? 'all';
+          return [
+            UserMemory.fromJson(
+              row(id: '$prefix-$offset-a', content: '$prefix 第 $offset 页甲'),
+            ),
+            UserMemory.fromJson(
+              row(
+                id: '$prefix-$offset-b',
+                content: '$prefix 第 $offset 页乙',
+                status: status == UserMemoryStatus.archived
+                    ? 'archived'
+                    : 'active',
+              ),
+            ),
+          ];
+        },
+      );
+
+      // 先翻一页，让分页窗口走到 2。
+      await tester.tap(find.byKey(const ValueKey('memory-load-more')));
+      await tester.pumpAndSettle();
+      expect(calls.last.offset, 2);
+
+      await tester.tap(find.byKey(const ValueKey('memory-filter-archived')));
+      await tester.pumpAndSettle();
+
+      expect(calls.last.status, UserMemoryStatus.archived);
+      expect(calls.last.offset, 0, reason: '新筛选从第一页开始');
+    });
+
+    testWidgets('归档让条目离开筛选时，下一页起点回退一格（避免漏项）', (tester) async {
+      final offsets = <int>[];
+      await pumpPage(
+        tester,
+        pageSize: 2,
+        loadMemories: (status, {limit = 0, offset = 0}) async {
+          offsets.add(offset);
+          return offset == 0
+              ? [
+                  UserMemory.fromJson(row(id: 'm1')),
+                  UserMemory.fromJson(row(id: 'm2', content: '第二条')),
+                ]
+              : [UserMemory.fromJson(row(id: 'm3', content: '第三条'))];
+        },
+        archiveMemory: (_) async {},
+        updateMemory: (id, {content, category, status}) async =>
+            UserMemory.fromJson(row(id: id)),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('memory-archive-m1')));
+      await tester.pumpAndSettle();
+      expect(find.text('偏好中文回复'), findsNothing, reason: '当前筛选是 active');
+
+      await tester.tap(find.byKey(const ValueKey('memory-load-more')));
+      await tester.pumpAndSettle();
+
+      // active 窗口整体上移一格 → 下一页起点从 2 回退到 1；重叠那条由 id 去重。
+      expect(offsets, [0, 1]);
+      expect(find.text('第二条'), findsOneWidget);
+      expect(find.text('第三条'), findsOneWidget);
+    });
+
+    testWidgets('滚到距底阈值内自动取下一页（无需点按钮）', (tester) async {
+      final offsets = <int>[];
+      await pumpPage(
+        tester,
+        pageSize: 12,
+        loadMemories: (status, {limit = 0, offset = 0}) async {
+          offsets.add(offset);
+          if (offset > 0) {
+            return [UserMemory.fromJson(row(id: 'p2-1', content: '第二页第一条'))];
+          }
+          return [
+            for (var i = 0; i < 12; i++)
+              UserMemory.fromJson(row(id: 'p1-$i', content: '第一页第 $i 条')),
+          ];
+        },
+      );
+
+      await tester.drag(
+        find.byKey(const ValueKey('memory-list')),
+        const Offset(0, -4000),
+      );
+      await tester.pumpAndSettle();
+
+      expect(offsets, [0, 12], reason: '滚到底部应自动发起下一页');
+      expect(find.text('第二页第一条'), findsOneWidget);
+    });
   });
 }

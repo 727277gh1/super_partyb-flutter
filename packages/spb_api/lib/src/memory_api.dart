@@ -38,9 +38,13 @@ class MemoryApi {
   /// `GET /api/memories?status=&category=&limit=&offset=`
   ///
   /// 服务端 `parseLimit(c.Query("limit"), 200, 1000)`：默认 200、上限 1000。
-  /// `status` / `category` 是**应用层过滤**（服务端先按 user + limit 取，再筛），
-  /// 故带过滤条件时 `items.length` 可能小于 `limit`——调用方不要用长度判断
-  /// 「是否还有下一页」，翻页仍按 `offset += limit` 走。
+  ///
+  /// ## 分页（2026-11 起）
+  ///
+  /// `status` / `category` 过滤已**下推到 SQL**（过滤与分页在同一窗口内生效，
+  /// `ORDER BY created_at DESC, id DESC` 补了稳定 tiebreak），故 `offset += limit`
+  /// 不再漏项、`items.length == limit` 可当「还有下一页」（见 issue #121）。
+  /// 该修复之前，带过滤条件时长度可能小于 `limit`，**不能**据此判断是否还有下一页。
   Future<List<UserMemory>> listMemories({
     UserMemoryStatus? status,
     UserMemoryCategory? category,

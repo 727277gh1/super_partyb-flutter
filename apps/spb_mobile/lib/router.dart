@@ -890,26 +890,31 @@ class _MemoriesPageState extends ConsumerState<_MemoriesPage> {
   Widget build(BuildContext context) {
     final api = ref.watch(memoryApiProvider);
     return MemoryPage(
-      loadMemories: (status) async {
-        final items = await api.listMemories(status: status);
-        await Future.wait(
-          items.map((m) async {
-            final gid = m.sourceGroupId;
-            if (gid == null || gid.isEmpty || _titles.contains(gid)) return;
-            try {
-              final g = await ref.read(chatApiProvider).getGroup(gid);
-              _titles.remember(gid, g.title);
-            } on Object catch (e) {
-              // 标题查不到不该让列表失败（展示 id 即可）。
-              SpbLog.debug('记忆来源对话标题预取失败', {
-                'group_id': gid,
-                'error': e.toString(),
-              });
-            }
-          }),
-        );
-        return items;
-      },
+      loadMemories:
+          (status, {int limit = kMemoryPageSize, int offset = 0}) async {
+            final items = await api.listMemories(
+              status: status,
+              limit: limit,
+              offset: offset,
+            );
+            await Future.wait(
+              items.map((m) async {
+                final gid = m.sourceGroupId;
+                if (gid == null || gid.isEmpty || _titles.contains(gid)) return;
+                try {
+                  final g = await ref.read(chatApiProvider).getGroup(gid);
+                  _titles.remember(gid, g.title);
+                } on Object catch (e) {
+                  // 标题查不到不该让列表失败（展示 id 即可）。
+                  SpbLog.debug('记忆来源对话标题预取失败', {
+                    'group_id': gid,
+                    'error': e.toString(),
+                  });
+                }
+              }),
+            );
+            return items;
+          },
       updateMemory: (id, {content, category, status}) => api.updateMemory(
         id,
         content: content,

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:spb_core/spb_core.dart';
@@ -5,10 +7,30 @@ import 'package:spb_design/spb_design.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_ui/spb_ui.dart';
 
-/// 拉取记忆列表。参数是状态筛选（`null` = 全部），对应服务端 `?status=`。
+/// 每页条数（默认值；测试可注入更小的 [MemoryPage.pageSize]）。
+///
+/// 服务端 `parseLimit(c.Query("limit"), 200, 1000)`：默认 200、上限 1000。这里取
+/// 100 —— 首屏更快，且「还有下一页」的判据是 `items.length == pageSize`
+/// （前提见 [LoadMemories]）。
+const int kMemoryPageSize = 100;
+
+/// 距底不足这么多像素时预取下一页（触屏 / 滚轮路径）。
+const double _loadMoreThreshold = 240;
+
+/// 拉取一页记忆。参数是状态筛选（`null` = 全部，对应 `?status=`）+ 分页窗口。
+///
+/// ## 为什么可以用「满页」判断还有下一页
+///
+/// 服务端曾把 `status` / `category` 过滤放在**应用层**（先 `LIMIT/OFFSET` 取、
+/// 再筛），于是每页条数不稳定，`offset += limit` 翻页必然漏项（本页的前置
+/// super_partyb#191）。现已修（`23b61b69`）：过滤下推 SQL、`ORDER BY created_at
+/// DESC, id DESC` 补了稳定 tiebreak，过滤与分页在**同一窗口**内生效 —— 故
+/// `items.length == limit` 就是「可能还有下一页」，`offset += limit` 不再漏项。
 typedef LoadMemories = Future<List<UserMemory>> Function(
-  UserMemoryStatus? status,
-);
+  UserMemoryStatus? status, {
+  int limit,
+  int offset,
+});
 
 /// 编辑一条记忆（`PATCH /api/memories/:id` 的增量语义）。
 typedef UpdateMemory = Future<UserMemory> Function(
@@ -33,6 +55,21 @@ typedef ArchiveMemory = Future<void> Function(String memoryId);
 /// | `EditMemoryDialog`：内容 / 分类 / 状态 | [MemoryEditDialog] |
 /// | 归档是软删，「归档后提取器不再据此学习」 | 归档按钮 + 恢复按钮 |
 ///
+/// ## 分页（issue #121）
+///
+/// 首屏只取一页，底部哨兵（滚到距底 [_loadMoreThreshold] px 内）与「加载更多」
+/// 按钮**两个触发点**都能继续翻页：前者给触屏 / 滚轮，后者给键盘、读屏与测试
+/// （阈值在无头环境里不可确定性触发，只藏一个隐式触发器等于不可测）。
+///
+/// 两条容易漏的细节：
+///
+/// 1. **条目离开当前筛选时要回退 offset**：在「生效中」筛选下归档一条，服务端的
+///    active 窗口会整体上移一格；若仍按 `offset += limit` 继续翻页，上移过来的
+///    那条永远取不到。故 [_replace] 按「移除条数」同步回退下一页起点，追加时再按
+///    id 去重——回退带来的重叠窗口不会出现两条同一记忆；
+/// 2. **切筛选必须把 offset 归零**：`_load` 是全量重取（`offset: 0`），`_requestId`
+///    会让在途的翻页响应作废，否则旧筛选的第二页会被追加到新列表里。
+///
 /// ## 为什么不做「新建记忆」
 ///
 /// 服务端内部面 `POST /api/memories` 要求 `topic_id`（服务端解析 topic_key 后
@@ -53,6 +90,7 @@ class MemoryPage extends StatefulWidget {
     this.archiveMemory,
     this.onOpenGroup,
     this.groupTitleOf,
+    this.pageSize = kMemoryPageSize,
   });
 
   /// 拉取记忆（`GET /api/memories`）。
@@ -69,6 +107,10 @@ class MemoryPage extends StatefulWidget {
 
   /// groupId → 标题。为 null 或返回 null 时退化为显示 id。
   final String? Function(String groupId)? groupTitleOf;
+
+  /// 每页条数。生产恒为 [kMemoryPageSize]；测试注入小值，避免为了触发「满页」
+  /// 而在 widget test 里渲染上百张卡片。
+  final int pageSize;
 
   @override
   State<MemoryPage> createState() => _MemoryPageState();
@@ -94,23 +136,48 @@ class _MemoryPageState extends State<MemoryPage> {
   /// 请求代际：切筛选时旧请求的结果必须丢弃，否则会闪回上一次的列表。
   int _requestId = 0;
 
+  /// 下一页的 `offset`（服务端窗口已消费的条数，**不是**本地列表长度）。
+  ///
+  /// 两者在「有条目离开当前筛选」时分叉，见类文档「分页」第 1 条。
+  int _nextOffset = 0;
+
+  /// 上一页是否满页（`items.length == pageSize`）→ 可能还有下一页。
+  bool _hasMore = false;
+
+  /// 正在加载下一页（滚动阈值去抖与 footer 进度条共用）。
+  bool _loadingMore = false;
+
+  /// 加载下一页失败的原因；只影响 footer，不清空已加载的列表。
+  Object? _moreError;
+
   @override
   void initState() {
     super.initState();
     _load();
   }
 
+  /// 全量重取第一页（首屏、刷新、切筛选都走这里）。
   Future<void> _load() async {
     final id = ++_requestId;
     setState(() {
       _loading = true;
       _error = null;
+      // 在途的翻页响应随 `_requestId` 作废，但它的「正在加载」标志得在这里清掉，
+      // 否则 footer 会一直转圈。
+      _loadingMore = false;
+      _moreError = null;
     });
     try {
-      final items = await widget.loadMemories(_status);
+      final items = await widget.loadMemories(
+        _status,
+        limit: widget.pageSize,
+        offset: 0,
+      );
       if (!mounted || id != _requestId) return;
       setState(() {
         _memories = items;
+        _nextOffset = items.length;
+        _hasMore = items.length == widget.pageSize;
         _loading = false;
       });
     } on Object catch (e) {
@@ -126,12 +193,60 @@ class _MemoryPageState extends State<MemoryPage> {
     }
   }
 
+  /// 取下一页并追加。幂等：滚动阈值会连续发通知，`_loadingMore` / `_hasMore`
+  /// 双重闸保证只打一次请求。
+  Future<void> _loadMore() async {
+    if (_loading || _loadingMore || !_hasMore) return;
+    final id = _requestId;
+    final offset = _nextOffset;
+    setState(() {
+      _loadingMore = true;
+      _moreError = null;
+    });
+    try {
+      final page = await widget.loadMemories(
+        _status,
+        limit: widget.pageSize,
+        offset: offset,
+      );
+      if (!mounted || id != _requestId) return;
+      setState(() {
+        final current = _memories ?? const <UserMemory>[];
+        // 回退 offset 会让同一窗口被取两次，按 id 去重（类文档「分页」第 1 条）。
+        final ids = <String>{for (final m in current) m.id};
+        final fresh = <UserMemory>[
+          for (final m in page)
+            if (ids.add(m.id)) m,
+        ];
+        _memories = <UserMemory>[...current, ...fresh];
+        _nextOffset = offset + page.length;
+        _hasMore = page.length == widget.pageSize;
+        _loadingMore = false;
+      });
+    } on Object catch (e) {
+      if (!mounted || id != _requestId) return;
+      if (e is! SpbError) {
+        // 纵深防御：装配层应已归一（与 `_load` 同）。
+        SpbLog.debug('记忆下一页加载失败（未归一的异常）', {'error': e.toString()});
+      }
+      setState(() {
+        _moreError = e;
+        _loadingMore = false;
+      });
+    }
+  }
+
   void _setStatus(UserMemoryStatus? status) {
     if (_status == status) return;
     setState(() {
       _status = status;
       // 旧列表先清掉：切到「已归档」还留着一屏 active 条目，用户会以为筛选没生效。
       _memories = null;
+      // 分页窗口也随之归零：新筛选的第一页就是 `offset: 0`（`_load` 会重取）。
+      _nextOffset = 0;
+      _hasMore = false;
+      _loadingMore = false;
+      _moreError = null;
     });
     _load();
   }
@@ -199,11 +314,20 @@ class _MemoryPageState extends State<MemoryPage> {
   void _replace(UserMemory updated) {
     final current = _memories;
     if (current == null) return;
+    final next = current
+        .map((m) => m.id == updated.id ? updated : m)
+        .where(_matches)
+        .toList(growable: false);
+    final removed = current.length - next.length;
     setState(() {
-      _memories = current
-          .map((m) => m.id == updated.id ? updated : m)
-          .where(_matches)
-          .toList(growable: false);
+      // 条目离开当前筛选 → 服务端窗口整体上移一格：下一页起点同步回退，否则下一次
+      // 翻页会漏掉上移过来的那条（类文档「分页」第 1 条）。追加侧按 id 去重，
+      // 所以回退造成的重叠窗口不会出现重复条目。
+      if (removed > 0) {
+        final back = _nextOffset - removed;
+        _nextOffset = back < 0 ? 0 : back;
+      }
+      _memories = next;
     });
   }
 
@@ -322,36 +446,94 @@ class _MemoryPageState extends State<MemoryPage> {
       UserMemoryCategory.unknown,
     ];
 
-    return ListView(
-      key: const ValueKey('memory-list'),
-      padding: const EdgeInsets.fromLTRB(
-        SpbSpacing.lg,
-        SpbSpacing.md,
-        SpbSpacing.lg,
-        SpbSpacing.xxl,
-      ),
-      children: [
-        if (_loading)
-          const Padding(
-            padding: EdgeInsets.only(bottom: SpbSpacing.md),
-            child: LinearProgressIndicator(),
-          ),
-        for (final category in ordered) ...[
-          if (buckets[category] != null) ...[
-            Padding(
-              padding: const EdgeInsets.only(
-                top: SpbSpacing.sm,
-                bottom: SpbSpacing.xs,
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        // 距底不足阈值就预取下一页。`_loadMore` 自己是幂等的，滚动期间连续
+        // 通知只会打一次请求。
+        if (notification.metrics.extentAfter < _loadMoreThreshold) {
+          unawaited(_loadMore());
+        }
+        return false;
+      },
+      child: ListView(
+        key: const ValueKey('memory-list'),
+        padding: const EdgeInsets.fromLTRB(
+          SpbSpacing.lg,
+          SpbSpacing.md,
+          SpbSpacing.lg,
+          SpbSpacing.xxl,
+        ),
+        children: [
+          if (_loading)
+            const Padding(
+              padding: EdgeInsets.only(bottom: SpbSpacing.md),
+              child: LinearProgressIndicator(),
+            ),
+          for (final category in ordered) ...[
+            if (buckets[category] != null) ...[
+              Padding(
+                padding: const EdgeInsets.only(
+                  top: SpbSpacing.sm,
+                  bottom: SpbSpacing.xs,
+                ),
+                child: Text(
+                  category.label,
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
               ),
+              for (final memory in buckets[category]!) _buildCard(memory),
+            ],
+          ],
+          _buildFooter(context),
+        ],
+      ),
+    );
+  }
+
+  /// 列表尾部：加载中 / 失败重试 / 「加载更多」/ 到底（不渲染）。
+  ///
+  /// 与滚动阈值**并存**：阈值那条给触屏与滚轮（无按钮也能翻），这条给键盘、
+  /// 读屏和 widget test（阈值在无头环境里不可确定性触发）。
+  Widget _buildFooter(BuildContext context) {
+    if (_loadingMore) {
+      return const Padding(
+        key: ValueKey('memory-more-progress'),
+        padding: EdgeInsets.symmetric(vertical: SpbSpacing.lg),
+        child: LinearProgressIndicator(),
+      );
+    }
+    final err = _moreError;
+    if (err != null) {
+      return Padding(
+        key: const ValueKey('memory-more-error'),
+        padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
+        child: Row(
+          children: [
+            Expanded(
               child: Text(
-                category.label,
-                style: Theme.of(context).textTheme.labelLarge,
+                '加载更多失败：${_describe(err)}',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
-            for (final memory in buckets[category]!) _buildCard(memory),
+            TextButton(
+              key: const ValueKey('memory-more-retry'),
+              onPressed: () => unawaited(_loadMore()),
+              child: const Text('重试'),
+            ),
           ],
-        ],
-      ],
+        ),
+      );
+    }
+    if (!_hasMore) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
+      child: Center(
+        child: TextButton(
+          key: const ValueKey('memory-load-more'),
+          onPressed: () => unawaited(_loadMore()),
+          child: const Text('加载更多'),
+        ),
+      ),
     );
   }
 

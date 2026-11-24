@@ -97,6 +97,16 @@ void main() {
       );
     });
 
+    test('分页参数按调用方传入（页大小 + 下一页 offset）', () async {
+      adapter.onGet(
+        '/api/memories',
+        (server) => server.reply(200, {'items': <dynamic>[]}),
+        queryParameters: {'limit': 100, 'offset': 100},
+      );
+
+      await api.listMemories(limit: 100, offset: 100);
+    });
+
     test('{items: [...]} 外壳被拆开，直接返回数组的响也同样兼容', () async {
       adapter.onGet(
         '/api/memories',

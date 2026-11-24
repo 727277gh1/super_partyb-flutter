@@ -365,7 +365,7 @@ void main() {
                 },
               ],
             }),
-            queryParameters: {'status': 'active', 'limit': 200, 'offset': 0},
+            queryParameters: {'status': 'active', 'limit': 100, 'offset': 0},
           );
         },
       );
