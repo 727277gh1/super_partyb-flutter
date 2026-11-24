@@ -1228,6 +1228,23 @@ if !isAPIKeyAuth(c) { c.Next() }   // 登录态不受 scope 约束
 | `MemoryCard`：正文 + 来源 + 相对时间 | 同；来源可点进对话（`memory-source-<id>`） |
 | `EditMemoryDialog`：内容 / 分类 / 状态 | 同（`memory-edit-dialog`） |
 | 归档是软删，可手动恢复 | 列表「归档」按钮 + 「恢复」按钮（同一个 `PATCH`） |
+| 列表一页拉完（服务端默认 `limit=200`） | **分页**：每页 100，底部哨兵（距底 240px）+ 「加载更多」按钮双触发（见下） |
+
+#### 分页：`items.length == limit` 这个判据才刚成立（issue #121，2026-11）
+
+服务端曾把 `status` / `category` 过滤放在**应用层**（先 `LIMIT/OFFSET` 取、再筛），
+于是每页条数不稳定，`offset += limit` 翻页必然漏项——500 条记忆里 300 条 archived
+时，后面的 active 永远翻不到（super_partyb#191）。已修（`23b61b69`：过滤下推 SQL，
+`ORDER BY created_at DESC, id DESC` 补稳定 tiebreak），过滤与分页在**同一窗口**内生效，
+客户端才可以用「满页 = 可能还有下一页」。
+
+两处容易写错的细节（都在 `memory_page.dart` 的类文档里）：
+
+1. **条目离开当前筛选时要回退 offset**：归档一条后服务端 active 窗口整体上移一格，
+   继续用原 offset 会漏掉上移过来的那条 → 按「移除条数」回退下一页起点，追加时按 id
+   去重（回退造成的重叠窗口不会出现两条）；
+2. **切筛选必须把窗口归零**：全量重取 `offset: 0`，并由请求代际让在途的翻页响应作废，
+   否则旧筛选的第二页会被追加到新列表里。
 
 **不做手动新建**：内部面 `POST /api/memories` 要求 `topic_id`——服务端解析
 `topic_key` 后写入的**内部外键**，客户端没有合法值来源；外部面 `/open/memories`

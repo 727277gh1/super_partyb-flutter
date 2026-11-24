@@ -71,7 +71,7 @@
 - [x] 全局错误兜底（issue #45：三道防线 + 静默 catch 守卫，见 [§6.24](design-decisions/testing.md)）
 - [x] 移动端首页去掉底部标签栏 + 入口按频率分档（[§6.115](design-decisions/architecture.md)）：新建改 FAB ＋、快速输入/习惯/记忆/设置收进 `≡` 菜单，路由扁平化；两端接线由 `check_wiring_parity.sh` 守
 - [x] 用户记忆页（`/memories`，[§6.116](design-decisions/runtime-and-ops.md)）：`spb_models` 契约 + `MemoryApi` + 两端独立页（筛选/分桶/编辑/归档/恢复），对齐 webapp；不做手动新建
-- [ ] 记忆页「加载更多」：服务端过滤在应用层、分页在 SQL，翻页会漏数据（[super_partyb#191](https://git.atjog.com/dever/super_partyb/issues/191)），修完再补分页（[#121](https://git.atjog.com/dever/super_partyb-flutter/issues/121)）
+- [x] 记忆页「加载更多」（[#121](https://git.atjog.com/dever/super_partyb-flutter/issues/121)）：前置 super_partyb#191 已把过滤下推 SQL（`23b61b69`，`ORDER BY` 补稳定 tiebreak），客户端每页 100、底部哨兵 + 「加载更多」双触发，`items.length == limit` 作「还有下一页」；归档/恢复时回退 offset 并按 id 去重（判据与坑见 [§6.116](design-decisions/runtime-and-ops.md)）
 - [x] 工程卫生批量（issue #47：`.gitattributes` / Dependabot / action pin / 三项严格模式 / release notes 由 `git log` 生成 / `tools/` 清单守卫，见 [§6.26](design-decisions/testing.md)）
 - [x] 移动端：BFF `/chat/miniapp/*` 接入
 - [ ] 移动端 OIDC 登录闭环（IdP 侧已于 2026-11-06 注册 `partyb://oidc/callback`，剩真机回跳验证，见 `docs/mobile-oidc-deeplink.md` §3）
