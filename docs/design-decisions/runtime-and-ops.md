@@ -936,11 +936,11 @@ issue #90 的原始形态是一张 12 项的真机清单，在本机（Debian 12
 
 #### 其余三档，以及为什么不再逐项手工验
 
-| 平台 | 覆盖方式 | 还差什么 |
+| 平台 | 覆盖方式 | 结论（2026-11-24，#90 关闭） |
 |---|---|---|
-| Linux | 上述自动化（含 `cancel` → `CloseNotification`） | 真实 daemon 的视觉呈现 |
-| Android | CI emulator（`dumpsys notification` 断言 + `uiautomator` 点击）；本机无 `/dev/kvm`（§8 / #30） | 厂商 ROM 的额外权限页 |
-| Windows / macOS | **App 内自检** + 用户口述结论 | toast 是否真弹、是否留在操作中心——CI 无交互桌面会话，只能真机 |
+| Linux | 上述自动化（含 `cancel` → `CloseNotification`） | 通过；真实 daemon 的视觉呈现不在验收项内 |
+| Android | 真机自检（emulator 仍未进 CI，需 `reactivecircus/android-emulator-runner` + KVM，§8 / #30） | 通过，含厂商 ROM 的额外权限页 |
+| Windows / macOS | **App 内自检** + 用户真机复核 | 通过：toast 弹出、点击回调、Windows 退出后留在操作中心可冷启动 |
 
 #### App 内自检（`LocalNotificationSink.selfTest`）
 
@@ -974,13 +974,14 @@ issue #90 的原始形态是一张 12 项的真机清单，在本机（Debian 12
   结论留存 / 未通过不得渲染成通过 / 抛异常不红屏）；
 - 两端 `production_overrides_test.dart` 各 +1（真 sink 才有入口，Noop 下必须为 null）。
 
-#### 未验证
+#### 真机结论（2026-11-24，#90 关闭）
 
-- **Windows / macOS 的真机结论**：本机无这两端，自检入口只保证「装配正确、结论可读」，
-  不保证 toast 真的弹出（**这正是 issue #90 保持 open 的原因**，#90 的勾选状态
-  仍是事实记录，不要因为它「有工具了」就关掉）。
-- **Android emulator 路径**：CI 里尚未接（需要 `reactivecircus/android-emulator-runner`
-  与 KVM 的 ubuntu runner）；在那之前 Android 只能靠真机跑自检。
+- **Windows / macOS**：自检 + 用户真机复核通过（toast 弹出、点击回调、Windows 退出后
+  留在操作中心可冷启动）。本机仍无法复跑这两端（§9），结论来自用户设备。
+- **Android**：真机自检通过。**emulator 路径仍未进 CI**（需
+  `reactivecircus/android-emulator-runner` 与 KVM 的 ubuntu runner）——它只是省人力，
+  不是结论的前提，故不再作为开票理由。
+- 非 MSIX 的撤销限制（§6.112）与「划掉 App 后后台检查停止」是平台事实，不属未验证项。
 
 #### 状态栏小图标：必须是纯白剪影（`ic_notification`）
 
@@ -1000,7 +1001,8 @@ issue #90 的原始形态是一张 12 项的真机清单，在本机（Debian 12
 就是发出去的」——这几项都是**只有系统侧才看得出问题**的配置，测试至少能挡住「有人删了
 某一行」。
 
-**仍未验证**：真机上状态栏图标是否真的清晰（本机只能证明参数正确、剪影像素是纯白 + 透明）。
+**已验证**（2026-11-24，#90）：真机上状态栏图标清晰可辨、首次通知横幅弹出、点击后
+按 `autoCancel` 自动消失并落到 `/chat/{gid}`。本机仍只能证明参数与像素正确。
 
 ### 6.111 移动端后台检查（`WorkManager`）：一条「尽力而为」的兜底，以及它必须补的三件事（2026-11）
 
@@ -1128,9 +1130,10 @@ grep 'spb-bg' <gateway.log>
 - 单测覆盖：scheduler 的注册/取消与 `keep` 策略、worker 的七条路径（前台 / 无权限 / 登出 /
   503 重试 / 换账号 / 回到前台 / 正常发通知）、跨 engine 判重与互斥、`read` 不加锁、
   bridge 的四种形态、设置页三态渲染；
-- **真机未验证**（与 §6.109 / #90 同一个瓶颈）：Doze 下的实际到达率、国产 ROM 省电策略、
-  重启恢复、以及「15 分钟」在真实设备上到底是多久。这些只能真机跑，且**结论要回填 issue**，
-  不要因为「代码齐了」就认为功能可用。
+- **真机已验证**（2026-11-24，#90 关闭）：锁屏 ≥ 20 分钟仍能收到、重启后任务恢复、
+  点通知落位、划掉 App 后停止（预期行为）。但 Doze 的实际到达率、国产 ROM 省电策略、
+  「15 分钟」在真实设备上到底是多久仍是**逐设备**读数——换机型先看设置页「后台检查」行，
+  不要拿它当送达承诺（§6.102 的定位不变）。
 
 ---
 
@@ -1179,9 +1182,9 @@ Windows 桌面端「通知自检」报 **「通知插件初始化失败，通知
 
 #### 验证边界
 
-单测证明「设置项齐全、插件不再因此抛 `ArgumentError`」；**证明不了 toast 真的弹、
-点了真的回到应用**——仍需 Windows 真机（§9），且 `flutter run -d windows` 才能在控制台
-看到那条 `[notifications] …` 日志。
+单测证明「设置项齐全、插件不再因此抛 `ArgumentError`」；真机侧（toast 真的弹、点了真的
+回到应用）已由用户复核通过（2026-11-24，#90 关闭）。本机仍无 Windows（§9），要现场
+再看那条 `[notifications] …` 日志需 `flutter run -d windows`（release 包没有控制台）。
 
 ---
 
