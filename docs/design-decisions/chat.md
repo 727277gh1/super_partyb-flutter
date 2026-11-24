@@ -1655,7 +1655,7 @@ v1 只定位已加载区间，越界就给一句「不在已加载范围内，�
 | ~~轮次导航面板（上一轮 / 下一轮）~~ | **已翻转**：刻度条版本已实现，见 [§6.94](#694-轮次导航刻度条右侧竖置齿轮2026-11) |
 | 无界的「一直往前拉直到找到」 | 有界见「作用域」；一次深链拖下整个历史既慢又抢滚动条 |
 | 清理 URL 的 `?turn=` | 见上，与 webapp 同取舍 |
-| OS 层深链（`partyb://chat/<gid>?turn=`） | 需 dispatcher + 冷启动暂存 + 门禁（auth.md §6.71），桌面端还要协议注册与单实例转发；见 [issue #109](https://git.atjog.com/dever/super_partyb-flutter/issues/109) |
+| OS 层深链（`partyb://chat/<gid>?turn=`） | **定案不做**（[issue #109](https://git.atjog.com/dever/super_partyb-flutter/issues/109)，`status/not-doing`）：没有任何入口会产出这类链接（webapp 不分享对话、IM/邮件/二维码场景均无），而成本是 dispatcher + 冷启动暂存 + 门禁 + 桌面协议注册与单实例转发。「点通知回到对应 group」（热路径 + 冷启动）已实现并真机通过（§6.117 / #86 / #90），已覆盖 `group` 级落地需求。重评估触发：出现分享对话链接 / 从 IM·邮件点链接 / webapp 反向唤起 App |
 
 #### 未验证
 

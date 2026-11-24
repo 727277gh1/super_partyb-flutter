@@ -797,7 +797,12 @@ agent 又写了文件），客户端应**刷新列表让用户重新决定**，�
 payload 只保证 `op`，其余键（`review_id`/`path`/`reason`/`turn_id`）客户端必须能缺失。
 
 `local-files.sync_state` 的 `synced` 必须有有效上传快照支持；历史基线和忽略的
-未上传版本为 `unsynced`（仍可有 `sync_included: true`）。SPBF 当前不读取该字段。
+未上传版本为 `unsynced`（仍可有 `sync_included: true`）。**SPBF 有意不读该字段**
+（[#123](https://git.atjog.com/dever/super_partyb-flutter/issues/123) 定案
+`status/not-doing`）：它**没有事件**（`todo.changed` 只保证 `op`），只在
+`GET .../workspace-sync/local-files` 里逐文件返回；「拍板后传没传」由「待办项消失 +
+文件随后出现在 UFS 清单」间接回答。重评估触发：出现「点了同步长时间没下文」的实际投诉，
+或服务端把上传进度 / `sync_state` 事件化。
 
 - 它**只表示「你手上的清单过期了」**：客户端收到后重拉 GET，**不得**从事件推导
   列表或计数；断线丢失只是晚一轮轮询。
@@ -818,6 +823,14 @@ payload 只保证 `op`，其余键（`review_id`/`path`/`reason`/`turn_id`）客
 （两个消费面，各自注入数据与动作：`WorkspaceSyncReviewsSection` 住设置页
 「交付物同步」标签（跨 group 范围），`WorkspaceSyncTodoSection` 住对话页待办面板
 的「工作区待处理」分区（本 group），无待确认项时整块不渲染）。
+
+**有意不做**（[#122](https://git.atjog.com/dever/super_partyb-flutter/issues/122)，
+`status/not-doing`）：交付物（文件）面板内**不再**增挂第三处待确认卡。数据、动作、
+计数、`todo.changed` 失效通知已齐，两处落点只是同一份 `SyncTodoFeed` 的视图；
+挂起项**不在** UFS 里（服务端挂起期间不上传），塞进文件清单会让「有/没有」出现第二种
+解释，且 `409 → stale`、动作失败提示、「显示更多」会长出第二套实现。重评估触发：出现
+「打开交付物面板发现文件没出现、不知道去哪看」实测反馈；或 webapp 把 `WorkspaceSyncReviews`
+从文件面板移走。
 
 待办徽标**不合并计数**：确认卡阻塞对话、同步事项不阻塞，相加会虚报「有多少事
 在等我」，故显示 `3+1`（判据见 `spb_domain/src/sync_todo.dart` 的

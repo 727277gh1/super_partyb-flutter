@@ -25,7 +25,9 @@
 - [x] 普通对话附件上传（Android/桌面共享输入栏），Android 系统分享与选中文字快速对话、发送后返回来源；本地实现与自动化验证，平台范围及真机验收见 [§6.113](design-decisions/chat.md)。尚未发布。
 - [x] Android 快捷设置「PartyB 快速对话」磁贴：复制文字后呼出、通过登录/解锁后在前台读取一次、发送后返回原应用；真机验收待完成，见 [§6.113](design-decisions/chat.md)。
 
-- [x] PWA / SPBF 站内通知对齐（[#120](https://git.atjog.com/dever/super_partyb-flutter/issues/120)）：桌面/移动应用级接入、共享通知中心/前台提示、完成与失败通知、持久版本判重、跨端已读与 Go 契约样本；实现已落地，验证结果见该 issue，Windows/macOS 真机与发布仍独立验收。
+- [x] PWA / SPBF 站内通知对齐（[#120](https://git.atjog.com/dever/super_partyb-flutter/issues/120)）：桌面/移动应用级接入、共享通知中心/前台提示、完成与失败通知、持久版本判重、跨端已读与 Go 契约样本；实现已落地；真机侧由 [#90](https://git.atjog.com/dever/super_partyb-flutter/issues/90) 验收（Windows / macOS / Linux / Android 全部通过），发布验收仍独立跟踪。
+- [x] 系统通知真机验收（[#90](https://git.atjog.com/dever/super_partyb-flutter/issues/90)）：Windows / macOS / Linux / Android **全部通过**（toast 弹出与点击回调、状态栏白剪影与冷启动、锁屏 ≥20 分钟与重启后恢复）；iOS 按 #111 的 no-doing 收窄，改由 webapp/PWA 的 Web Push 覆盖（见 [§6.109](design-decisions/runtime-and-ops.md)）。
+- [x] 启动后 20 分钟 RSS 66.9 → 253.4MB「无解释爬坡」（[#96](https://git.atjog.com/dever/super_partyb-flutter/issues/96)）：真机复核确认常驻两百多 MB、无单调上升 → **工作集口径**而非泄漏；观测补强（启动基线 / 峰值时刻 / 同步在途字节）保留，见 [内存审计 §4.5](memory-audit.md)。
 - [x] Android 通知栏一直为空（release 包）：资源压缩把只被 Dart 字符串引用的 `ic_notification` 删了，`show()` 抛 `invalid_icon` 后静默降级；修法 `res/raw/keep.xml` + 产物级守卫，已在本地 release 产物验证（见 [§6.114](design-decisions/build-and-release.md)）。
 - [x] 桌面端点通知落回对话列表而不是那个 group：`showWindow` 的「切到默认页」导航晚于 payload 落位，把它顶掉；修法 = 新增 `revealWindow`（只提前台不换路由）+ 两端落位守卫（见 [§6.117](design-decisions/platform.md)）；本地自动化回归通过，桌面真机点击待复核。
 
@@ -51,11 +53,11 @@
 - [x] `error` 事件按服务端 `code` 出表现（[issue #115](https://git.atjog.com/dever/super_partyb-flutter/issues/115)，服务端 P0 见 super_partyb#182）：`code` 闭集镜像 + vendored 对拍（`tools/sync_error_codes.sh`）、正文只取 `message`、`detail` 折叠进「技术详情」、`retryable` 决定「重发」，见 [§6.105](design-decisions/chat.md)；本地自动化回归通过（含 `error_banner` golden 未变），123 真实 OOM / 限流事件待复现复核
 - [x] 发送的乐观回显（请求在飞时「发送中」，issue #52，见 [§6.50](design-decisions/chat.md)）
 - [x] 对话内搜索（搜已加载时间线，见 [§6.15](design-decisions/chat.md)）+ 窄屏 AppBar 溢出修复（issue #31，见 [§6.16](design-decisions/ui.md)）
-- [x] 跳到会话内某一轮：`/chat/{groupId}?turn={turnId}` 深链（搜索命中 / 待确认收件箱 / 习惯执行历史 / 我的轮次四处入口都带上锚点，落位 + 高亮 + 「回到最新」，见 [§6.92](design-decisions/chat.md)）：本地自动化回归通过，真机跳变观感待复核；越界自动补页（[#108](https://git.atjog.com/dever/super_partyb-flutter/issues/108)）与 OS 层深链（[#109](https://git.atjog.com/dever/super_partyb-flutter/issues/109)）未做
+- [x] 跳到会话内某一轮：`/chat/{groupId}?turn={turnId}` 深链（搜索命中 / 待确认收件箱 / 习惯执行历史 / 我的轮次四处入口都带上锚点，落位 + 高亮 + 「回到最新」，见 [§6.92](design-decisions/chat.md)）：本地自动化回归通过，真机跳变观感待复核；越界自动补页（[#108](https://git.atjog.com/dever/super_partyb-flutter/issues/108)）已做；OS 层深链按 [#109](https://git.atjog.com/dever/super_partyb-flutter/issues/109) **定案不做**（`status/not-doing`：无分享入口，且「点通知落到 group」已覆盖落地需求）
 - [x] 轮次导航刻度条（会话右侧竖置刻度：常驻横杠 + hover 显示各轮问题前 24 字 + 刻度列可滚 + 点击跳转；触屏改开 48dp 列表弹层、窄屏走「更多」菜单，见 [§6.94](design-decisions/chat.md)）：本地自动化回归通过（含面板淡入淡出 / 横杠伸缩的动效用例与「减少动效」降级）；hover 观感、触控板手感与真机触屏点按待复核
 - [x] spec 看板：Table、六类 Chart、响应式 Stack/Grid、状态快照取值（见 [§6.9.4](design-decisions/runtime-and-ops.md)；本地回归与 golden 通过，设备效果待验收）
 - [x] 交付物同步（单向拉取 + 双向回传与冲突物化）
-- [x] groupsync 待确认同步项（单文件超体积 / 单目录超数量或总量 / 短时突增 → 服务端挂起不上传，客户端原本完全没有出口）：`spb_models` 契约 + `spb_api` 两个端点 + `spb_domain` 跨 group 聚合（4 路并发、单 group 失败隔离）+ 设置页「交付物同步」标签的 `WorkspaceSyncReviewsSection`（同步 / 忽略，无 SSE 故 15 秒轮询），见 [契约 §5.2 附](api-contract.md#workspace-sync-待确认项groupsync-挂起队列)；本地自动化回归通过，123 上真实触发一次挂起待复核
+- [x] groupsync 待确认同步项（单文件超体积 / 单目录超数量或总量 / 短时突增 → 服务端挂起不上传，客户端原本完全没有出口）：`spb_models` 契约 + `spb_api` 两个端点 + `spb_domain` 跨 group 聚合（4 路并发、单 group 失败隔离）+ 设置页「交付物同步」标签的 `WorkspaceSyncReviewsSection`（同步 / 忽略，无 SSE 故 15 秒轮询），见 [契约 §5.2 附](api-contract.md#workspace-sync-待确认项groupsync-挂起队列)；本地自动化回归通过，123 上真实触发一次挂起待复核；文件面板内的第三处挂载（[#122](https://git.atjog.com/dever/super_partyb-flutter/issues/122)）与 `sync_state` 行标记（[#123](https://git.atjog.com/dever/super_partyb-flutter/issues/123)）按定案 `status/not-doing`（理由与重评估触发见该契约段）
 - [x] 自动同步（启动后一次 / 周期 N 分钟，默认关闭；仅桌面端装配，见 [§6.42](design-decisions/sync.md)）
 - [x] 进对话时按需同步（默认关闭；判定命中只提示、不静默下载，见 [§6.43](design-decisions/sync.md)）
 - [x] 设置页（目录 / 范围 / 媒体开关 / 单文件上限 / 本地清理）
