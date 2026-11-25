@@ -2008,8 +2008,15 @@ SSE 的局部更新重建 `ChatGroup` 时漏传 `archiveSnapshot`，结项入口
 `shrinkWrap` → 实测命中区 56×21dp；`goal_tasks_panel` 的状态徽标同理。
 移动端补到 ≥48dp 并留出可点边缘，**桌面端保持紧凑**（鼠标精度不是手指精度，
 无脑放大只会把工具栏撑开）。判据走 `SpbTheme.isDesktopTheme`。
-`notice_banner` 的关闭 `IconButton` 补 `tooltip: '关闭通知'`（图标按钮没有文字，
-没有 tooltip/Semantics 时读屏只说「按钮」）。
+`notice_banner` 的关闭 `IconButton` 补可读名称（图标按钮没有文字，没有名称时读屏
+只说「按钮」），但**不能**用 `IconButton.tooltip`：`NoticeBanner` 挂在
+`MaterialApp.builder` 上，包的是 Navigator 本身，那里**没有 `Overlay`**，而
+`Tooltip` 会断言 `debugCheckHasOverlay` 直接抛异常。改用
+`Icon(Icons.close, semanticLabel: '关闭通知')`——名称照样进语义树，不依赖 Overlay。
+
+这条差点漏到线上：组件用例把 banner 放进 `MaterialApp(home:)`（自带 Overlay），
+绿得很好看；是 `apps/spb_desktop` 的 `router_workbench_test.dart` 按**真实位置**
+装配才炸出来。故补了一条「无 Overlay 祖先也能渲染」的用例，位置差异从此有守卫。
 
 #### 6.118.5 尺寸与长文本：量容器，不量窗口
 
@@ -2041,13 +2048,19 @@ SSE 的局部更新重建 `ChatGroup` 时漏传 `archiveSnapshot`，结项入口
 | 小字透明度 | `tools/check_type_tokens_selftest.sh`（规则 3 共 15 条断言） | 删规则 3 的 alpha 判定 |
 | 对比度与真实样式 | `test/a11y_text_contrast_test.dart`（4 条）＋ 4 个组件测试里的样式断言 | 改回 `outline` 或降 alpha |
 | 触控目标 | `spb_ui/test/spb_ui_test.dart::技术详情按钮移动端命中区 ≥48dp` / `命中区上缘…`、`goal_tasks_panel_test.dart::状态徽标命中区 ≥48dp` / `徽标外缘…` | 去掉 `ConstrainedBox(minWidth/minHeight: 48)` |
-| 可读名称 | `settings/notice_banner_test.dart::关闭按钮有可读名称` | 去掉 `tooltip` |
+| 可读名称 | `settings/notice_banner_test.dart::关闭按钮有可读名称`、`::挂在 Navigator 之上（无 Overlay 祖先）也能渲染` | 去掉 `semanticLabel`；换回 `IconButton.tooltip`（由「无 Overlay」那条抓） |
 | 气泡宽度 | `chat/item_widgets_test.dart` 气泡宽度 2 条（容器 455/窗口 1280、移动 375/390 + 短消息自然宽） | 改回 `MediaQuery.sizeOf` / 恢复撑满的 `Align` |
 | 长路径 / 未知状态 | `sync/sync_run_section_test.dart`、`miniapp/works_page_test.dart`、`miniapp/work_detail_page_test.dart` 各一条 | 去掉 `Flexible`/有界宽度或去掉 Tooltip/Semantics |
 
 **变异验证**（实际执行过，不是推断）：删规则 3 → selftest 红；`outline` 回退 →
 对比度断言红；去掉 48dp 约束 → 命中区尺寸断言红；`Align` 回退 → 短消息自然宽红；
-窗口宽回退 → 455/1280 用例红；去掉 `Flexible` → 溢出断言红。
+窗口宽回退 → 455/1280 用例红；去掉 `Flexible` → 溢出断言红；把关闭按钮的可读名称
+换回 `IconButton.tooltip` → 「无 Overlay 祖先」用例红（`No Overlay widget found`）。
+
+**只测组件不测装配会骗人**：本批有两条假绿都源于「测试里的位置与真实位置不同」
+——banner 放进 `MaterialApp(home:)`（多出 Overlay）、搜索面板用默认 android 主题
+（分端分支走不到）。装配层的用例（`apps/*/test`）跑得慢，但它们是唯一能发现
+「位置/平台前提不成立」的地方。
 
 ### 6.119 模态载体与动效策略：桌面 dialog / 移动 sheet、退场时序、减少动效（2026-11，issue #132）
 

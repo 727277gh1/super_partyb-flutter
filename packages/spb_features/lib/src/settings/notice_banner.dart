@@ -109,13 +109,20 @@ class _NoticeBannerState extends State<NoticeBanner> {
                     widget.onOpen(route);
                   },
                   trailing: IconButton(
-                    // 图标按钮没有可读文本：缺 tooltip 时读屏只能念「按钮」（#129）。
-                    tooltip: '关闭通知',
+                    // 图标按钮没有可读文本：没有语义名称时读屏只能念「按钮」（#129）。
+                    //
+                    // ⚠️ 用 `Icon.semanticLabel` 而**不是** `IconButton.tooltip`：
+                    // 本组件挂在 `MaterialApp.builder` 上，位于 **Navigator 之上**
+                    // （两端 `app.dart` 都是这么接的），那儿没有 `Overlay`——
+                    // `Tooltip` 会断言 `debugCheckHasOverlay` 直接抛异常。
+                    // 测试里把 banner 放进 `MaterialApp(home:)` 才「看起来正常」，
+                    // 这类假绿由 `notice_banner_test.dart` 的「无 Overlay 祖先」用例守。
+                    //
                     // 不再自带 padding：M3 的 IconButton 已保证 48dp 命中区，
                     // 默认内边距就是 8dp，显式再写一遍只会造成
                     // 「以为这里是尺寸来源」的错觉。
                     onPressed: () => setState(() => _notice = null),
-                    icon: const Icon(Icons.close),
+                    icon: const Icon(Icons.close, semanticLabel: '关闭通知'),
                   ),
                 ),
               ),
