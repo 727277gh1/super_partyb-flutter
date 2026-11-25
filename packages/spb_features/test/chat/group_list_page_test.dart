@@ -246,6 +246,43 @@ void main() {
     expect(find.text('还没有对话'), findsOneWidget);
   });
 
+  testWidgets('空列表仍可下拉刷新（EmptyState 嵌在可滚动 ListView 里）', (tester) async {
+    // ## 这条防的是什么（#126）
+    //
+    // 空态从「无滚动的 Center」改成共享 `StatusSurface` 后，最容易踩的坑是
+    // 无条件用 `minHeight: constraints.maxHeight`——空态一旦被放进 `ListView`
+    // （为了让空列表也能下拉），高度就是无界的。形态退回成全屏 `Center`
+    // 时下拉刷新会静默失效，且不会有任何异常可抓。
+    mockPage(offset: 0, items: []);
+    await pumpPage(tester);
+
+    expect(find.text('还没有对话'), findsOneWidget);
+    expect(
+      find.byType(RefreshIndicator),
+      findsOneWidget,
+      reason: '空态必须在 RefreshIndicator 覆盖范围内',
+    );
+
+    adapter.onGet(
+      '/chat/groups',
+      (server) => server.reply(200, {
+        'items': [groupJson(id: 'g_new', title: '刷新后的对话')],
+      }),
+      queryParameters: {'limit': 30, 'offset': 0},
+    );
+    // ⚠️ 不模拟下拉手势（假时钟下不可靠，见本文件「离线缓存」那段注释）：
+    // 直接走 `RefreshIndicator.onRefresh`，与手势触发的是同一条刷新路径。
+    // ⚠️ 不能 `await`：刷新链会等 Dio 的响应，而假时钟要 `pump` 才推进。
+    final indicator = tester.widget<RefreshIndicator>(
+      find.byType(RefreshIndicator),
+    );
+    unawaited(indicator.onRefresh());
+    await settleIo(tester);
+
+    expect(find.text('刷新后的对话'), findsOneWidget);
+    expect(find.text('还没有对话'), findsNothing);
+  });
+
   testWidgets('首屏加载失败显示整页错误与重试', (tester) async {
     adapter.onGet(
       '/chat/groups',

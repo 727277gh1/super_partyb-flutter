@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'package:spb_design/spb_design.dart';
 
+import 'status_surface.dart';
+
 /// 空状态：居中图标 + 文案。
 ///
 /// ## 为什么上提到这里（issue #22）
@@ -20,6 +22,11 @@ import 'package:spb_design/spb_design.dart';
 ///
 /// 对话页的空提示（「还没有对话，输入消息开始吧」）刻意不带图标——它出现在
 /// 输入框正上方，加图标会让「引导输入」看起来像「页面出错」。故图标可选。
+///
+/// ## 大字号 / 窄屏不溢出（#126）
+///
+/// 布局交给 [StatusSurface]：有界高度下居中且可滚，无界高度下按内容自然
+/// 布局（嵌在 `ListView` 里时由外层滚动）。理由见该类的文档。
 class EmptyState extends StatelessWidget {
   const EmptyState({super.key, required this.message, this.icon});
 
@@ -35,24 +42,21 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Center(
-      child: Padding(
-        padding: SpbSpacing.pagePadding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: SpbSpacing.xxxl, color: scheme.outline),
-              const SizedBox(height: SpbSpacing.md),
-            ],
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: scheme.onSurfaceVariant),
-            ),
+    return StatusSurface(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: SpbSpacing.xxxl, color: scheme.outline),
+            const SizedBox(height: SpbSpacing.md),
           ],
-        ),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ],
       ),
     );
   }

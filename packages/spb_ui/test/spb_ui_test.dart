@@ -379,6 +379,141 @@ void main() {
     });
   });
 
+  /// 整页状态面的约束矩阵（#126）。
+  ///
+  /// ## 为什么必须用 2.0 倍字号 + 320dp
+  ///
+  /// §6.80 决定**不** clamp 系统字号，320dp 又是当前最小的常见手机宽度。
+  /// 修复前实测：`ErrorState` 在这些条件下溢出 191dp、`EmptyState` 溢出 127dp，
+  /// 而当时的测试全绿——因为没有任何一条用例同时设过窄屏与大字号。
+  group('状态面的约束与滚动（#126）', () {
+    /// 一百来字的真实错误文案（`SpbError.message` 的典型长度，含 URL）。
+    const longMessage =
+        '连接服务器失败（https://dever.example.com/pba/chat/groups）：'
+        'connection timed out after 12s。请检查网络后重试；'
+        '如果仍然失败，请联系管理员并提供上面这行完整提示，以便定位是网络、'
+        '网关还是服务端的问题。';
+
+    /// 以指定逻辑尺寸 + 系统字号渲染。尺寸与字号都按真实宿主的方式注入
+    /// （`platformDispatcher` → `MaterialApp` 派生 `MediaQuery`）。
+    Future<void> pumpSized(
+      WidgetTester tester,
+      Widget child, {
+      Size size = const Size(320, 640),
+      double textScale = 2.0,
+    }) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.binding.platformDispatcher.textScaleFactorTestValue = textScale;
+      addTearDown(
+        tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: SpbTheme.light(),
+          home: Scaffold(body: child),
+        ),
+      );
+    }
+
+    testWidgets('ErrorState 320×640 @2.0：长文案不溢出，可滚到重试按钮并点击', (tester) async {
+      var retried = 0;
+      await pumpSized(
+        tester,
+        ErrorState(
+          key: const ValueKey('probe-error-state'),
+          message: longMessage,
+          onRetry: () => retried++,
+          retryKey: const ValueKey('probe-retry'),
+        ),
+      );
+
+      // 溢出在测试里是硬失败：有 RenderFlex overflow 就会在这里抛。
+      expect(tester.takeException(), isNull);
+      expect(find.text(longMessage), findsOneWidget);
+
+      // 只断言「不抛异常」不够：按钮必须真的可达、可点。
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('probe-retry')),
+        120,
+      );
+      await tester.tap(find.byKey(const ValueKey('probe-retry')));
+      expect(retried, 1);
+    });
+
+    testWidgets('EmptyState 320×640 @2.0：长文案不溢出，原文完整可见', (tester) async {
+      await pumpSized(
+        tester,
+        const EmptyState(message: longMessage, icon: Icons.chat_bubble_outline),
+      );
+
+      expect(tester.takeException(), isNull);
+      final text = tester.widget<Text>(find.text(longMessage));
+      expect(text.maxLines, isNull, reason: '空态文案不截断');
+    });
+
+    testWidgets('320×640 @1.0：长文案与短文案都不溢出（字号不是唯一变量）', (tester) async {
+      for (final message in [longMessage, '还没有对话']) {
+        await pumpSized(
+          tester,
+          EmptyState(message: message, icon: Icons.inbox),
+          textScale: 1.0,
+        );
+        expect(tester.takeException(), isNull, reason: message);
+      }
+    });
+
+    testWidgets('375×812 与桌面 720×600 不回归', (tester) async {
+      await pumpSized(
+        tester,
+        const ErrorState(message: longMessage, retryLabel: '重试'),
+        size: const Size(375, 812),
+      );
+      expect(tester.takeException(), isNull);
+
+      await pumpSized(
+        tester,
+        const EmptyState(message: longMessage),
+        size: const Size(720, 600),
+        textScale: 1.0,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('有界高度下短文案仍垂直居中', (tester) async {
+      await pumpSized(
+        tester,
+        const EmptyState(message: '还没有对话'),
+        textScale: 1.0,
+      );
+
+      final center = tester.getCenter(find.text('还没有对话'));
+      expect(center.dy, closeTo(320, 1), reason: '短内容应居中而不是贴顶');
+    });
+
+    testWidgets('嵌在 ListView 里（无界高度）不产生无限尺寸异常，按内容自然布局', (tester) async {
+      // GroupListPage 就是这样用的：空列表也要能下拉刷新。
+      await pumpSized(
+        tester,
+        ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [
+            EmptyState(message: '还没有对话', icon: Icons.chat_bubble_outline),
+          ],
+        ),
+        textScale: 1.0,
+      );
+
+      expect(tester.takeException(), isNull);
+      final size = tester.getSize(find.byType(EmptyState));
+      expect(
+        size.height,
+        lessThan(320),
+        reason: '无界高度下不应拿 minHeight = infinity 去撑满',
+      );
+    });
+  });
+
   group('HighlightedText', () {
     /// 取渲染后的富文本 spans。
     List<TextSpan> spansOf(WidgetTester tester) {

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'package:spb_design/spb_design.dart';
 
+import 'status_surface.dart';
+
 /// 整页错误状态：图标 + 消息 + 「重试」按钮。
 ///
 /// ## 为什么上提到这里（issue #22）
@@ -56,29 +58,26 @@ class ErrorState extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final onRetry = this.onRetry;
-    return Center(
-      child: Padding(
-        padding: SpbSpacing.pagePadding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.error_outline,
-              size: SpbSpacing.xxxl,
-              color: scheme.error,
+    // 大字号 / 窄屏下消息可能长过一屏：交给共享布局处理居中与滚动（#126）。
+    //
+    // ⚠️ 文案本身**不截断**：错误说明是需要读懂的正文级文字，滚一下就能
+    // 读完，加 `maxLines` 只会让用户看不到失败原因。
+    return StatusSurface(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.error_outline, size: SpbSpacing.xxxl, color: scheme.error),
+          const SizedBox(height: SpbSpacing.md),
+          Text(message, textAlign: TextAlign.center),
+          if (onRetry != null) ...[
+            const SizedBox(height: SpbSpacing.lg),
+            FilledButton.tonal(
+              key: retryKey,
+              onPressed: onRetry,
+              child: Text(retryLabel),
             ),
-            const SizedBox(height: SpbSpacing.md),
-            Text(message, textAlign: TextAlign.center),
-            if (onRetry != null) ...[
-              const SizedBox(height: SpbSpacing.lg),
-              FilledButton.tonal(
-                key: retryKey,
-                onPressed: onRetry,
-                child: Text(retryLabel),
-              ),
-            ],
           ],
-        ),
+        ],
       ),
     );
   }
