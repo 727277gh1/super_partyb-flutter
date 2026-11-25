@@ -312,6 +312,16 @@ Future<void> pumpPage(
   ///
   /// null = 不覆盖（保持控制器已有值，通常是 null = 不做失效判定）。
   Duration? feedbackTTL,
+
+  /// 注入主题（默认 null = `MaterialApp` 默认主题）。
+  ///
+  /// 需要测「桌面端专属载体」时传 `SpbTheme.lightFor(TargetPlatform.linux)`：
+  /// 页面的分端判据读 `Theme.of(context).platform`，而 `defaultTargetPlatform`
+  /// 在 `flutter test` 里恒为 android，不注入就永远走移动端分支。
+  ThemeData? theme,
+
+  /// 注入系统「减少动效」偏好（null = 不覆盖，即系统默认的「不减少」）。
+  bool? disableAnimations,
 }) async {
   if (feedbackTTL != null) {
     // `_attributionFeedbackTTL` 是私有的，但测试夹具在另一个库里——用
@@ -320,6 +330,17 @@ Future<void> pumpPage(
   }
   await tester.pumpWidget(
     MaterialApp(
+      theme: theme,
+      // `MediaQuery` 必须插在 `MaterialApp` 与页面之间（页面读的是自己的
+      // `MediaQuery.disableAnimationsOf`）。用 `builder` 而不是包一层
+      // `MediaQuery`：后者会被 `MaterialApp` 内部重建覆盖。
+      builder: disableAnimations == null
+          ? null
+          : (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(disableAnimations: disableAnimations),
+              child: child!,
+            ),
       home: ConversationPage(
         controller: controller,
         title: title,

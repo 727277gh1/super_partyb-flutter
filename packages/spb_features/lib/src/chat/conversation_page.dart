@@ -1719,7 +1719,8 @@ class _ConversationPageState extends State<ConversationPage>
         await Scrollable.ensureVisible(
           targetContext,
           alignment: 0,
-          duration: SpbDuration.normal,
+          // 减少动效时瞬时到达（`ensureVisible` 接受零时长，无需分支）。
+          duration: SpbMotion.duration(context),
           curve: Curves.easeOut,
         );
       } finally {
@@ -2306,11 +2307,9 @@ class _ConversationPageState extends State<ConversationPage>
           _jumpingToBottom = false;
         }
       } else {
-        await _scrollController.animateTo(
-          target,
-          duration: SpbDuration.fast,
-          curve: Curves.easeOut,
-        );
+        // ⚠️ 减少动效时走 `jumpTo`：`animateTo` **不接受** `Duration.zero`
+        // （传零时长会断言失败），所以「把时长归零」在这里不是可选方案。
+        await SpbMotion.scrollTo(context, _scrollController, target);
       }
     } finally {
       _autoScrolling = false;
@@ -2446,7 +2445,7 @@ class _ConversationPageState extends State<ConversationPage>
     }
   }
 
-  /// 打开「在本对话中搜索」底部弹层。
+  /// 打开「在本对话中搜索」弹层。
   ///
   /// ## 为什么用弹层而不是新路由
   ///
@@ -2455,39 +2454,79 @@ class _ConversationPageState extends State<ConversationPage>
   /// `ScrollController` 与 `_rowKeys`。新路由会得到另一个页面实例
   /// （State 不共享），滚不动原页面。
   ///
+  /// ## 载体按端分（#132）
+  ///
+  /// 桌面用 [DialogRoute]：鼠标操作不该从屏幕底部升起一个 sheet（那是移动端
+  /// 的隐喻），且同一个 AppBar 里的 `agent_switcher` 早就这么做了。移动端保持
+  /// [ModalBottomSheetRoute]：键盘与安全区行为都是照移动端调的。
+  ///
+  /// 判据走 `SpbTheme.isDesktopPlatform`（主题注入），不用 `SpbEnv.isDesktop`
+  /// ——后者读 `dart:io`，测试里注入不了，两端分支只能靠人记得。
+  ///
   /// ## 为什么把「是否还有更早历史」传下去
   ///
   /// 搜索只覆盖**已加载**的 items。若 `_reachedOldest` 为 false，面板必须
   /// 告知用户「没搜到」不等于「不存在」（见 `ConversationSearchSheet`）。
   ///
-  /// ## 为什么在 `await` 之后才滚动（而不是在 `onOpenHit` 里直接滚）
+  /// ## 为什么等 `completed` 而不是等 `push` 的 Future
   ///
   /// 弹层占据下半屏，未关闭时 `ensureVisible` 会把目标滚到**被弹层遮住的
-  /// 位置**（它只保证「在滚动视口内」，不知道上层还有弹层）。而
-  /// `showModalBottomSheet` 返回的 Future 正是在弹层**完全退场后**完成，
-  /// 故这里 await 它、再滚动，不需要任何「等动画的固定延时」。
+  /// 位置**（它只保证「在滚动视口内」，不知道上层还有弹层）。
+  ///
+  /// ⚠️ `Navigator.push` 返回的 Future 在 route **被 pop 时**就完成
+  /// （`Route.popped` 由 `didPop` 立即 complete），**不保证退场动画结束**。
+  /// 早先的注释写成「弹层完全退场后完成」，那是错的：动画还在跑时定位，
+  /// 目标仍会被半透明的弹层压住。故这里持有 route 并等
+  /// [TransitionRoute.completed]（它在 `finalizeRoute`/`dispose` 时才完成，
+  /// 即真正的退场结束），而不是靠固定延时。
   Future<void> _openSearch() async {
     ConversationSearchHit? picked;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      useSafeArea: true,
-      // 高度按屏幕比例给：键盘弹出时 `viewInsets` 会把内容顶上去，
-      // 固定高度会让结果区被挤没。
-      builder: (sheetContext) => SizedBox(
-        height: MediaQuery.sizeOf(sheetContext).height * 0.7,
-        child: ConversationSearchSheet(
-          // 每次查询时现读，故弹层打开期间到达的新消息也能被搜到。
-          readItems: () => _items,
-          upperHistoryUnloaded: !_reachedOldest,
-          onOpenHit: (hit) {
-            picked = hit;
-            Navigator.of(sheetContext).maybePop();
-          },
-        ),
-      ),
+    Widget sheetFor(BuildContext hostContext) => ConversationSearchSheet(
+      // 每次查询时现读，故弹层打开期间到达的新消息也能被搜到。
+      readItems: () => _items,
+      upperHistoryUnloaded: !_reachedOldest,
+      onOpenHit: (hit) {
+        picked = hit;
+        Navigator.of(hostContext).maybePop();
+      },
     );
+
+    final TransitionRoute<void> route;
+    if (SpbTheme.isDesktopPlatform(context)) {
+      route = DialogRoute<void>(
+        context: context,
+        builder: (dialogContext) => Dialog(
+          child: ConstrainedBox(
+            // 结果区可滚动（sheet 自带 ListView），高度给足但不铺满屏幕。
+            constraints: BoxConstraints(
+              maxWidth: 720,
+              maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.8,
+            ),
+            // 关闭入口不必另加：面板自己右上角就有一个
+            // （`conversation-search-close`，`maybePop` 对两种载体同样有效）。
+            // Esc 由 `ModalRoute` 的 DismissIntent 兜住；关闭后焦点自动回到
+            // 打开它的按钮（`ModalRoute` 记录并在退场后恢复 `focusedChild`）。
+            child: sheetFor(dialogContext),
+          ),
+        ),
+      );
+    } else {
+      route = ModalBottomSheetRoute<void>(
+        isScrollControlled: true,
+        showDragHandle: true,
+        useSafeArea: true,
+        // 高度按屏幕比例给：键盘弹出时 `viewInsets` 会把内容顶上去，
+        // 固定高度会让结果区被挤没。
+        builder: (sheetContext) => SizedBox(
+          height: MediaQuery.sizeOf(sheetContext).height * 0.7,
+          child: sheetFor(sheetContext),
+        ),
+      );
+    }
+
+    await Navigator.of(context).push(route);
+    // pop 之后仍要等退场动画真正结束（见上面的说明）。
+    await route.completed;
     if (!mounted || picked == null) return;
     await _scrollToItem(picked!.itemId);
   }
@@ -2515,7 +2554,8 @@ class _ConversationPageState extends State<ConversationPage>
         // 上下文）比「目标贴顶」更有用，且贴顶时若上方有未加载历史会立即触发
         // 翻页，把用户从目标处推走。
         alignment: 0.5,
-        duration: SpbDuration.normal,
+        // 滚动位移对前庭敏感的用户不友好：减少动效时瞬时到达（#132）。
+        duration: SpbMotion.duration(context),
         curve: Curves.easeOut,
       );
     } finally {

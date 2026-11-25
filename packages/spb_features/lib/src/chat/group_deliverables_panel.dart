@@ -667,7 +667,10 @@ class _GroupDeliverablesPanelState extends State<GroupDeliverablesPanel> {
       // 朝下 = 折叠、朝上 = 展开）。
       trailing: AnimatedRotation(
         turns: expanded ? 0.5 : 0,
-        duration: const Duration(milliseconds: 150),
+        // 时长走令牌（`SpbDuration.fast` = 150ms，与原先的字面量同值）：
+        // 两端各写一个数会让同一次操作在两端的反馈节奏不同；顺带尊重
+        // 系统的「减少动效」设置（#132）。
+        duration: SpbMotion.duration(context, SpbDuration.fast),
         child: Icon(
           Icons.expand_more,
           size: SpbSpacing.md,

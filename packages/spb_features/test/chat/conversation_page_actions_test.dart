@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'package:spb_design/spb_design.dart';
 
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
@@ -494,6 +497,254 @@ void main() {
         find.byKey(const ValueKey('conversation-search-field')),
         findsNothing,
       );
+    });
+  });
+
+  group('ConversationPage 对话内搜索的载体（#132）', () {
+    testWidgets('桌面主题用 Dialog，移动端用底部弹层', (tester) async {
+      mockTimeline();
+      await startController(tester);
+
+      // 移动端（默认）：保持 `showModalBottomSheet` 的键盘与安全区行为。
+      await pumpPage(tester, enableSearch: true);
+      await tester.tap(find.byKey(const ValueKey('conversation-search-open')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(BottomSheet),
+        findsOneWidget,
+        reason: '移动端的搜索面板就是底部弹层（AGENTS.md §6.10）',
+      );
+      expect(find.byType(Dialog), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('conversation-search-close')));
+      await tester.pumpAndSettle();
+
+      // 桌面：鼠标操作不该从屏幕底部升起 sheet。
+      await pumpPage(
+        tester,
+        enableSearch: true,
+        theme: SpbTheme.lightFor(TargetPlatform.linux),
+      );
+      // ⚠️ `MaterialApp` 把主题包在 `AnimatedTheme` 里：不等它跑完，
+      // `Theme.of(context).platform` 仍是上一帧（默认 android）的值，页面会
+      // 误走移动端分支。
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('conversation-search-open')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(Dialog),
+        findsOneWidget,
+        reason: '桌面端用居中对话框（与 agent_switcher 的选人弹层同取向）',
+      );
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(
+        find.byKey(const ValueKey('conversation-search-close')),
+        findsOneWidget,
+        reason: '对话框遮罩之外没有「下滑关闭」这种手势，必须有明确关闭入口',
+      );
+      expect(
+        find.byKey(const ValueKey('conversation-search-field')),
+        findsOneWidget,
+      );
+      // 初始焦点：打开就能打字（键盘用户不必先按 Tab 摸黑找输入框）。
+      expect(
+        tester
+            .state<EditableTextState>(
+              find.descendant(
+                of: find.byKey(const ValueKey('conversation-search-field')),
+                matching: find.byType(EditableText),
+              ),
+            )
+            .widget
+            .focusNode
+            .hasFocus,
+        isTrue,
+        reason: '搜索框 `autofocus: true`，两种载体都成立',
+      );
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsNothing);
+      // 焦点返回：`ModalRoute` 在退场后把焦点还给下层路由。断言「焦点没悬空」
+      // ——若它停在一个已经 `dispose` 的节点上，后续 Tab 会无处可去。
+      //
+      // 不断言「焦点回到搜索按钮」：测试里是鼠标点击打开的，点击本身不给按钮
+      // 焦点（桌面端 `InkWell` 只在键盘激活时 requestFocus），故还原目标本来
+      // 就是下层路由的焦点域。
+      final primary = FocusManager.instance.primaryFocus;
+      expect(primary, isNotNull, reason: '关闭后焦点不能凭空消失');
+      expect(
+        primary!.context?.mounted ?? true,
+        isTrue,
+        reason: '焦点不能留在已销毁的路由节点上',
+      );
+    });
+
+    testWidgets('桌面对话框：Esc 可关闭（键盘用户的退路）', (tester) async {
+      mockTimeline();
+      await startController(tester);
+      await pumpPage(
+        tester,
+        enableSearch: true,
+        theme: SpbTheme.lightFor(TargetPlatform.linux),
+      );
+      // ⚠️ `MaterialApp` 把主题包在 `AnimatedTheme` 里：不等它跑完，
+      // `Theme.of(context).platform` 仍是上一帧（默认 android）的值，页面会
+      // 误走移动端分支。
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('conversation-search-open')));
+      await tester.pumpAndSettle();
+      expect(find.byType(Dialog), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byType(Dialog),
+        findsNothing,
+        reason: '`ModalRoute` 默认把 DismissIntent 映射到 maybePop，Esc 应当能关',
+      );
+    });
+
+    testWidgets('取消搜索 → 不定位（不因「上一次命中」残留而乱滚）', (tester) async {
+      mockTimeline();
+      await startController(tester);
+      await pumpPage(tester, enableSearch: true);
+
+      for (var i = 0; i < 12; i++) {
+        await pushEvent(
+          tester,
+          EventTypes.userMessage,
+          sseEvent(
+            EventTypes.userMessage,
+            id: 'e_fill_$i',
+            turnId: 'turn_fill_$i',
+            seq: i + 1,
+            payload: {'input': '填充第 $i 条内容'},
+          ),
+        );
+      }
+      await tester.pumpAndSettle();
+
+      final position = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(CustomScrollView).first,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      final startPixels = position.pixels;
+      expect(position.maxScrollExtent, greaterThan(0), reason: '场景前提：可滚动');
+
+      // 搜出命中项但**不点**，直接关掉面板。
+      await tester.tap(find.byKey(const ValueKey('conversation-search-open')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('conversation-search-field')),
+        '填充第 3 条内容',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('conversation-search-hit-e_fill_3')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('conversation-search-close')));
+      await tester.pumpAndSettle();
+
+      expect(
+        position.pixels,
+        startPixels,
+        reason: '没选中任何命中项时不该滚动。异步返回后必须检查结果为空（并检查 mounted）',
+      );
+      expect(
+        find.byKey(const ValueKey('conversation-search-field')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('命中后等弹层退场完成才定位（不是 pop 完就滚）', (tester) async {
+      mockTimeline();
+      await startController(tester);
+      await pumpPage(tester, enableSearch: true);
+
+      // 场景前提：命中项在内容**中间**，而初始视图（自动追底）停在末尾。
+      // 于是「居中定位」必须真的往上滚一段——滚动距离为 0 的场景下，
+      // 「定位在退场之后才开始」这条断言是空转的。
+      //
+      // 也不能让命中项太多：目标行一旦滚出构建范围，`_scrollToItem` 会走
+      // 「请向上滚动后重试」的分支，同样不产生滚动。
+      for (var i = 0; i < 12; i++) {
+        await pushEvent(
+          tester,
+          EventTypes.userMessage,
+          sseEvent(
+            EventTypes.userMessage,
+            id: 'e_fill_$i',
+            turnId: 'turn_fill_$i',
+            seq: i + 1,
+            payload: {'input': '填充第 $i 条内容'},
+          ),
+        );
+      }
+
+      await tester.tap(find.byKey(const ValueKey('conversation-search-open')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('conversation-search-field')),
+        '填充第 3 条内容',
+      );
+      await tester.pumpAndSettle();
+
+      final position = tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: find.byType(CustomScrollView).first,
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          )
+          .position;
+      final startPixels = position.pixels;
+      final field = find.byKey(const ValueKey('conversation-search-field'));
+
+      await tester.tap(
+        find.byKey(const ValueKey('conversation-search-hit-e_fill_3')),
+      );
+
+      // 逐帧推进，记录「面板仍在树上时滚动是否已经开始」。
+      //
+      // 这正是旧实现与新实现的分界：`Navigator.push` 的 Future 在 pop 的瞬间
+      // 就完成（`Route.popped`），若不等 `route.completed`，定位会在退场动画
+      // 期间就跑起来，目标被仍在退场的弹层压住。
+      var movedWhileSheetVisible = false;
+      var lastPixels = position.pixels;
+      for (var i = 0; i < 120; i++) {
+        final sheetVisible = field.evaluate().isNotEmpty;
+        await tester.pump(const Duration(milliseconds: 16));
+        if (sheetVisible && (position.pixels - lastPixels).abs() > 0.5) {
+          movedWhileSheetVisible = true;
+        }
+        lastPixels = position.pixels;
+        if (!sheetVisible && !tester.binding.hasScheduledFrame) break;
+      }
+      await tester.pumpAndSettle();
+
+      expect(
+        movedWhileSheetVisible,
+        isFalse,
+        reason: '定位必须等弹层完全退场（`route.completed`）之后才开始',
+      );
+      expect(
+        position.pixels,
+        isNot(startPixels),
+        reason: '对照断言：本场景确实需要滚动，否则上面那条断言是空转',
+      );
+      expect(field, findsNothing);
+      expect(find.text('填充第 3 条内容'), findsOneWidget);
     });
   });
 }

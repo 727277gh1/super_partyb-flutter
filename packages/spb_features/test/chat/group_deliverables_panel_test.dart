@@ -3,6 +3,7 @@ import 'dart:convert' show utf8;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:spb_design/spb_design.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 
@@ -57,6 +58,9 @@ void main() {
     AgentFilePreviewCallbacks? onPreview,
     ResolveLocalDeliverable? resolveLocalPath,
     Size size = const Size(420, 900),
+
+    /// 注入系统「减少动效」偏好（issue #132）。
+    bool? disableAnimations,
   }) async {
     // 面板是纵向列表，需要足够高度让多个条目一次性构建
     // （ListView 惰性构建，屏幕外的条目在 widget 树里不存在）。
@@ -69,6 +73,13 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
+        builder: disableAnimations == null
+            ? null
+            : (context, child) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(disableAnimations: disableAnimations),
+                child: child!,
+              ),
         home: Scaffold(
           body: GroupDeliverablesPanel(
             groupId: groupId,
@@ -1011,6 +1022,54 @@ void main() {
       expect(find.text('gone.md'), findsNothing);
       // 计数也只算活着的。
       expect(find.text('1 个文件'), findsOneWidget);
+    });
+  });
+
+  group('展开箭头的动效（#132）', () {
+    testWidgets('正常动效：箭头转场用 SpbDuration.fast', (tester) async {
+      await pumpPanel(
+        tester,
+        loadFiles: () async => [_file('reports/spec.md')],
+      );
+      final rotation = tester.widget<AnimatedRotation>(
+        find.byType(AnimatedRotation).first,
+      );
+      expect(
+        rotation.duration,
+        SpbDuration.fast,
+        reason:
+            '原先写死 `Duration(milliseconds: 150)`，与 SpbDuration.fast 同值却'
+            '绕过了令牌——两端各写一个数，节奏就会漂移',
+      );
+    });
+
+    testWidgets('减少动效：箭头零时长转场（一帧就到位）', (tester) async {
+      await pumpPanel(
+        tester,
+        loadFiles: () async => [_file('reports/spec.md')],
+        disableAnimations: true,
+      );
+      final rotation = tester.widget<AnimatedRotation>(
+        find.byType(AnimatedRotation).first,
+      );
+      expect(
+        rotation.duration,
+        Duration.zero,
+        reason: '前庭敏感用户连 150ms 的旋转也不该看到（`AnimatedRotation` 接受零时长）',
+      );
+
+      // 折叠后**一帧**就该到位（零时长意味着没有中间帧）。
+      await tester.tap(find.text('reports'));
+      await tester.pump();
+      expect(
+        find.text('spec.md'),
+        findsNothing,
+        reason: '减少动效时不该出现「箭头还在转、内容已经换了」的中间态',
+      );
+      final collapsed = tester.widget<AnimatedRotation>(
+        find.byType(AnimatedRotation).first,
+      );
+      expect(collapsed.turns, 0, reason: '折叠态箭头朝下（`turns: 0`）。零时长下这一帧就已经转到位了');
     });
   });
 }
