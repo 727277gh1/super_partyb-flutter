@@ -364,6 +364,64 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('320dp / 2.0 字号：未知长状态不撑破行，标题不被挤到 0 宽（#131）', (tester) async {
+    // `displayStatus` 在服务端没下发 status_label 时**原样回退到 wire 值**
+    // （§6.89：未知值不编造），可能是 `waiting_upstream_retry` 这类长串。
+    // 状态胶囊原先是 `Row` 里的非弹性子项：它先按固有宽度要空间，
+    // 标题（Expanded）被挤到 0 宽，或者整行溢出。
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.binding.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(
+      tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+    );
+
+    const longTitle = '这是一段很长很长的工作标题，用来把状态胶囊挤到边上去';
+    const longStatus = 'waiting_upstream_retry';
+    useStub(
+      (_, _) async => MiniappWorkPage(
+        items: [
+          MiniappWork.fromJson(
+            workJson(
+              id: 'w1',
+              title: longTitle,
+              status: longStatus,
+              statusLabel: '',
+            ),
+          ),
+        ],
+      ),
+    );
+    await pumpPage(tester);
+
+    expect(tester.takeException(), isNull, reason: '溢出是硬失败');
+
+    // 标题仍有可读宽度（没有被胶囊挤到 0）。
+    final title = tester.widget<Text>(find.text(longTitle));
+    expect(title.maxLines, 1);
+    expect(tester.getSize(find.text(longTitle)).width, greaterThan(40));
+
+    // 完整状态值仍可访问：Tooltip（桌面悬停 / 移动端长按）+ 语义名称。
+    final chip = find.text(longStatus);
+    expect(chip, findsOneWidget);
+    final tooltip = tester.widget<Tooltip>(
+      find.ancestor(of: chip, matching: find.byType(Tooltip)),
+    );
+    expect(tooltip.message, longStatus);
+    expect(
+      find.ancestor(
+        of: chip,
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == longStatus,
+        ),
+      ),
+      findsOneWidget,
+      reason: '视觉被省略时，语义树必须仍提供完整状态名',
+    );
+  });
+
   testWidgets('status_label 为空时回落原始 status（不显示空白徽标）', (tester) async {
     useStub(
       (_, _) async => MiniappWorkPage(

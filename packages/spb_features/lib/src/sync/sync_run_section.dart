@@ -731,23 +731,34 @@ class _UploadResultCard extends StatelessWidget {
               Padding(
                 key: ValueKey('upload-result-${item.relPath}'),
                 padding: const EdgeInsets.only(top: SpbSpacing.xs),
-                child: Row(
+                // 路径与结果**上下两行**（#131）：`relPath` 是本地相对路径，
+                // 30–60 字符很常见（`groups/grp_x/attachments/2026/07/季度报告
+                // -第3版-final.docx`）。挤在 `Row` 的非弹性子项里时，`Text`
+                // 拿到无界约束不换行，直接把自己的固有宽度要下来 → 设置页卡片
+                // 在移动端（可用宽约 264dp）溢出成黄黑斜纹。
+                //
+                // 路径用 `SelectableText`：它的用途就是被复制去文件管理器/
+                // 对话里核对（与 `workspace_sync_reviews_section` 同一做法）。
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('· ${item.relPath}：', style: textTheme.bodySmall),
-                    const SizedBox(width: SpbSpacing.xxs),
-                    Expanded(
-                      child: Text(
-                        // 成功条目带冲突副本路径（用户可能要去比对两份）；
-                        // 失败/跳过条目带原因。
-                        item.conflictPath != null
-                            ? '${item.outcome.description}（副本：${item.conflictPath}）'
-                            : item.reason ?? item.outcome.description,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: item.outcome == UploadOutcome.failed
-                              ? scheme.error
-                              : scheme.onSurfaceVariant,
-                        ),
+                    SelectableText(
+                      item.relPath,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: SpbSpacing.xxs),
+                    Text(
+                      // 成功条目带冲突副本路径（用户可能要去比对两份）；
+                      // 失败/跳过条目带原因。
+                      item.conflictPath != null
+                          ? '${item.outcome.description}（副本：${item.conflictPath}）'
+                          : item.reason ?? item.outcome.description,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: item.outcome == UploadOutcome.failed
+                            ? scheme.error
+                            : scheme.onSurfaceVariant,
                       ),
                     ),
                   ],

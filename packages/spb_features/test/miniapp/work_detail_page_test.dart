@@ -217,6 +217,67 @@ void main() {
 
   tearDown(() => currentDetail = null);
 
+  testWidgets('320dp / 2.0 字号：未知长状态不溢出，完整值可访问（#131）', (tester) async {
+    tester.view.physicalSize = const Size(320, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    tester.binding.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(
+      tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+    );
+
+    const longStatus = 'partially_completed';
+    setUpStubs(
+      detailValue: MiniappWorkDetail.fromJson(
+        detailJson(status: longStatus, statusLabel: ''),
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WorkDetailPage(
+          loadDetail: () => stubDetail(),
+          loadEvents: () async => events,
+          loadArtifacts: () async => artifacts,
+          downloadArtifact: (id) => stubDownload(id),
+          saveArtifact: (name, bytes) => stubSave(name, bytes),
+          sendMessage: (input) => stubSend(input),
+          complete: () => stubComplete(),
+          stop: () => stubStop(),
+          resolveConfirmation: (id, action) => stubResolve(id, action),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    expect(tester.takeException(), isNull, reason: '溢出是硬失败');
+    expect(find.text(longStatus), findsOneWidget);
+    // 进度仍在这一行里（胶囊把空间吃光时它会消失或溢出）。
+    expect(find.text('1/3'), findsOneWidget);
+
+    final chip = find.text(longStatus);
+    expect(
+      tester
+          .widget<Tooltip>(
+            find.ancestor(of: chip, matching: find.byType(Tooltip)),
+          )
+          .message,
+      longStatus,
+      reason: '省略后要能拿到完整状态（桌面悬停 / 移动端长按）',
+    );
+    expect(
+      find.ancestor(
+        of: chip,
+        matching: find.byWidgetPredicate(
+          (w) => w is Semantics && w.properties.label == longStatus,
+        ),
+      ),
+      findsOneWidget,
+      reason: '视觉被省略时，语义树必须仍提供完整状态名',
+    );
+  });
+
   testWidgets('渲染状态名 / 进度 / 最新结果 / 能力位按钮', (tester) async {
     setUpStubs(
       detailValue: MiniappWorkDetail.fromJson(

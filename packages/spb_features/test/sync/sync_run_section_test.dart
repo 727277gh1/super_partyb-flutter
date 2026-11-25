@@ -597,6 +597,53 @@ void main() {
       expect(calls, 0);
     });
 
+    testWidgets('320dp / 2.0 字号：超长相对路径不溢出，完整可读可复制（#131）', (tester) async {
+      // 修复前路径是 `Row` 里的非弹性 `Text`：无界约束下不换行，直接按固有
+      // 宽度占位 → 移动端（可用宽约 264dp）溢出成黄黑斜纹。
+      tester.view.physicalSize = const Size(320, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      tester.binding.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(
+        tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+
+      const longPath = 'groups/grp_x/attachments/2026/07/季度报告-第3版-final.docx';
+      await pumpSection(
+        tester,
+        runSync: () async => okReport(),
+        scanDirtyFiles: () async => scanWith([dirty(longPath, 10)]),
+        uploadChanges: (_) async => const UploadReport(
+          items: [
+            UploadItemResult(
+              relPath: longPath,
+              groupId: 'grp_x',
+              outcome: UploadOutcome.failed,
+              reason: '上传失败（HTTP 400）：路径被拒',
+            ),
+          ],
+        ),
+        localRoot: '/root',
+      );
+
+      await tapVisible(tester, const ValueKey('upload-scan-button'));
+      await tapVisible(tester, const ValueKey('upload-submit-button'));
+
+      expect(tester.takeException(), isNull, reason: '溢出是硬失败');
+
+      // 完整路径可读，且是**可选中复制**的（用途就是拿去核对/搜）。
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is SelectableText && w.data == longPath,
+        ),
+        findsOneWidget,
+        reason: '长路径被 ellipsis 截掉就丢了核对信息',
+      );
+      // 失败原因没有被路径挤到不可见。
+      expect(find.textContaining('路径被拒'), findsOneWidget);
+    });
+
     testWidgets('结果按各终态逐条渲染：已回传 / 冲突已物化 / 走快速捕获 / 已跳过 / 失败', (tester) async {
       await pumpSection(
         tester,

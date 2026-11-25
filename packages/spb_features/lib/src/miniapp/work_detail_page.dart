@@ -505,32 +505,59 @@ class _WorkDetailPageState extends State<WorkDetailPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: SpbSpacing.sm,
-                vertical: SpbSpacing.xxs,
+        // 状态胶囊与进度都按**有界宽度**排（#131）：`displayStatus` 在服务端
+        // 没下发 `status_label` 时原样回退成 wire 值，可能是
+        // `partially_completed` / `waiting_upstream_retry` 这类英文长串，
+        // 窄屏 + 2 倍字号下会把这一行撑破。
+        LayoutBuilder(
+          builder: (context, constraints) => Row(
+            children: [
+              ConstrainedBox(
+                // 胶囊最多占一半，标题/进度仍有可用宽度。
+                constraints: BoxConstraints(
+                  maxWidth: constraints.maxWidth * 0.5,
+                ),
+                child: Tooltip(
+                  // 省略后仍要能看到完整状态：桌面悬停、移动端长按。
+                  message: detail.displayStatus,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: SpbSpacing.sm,
+                      vertical: SpbSpacing.xxs,
+                    ),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(SpbRadius.pill),
+                    ),
+                    // 省略号只影响视觉；读屏仍要拿到完整状态值。
+                    child: Semantics(
+                      label: detail.displayStatus,
+                      excludeSemantics: true,
+                      child: Text(
+                        detail.displayStatus,
+                        key: const ValueKey('miniapp-work-status'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: SpbType.badge(textTheme)
+                            ?.copyWith(color: scheme.onSecondaryContainer),
+                      ),
+                    ),
+                  ),
+                ),
               ),
-              decoration: BoxDecoration(
-                color: scheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(SpbRadius.pill),
-              ),
-              child: Text(
-                detail.displayStatus,
-                key: const ValueKey('miniapp-work-status'),
-                style: SpbType.badge(textTheme)
-                    ?.copyWith(color: scheme.onSecondaryContainer),
-              ),
-            ),
-            const SizedBox(width: SpbSpacing.sm),
-            if (detail.progress.hasSteps)
-              Text(
-                '${detail.progress.completed}/${detail.progress.total}',
-                key: const ValueKey('miniapp-work-progress'),
-                style: textTheme.labelMedium,
-              ),
-          ],
+              const SizedBox(width: SpbSpacing.sm),
+              if (detail.progress.hasSteps)
+                Flexible(
+                  child: Text(
+                    '${detail.progress.completed}/${detail.progress.total}',
+                    key: const ValueKey('miniapp-work-progress'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.labelMedium,
+                  ),
+                ),
+            ],
+          ),
         ),
         if (detail.goal != null && detail.goal!.isNotEmpty) ...[
           const SizedBox(height: SpbSpacing.sm),

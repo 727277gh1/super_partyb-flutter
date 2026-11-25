@@ -381,19 +381,30 @@ class _WorkCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      work.title.isEmpty ? '（未命名工作）' : work.title,
-                      style: textTheme.titleSmall,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+              // 标题与状态胶囊都要有界（#131）：`displayStatus` 可能原样回退
+              // 成 `partially_completed` 这类 wire 值，无弹性的胶囊会把标题
+              // 挤到 0 宽，或者在窄屏 + 2 倍字号下直接溢出。
+              LayoutBuilder(
+                builder: (context, constraints) => Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        work.title.isEmpty ? '（未命名工作）' : work.title,
+                        style: textTheme.titleSmall,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: SpbSpacing.sm),
-                  _StatusChip(work: work),
-                ],
+                    const SizedBox(width: SpbSpacing.sm),
+                    ConstrainedBox(
+                      // 胶囊最多占 45%：标题永远留得下可读的宽度。
+                      constraints: BoxConstraints(
+                        maxWidth: constraints.maxWidth * 0.45,
+                      ),
+                      child: _StatusChip(work: work),
+                    ),
+                  ],
+                ),
               ),
               if (work.goal != null && work.goal!.isNotEmpty) ...[
                 const SizedBox(height: SpbSpacing.xs),
@@ -474,18 +485,32 @@ class _StatusChip extends StatelessWidget {
       _ => (scheme.surfaceContainerHighest, scheme.onSurfaceVariant),
     };
 
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: SpbSpacing.sm,
-        vertical: SpbSpacing.xxs,
-      ),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(SpbRadius.pill),
-      ),
-      child: Text(
-        work.displayStatus,
-        style: SpbType.badge(Theme.of(context).textTheme)?.copyWith(color: fg),
+    // 胶囊本体：省略号 + Tooltip（桌面悬停 / 移动端长按）拿到完整状态，
+    // 语义树也带上完整值——「未知值原样露出、不编造」的取向不变（§6.89）。
+    return Tooltip(
+      message: work.displayStatus,
+      // 省略号会截断视觉文本，但**读屏必须拿到完整值**（未知状态原样露出，
+      // §6.89）：`excludeSemantics` 让这里成为唯一的语义来源，不重复朗读。
+      child: Semantics(
+        label: work.displayStatus,
+        excludeSemantics: true,
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: SpbSpacing.sm,
+            vertical: SpbSpacing.xxs,
+          ),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(SpbRadius.pill),
+          ),
+          child: Text(
+            work.displayStatus,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: SpbType.badge(Theme.of(context).textTheme)
+                ?.copyWith(color: fg),
+          ),
+        ),
       ),
     );
   }
