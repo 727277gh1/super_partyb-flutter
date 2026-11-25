@@ -309,6 +309,63 @@ void main() {
     });
   });
 
+  /// 「技术详情」折叠按钮的触控目标（#129）。
+  ///
+  /// ## 修复前的实测
+  ///
+  /// `minimumSize: Size(0, SpbSpacing.lg)` + `padding: EdgeInsets.zero` +
+  /// `tapTargetSize: shrinkWrap` 三者叠加后，真实命中区只有 56×21dp（1.0 字号）。
+  /// 同一个 Banner 里的「重试」按钮早就按端分档了，这个折叠按钮漏了。
+  ///
+  /// ## 为什么量的是 `TextButton` 自己的尺寸
+  ///
+  /// 命中区必须落在**接收点击的组件**上。外面套一个大盒子看着够大，但盒子
+  /// 不参与 hit testing，点上去什么也不会发生——这类「假达标」只有 `tapAt`
+  /// 能抓出来，所以下面还有一条边缘点击用例。
+  group('触控目标（#129）', () {
+    const detail = 'transport: upstream 429';
+
+    Future<Size> detailButtonSize(WidgetTester tester, ThemeData theme) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: const Scaffold(
+            body: Center(
+              child: ErrorBanner(message: '本轮失败', detail: detail),
+            ),
+          ),
+        ),
+      );
+      // `MaterialApp` 用 `AnimatedTheme` 过渡主题：pump 一次拿到的还是上一个
+      // 主题的值（连续切换移动/桌面时会把两档测成同一档）。
+      await tester.pumpAndSettle();
+      return tester.getSize(find.widgetWithText(TextButton, '技术详情'));
+    }
+
+    testWidgets('技术详情按钮移动端命中区 ≥48dp，桌面端保持紧凑', (tester) async {
+      final mobile = await detailButtonSize(tester, SpbTheme.light());
+      expect(mobile.width, greaterThanOrEqualTo(48));
+      expect(mobile.height, greaterThanOrEqualTo(48));
+
+      final desktop = await detailButtonSize(
+        tester,
+        SpbTheme.lightFor(TargetPlatform.linux),
+      );
+      expect(desktop.height, lessThan(48), reason: '桌面端鼠标操作，保持紧凑（与「重试」按钮同一分支）');
+    });
+
+    testWidgets('命中区上缘（文字之外）点击也能展开技术详情', (tester) async {
+      await detailButtonSize(tester, SpbTheme.light());
+      final rect = tester.getRect(find.widgetWithText(TextButton, '技术详情'));
+
+      await tester.tapAt(Offset(rect.center.dx, rect.top + 2));
+      await tester.pump();
+
+      expect(find.text(detail), findsOneWidget, reason: '扩展出来的命中区必须真的能点');
+      expect(find.text('收起技术详情'), findsOneWidget);
+    });
+  });
+
   group('ErrorState', () {
     testWidgets('渲染消息与重试按钮', (tester) async {
       var retried = 0;

@@ -156,6 +156,7 @@ class _ErrorDetailTextState extends State<_ErrorDetailText> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final desktop = SpbTheme.isDesktopTheme(theme);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -163,9 +164,23 @@ class _ErrorDetailTextState extends State<_ErrorDetailText> {
           onPressed: () => setState(() => _expanded = !_expanded),
           style: TextButton.styleFrom(
             foregroundColor: scheme.onErrorContainer,
-            padding: EdgeInsets.zero,
-            minimumSize: const Size(0, SpbSpacing.lg),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            // 命中区按端分档（与右侧「重试」按钮同一判据，#129）：移动端触控
+            // 目标至少 48dp，桌面端保持紧凑。修复前这里是
+            // `minimumSize: Size(0, 16)` + `padding: zero` + `shrinkWrap`，
+            // 实测命中区只有 56×21dp——比一枚指尖接触面积还小。
+            //
+            // 约束必须在**按钮自身**：外包一层大盒子不参与 hit testing，
+            // 看着变大、实际点不到。
+            padding: desktop
+                ? EdgeInsets.zero
+                : const EdgeInsets.symmetric(horizontal: SpbSpacing.sm),
+            minimumSize: Size(
+              desktop ? 0 : SpbSpacing.xxxl,
+              desktop ? SpbSpacing.xxl : SpbSpacing.xxxl,
+            ),
+            tapTargetSize: desktop
+                ? MaterialTapTargetSize.shrinkWrap
+                : MaterialTapTargetSize.padded,
           ),
           child: Text(_expanded ? '收起技术详情' : '技术详情'),
         ),

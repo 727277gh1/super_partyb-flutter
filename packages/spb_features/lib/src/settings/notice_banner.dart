@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 
@@ -110,7 +109,11 @@ class _NoticeBannerState extends State<NoticeBanner> {
                     widget.onOpen(route);
                   },
                   trailing: IconButton(
-                    padding: const EdgeInsets.all(SpbSpacing.sm),
+                    // 图标按钮没有可读文本：缺 tooltip 时读屏只能念「按钮」（#129）。
+                    tooltip: '关闭通知',
+                    // 不再自带 padding：M3 的 IconButton 已保证 48dp 命中区，
+                    // 默认内边距就是 8dp，显式再写一遍只会造成
+                    // 「以为这里是尺寸来源」的错觉。
                     onPressed: () => setState(() => _notice = null),
                     icon: const Icon(Icons.close),
                   ),

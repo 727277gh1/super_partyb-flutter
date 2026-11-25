@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:spb_design/spb_design.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 
@@ -91,9 +92,11 @@ void main() {
     ReloadGoalTasks? onReload,
     bool busy = false,
     bool showHeader = true,
+    ThemeData? theme,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
+        theme: theme,
         home: Scaffold(
           body: GoalTasksPanel(
             snapshot: snap,
@@ -1123,6 +1126,61 @@ void main() {
       expect(
         find.byKey(const ValueKey('goal-task-status-TASK-001-blocked')),
         findsOneWidget,
+      );
+    });
+  });
+
+  /// 触控目标（#129）。移动端按 Material 的 48×48dp 验收。
+  ///
+  /// ## 为什么这条重要
+  ///
+  /// 徽标是移动端**改任务状态的唯一入口**，而它只有 ~24dp 高。`child` 存在时
+  /// `PopupMenuButton` 用 `shrinkWrap` 点击区，于是命中区 = 徽标本身。
+  /// 把 48dp 加在**外层不接收点击的盒子**上没用（看着大、点不到），
+  /// 所以断言量的是 `PopupMenuButton` 自己的渲染尺寸。
+  group('触控目标（#129）', () {
+    testWidgets('移动端状态徽标命中区 ≥48dp，桌面端保持紧凑', (t) async {
+      Future<Size> sizeWith(ThemeData theme) async {
+        await pump(
+          t,
+          snap: snapshot(tasks: [task('TASK-001', status: 'in_progress')]),
+          onSetStatus: (id, s) async {},
+          theme: theme,
+        );
+        return t.getSize(
+          find.byKey(const ValueKey('goal-task-status-menu-TASK-001')),
+        );
+      }
+
+      final mobile = await sizeWith(SpbTheme.light());
+      expect(mobile.width, greaterThanOrEqualTo(48));
+      expect(mobile.height, greaterThanOrEqualTo(48));
+
+      final desktop = await sizeWith(SpbTheme.lightFor(TargetPlatform.linux));
+      expect(
+        desktop.height,
+        lessThan(48),
+        reason: '桌面端鼠标操作，徽标应保持紧凑（§6.77 的密度分支）',
+      );
+    });
+
+    testWidgets('徽标外缘（视觉内容之外）点击也能打开菜单', (t) async {
+      await pump(
+        t,
+        snap: snapshot(tasks: [task('TASK-001')]),
+        onSetStatus: (id, s) async {},
+      );
+
+      final menu = find.byKey(const ValueKey('goal-task-status-menu-TASK-001'));
+      final rect = t.getRect(menu);
+      // 命中区上缘 +2px：在命中区内、但已经在徽标文字之外。
+      await t.tapAt(Offset(rect.center.dx, rect.top + 2));
+      await t.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('goal-task-status-TASK-001-blocked')),
+        findsOneWidget,
+        reason: '扩展出来的命中区必须真的能点（不是只在按钮外面加了一圈盒子）',
       );
     });
   });

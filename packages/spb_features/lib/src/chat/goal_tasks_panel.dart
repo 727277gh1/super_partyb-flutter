@@ -656,6 +656,7 @@ class _GoalTasksPanelState extends State<GoalTasksPanel> {
     final tone = _statusTone(theme.colorScheme, task);
     final chip = _chip(theme, task.status.label, tone: tone);
     if (widget.onSetStatus == null) return chip;
+    final desktop = SpbTheme.isDesktopTheme(theme);
 
     return PopupMenuButton<GoalTaskStatus>(
       key: ValueKey('goal-task-status-menu-${task.taskId}'),
@@ -675,12 +676,24 @@ class _GoalTasksPanelState extends State<GoalTasksPanel> {
               child: Text(s == task.status ? '${s.label}（当前）' : s.label),
             ),
       ],
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          chip,
-          Icon(Icons.arrow_drop_down, size: SpbSpacing.lg, color: tone),
-        ],
+      // ## 为什么外面要包一层 ConstrainedBox（#129）
+      //
+      // 这是移动端**改任务状态的唯一入口**，而徽标本身只有 ~24dp 高
+      //（12px 文字 + 2×2 padding）。`child` 存在时 PopupMenuButton 的点击区
+      // 就是这层 child，于是命中区也只有 24dp。约束放在 child 上（它真的
+      // 参与 hit testing），徽标本身仍保持紧凑：多出来的高度只做居中留白。
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          minWidth: desktop ? 0 : SpbSpacing.xxxl,
+          minHeight: desktop ? 0 : SpbSpacing.xxxl,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            chip,
+            Icon(Icons.arrow_drop_down, size: SpbSpacing.lg, color: tone),
+          ],
+        ),
       ),
     );
   }
