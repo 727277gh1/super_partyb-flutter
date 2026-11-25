@@ -1946,3 +1946,166 @@ SSE 的局部更新重建 `ChatGroup` 时漏传 `archiveSnapshot`，结项入口
 
 回归覆盖分页期间刷新、旧缓存迟到、created 查询在 deleted 后成功/404，
 以及改名后结项入口与保存的快照仍存在。
+
+### 6.118 多端可用性批：状态面、错误文案、对比度、触控目标、宽度与长文本（2026-11，issue #126–#131 / #133）
+
+一批来自多端 UI/UX 全量审查（#125）的缺陷，共同点是**都不会让任何测试变红**：
+界面照常渲染、请求照常发出，只是「说一个字也横着占大半屏」「错误提示写成
+`NetworkError: …`」「320dp + 2 倍字号下提示被切掉」。故每条修法都配一条
+**可证伪**的用例（回退修法必须让用例失败），审计结果见 §6.118.5 的归属表。
+
+#### 6.118.1 状态面：有界高度才居中，无界高度只留边距
+
+`EmptyState` / `ErrorState` 原先无条件 `Center` + 内边距。窄屏 + 2 倍字号下
+文字撑破屏幕：实测 320×640@2.0 时 `ErrorState` 溢出 191px、`EmptyState` 127px，
+且溢出部分**不可滚动**——重试按钮直接消失，用户只剩「关掉页面」这一条路。
+
+修法收在 `spb_ui` 的 `StatusSurface`（未放进 `spb_ui.dart` 的公共导出，属内部件）：
+
+- **高度有界**（页面正文、弹层）：`SingleChildScrollView` + `ConstrainedBox(minHeight: 视口高)`
+  + `Center` + 内边距 → 短内容垂直居中、长内容整段可滚、按钮可达；
+- **高度无界**（嵌在 `ListView` 里，例如对话列表空态要保住「下拉刷新」）：
+  只套内边距。无条件 `minHeight: constraints.maxHeight` 在这里会得到 `infinity`
+  ——布局异常，比溢出更糟。
+
+正文级文案**不截断**（不 `maxLines`、不 clamp 字号，§6.80）：错误说明是必须读懂的
+文字，办法是滚动而不是省略号。
+
+#### 6.118.2 错误文案归一：`SpbError.toString()` 是日志形态
+
+`ErrorState` 原先直接接 `'$_error'`。`SpbError.toString()` 是
+`'$runtimeType: $message'`，于是中文界面出现 `NetworkError: 网络不可用`。
+新增 `spb_core` 的 `describeErrorForUser(error, fallback:)`：`SpbError` 取
+`message`，其它取 `'$error'`，空串回退兜底文案。三类页面（我的轮次 / 待确认 /
+回合详情）与 Habit 页的私有副本（`HabitEmptyView` / `HabitErrorView`）一并收敛到
+共享 `EmptyState` / `ErrorState`：**页面 key 与重试 key 原样保留**（否则既有测试
+与外部导航键失效），重试回调仍是页面自己的。
+
+#### 6.118.3 12px 文字不再叠透明度；`outline` 不是文字角色
+
+§6.78 规则 3 当时清掉的 6 处又长回 5 处——文档写着的规则挡不住回流。判定标准是
+**可读性下限**：12px 已经贴着下界，`onSecondaryContainer` 压到 0.8 是 4.45:1、
+0.7 是 3.54:1，都在 WCAG AA 的 4.5 之下。
+
+- 守卫：`tools/check_type_tokens.sh` 新增规则 3——以小字文字样式
+  （`SpbType.listMeta` / `badge` / `badgeCount`、`bodySmall` / `labelSmall` /
+  `labelMedium`）为锚点，沿括号配平取整段表达式（含跨行 `copyWith` 与局部样式
+  变量），段内出现 `alpha < 1` 即违规；锚点只在表达式内生效，故边框/背景/装饰
+  图形的 alpha 不误报。豁免需 `透明度守卫豁免：<非空理由>`。selftest 覆盖
+  违规例、合法原色、非文字 alpha、有效豁免与空理由。
+- `outline` / `outlineVariant` 是 M3 的**边框角色**（浅色主题下 `outline` 在
+  `surface` 上只有 4.27:1），不能当正文色；「已过期」这类小字改用
+  `onSurfaceVariant`，`_UnknownEventRow` 同时去掉合成斜体。
+- 对比度断言用计算式（`test/support/contrast.dart` 的 WCAG 亮度/比值/合成），
+  不给对比度加 golden（golden 逐像素比对，改一处配色就要重录，反而没人看）。
+
+**角色表挡不住回归**：即使表里全是合法颜色，组件仍可能改回 `outline` 或降 alpha。
+故修复点带**真实文字样式**的断言（钉 `onSurfaceVariant` 角色本身）。
+
+#### 6.118.4 触控目标 ≥48dp，且要有可读名称
+
+`ErrorBanner` 的「技术详情」`TextButton` 曾 `minimumSize(0,16)` + 零 padding +
+`shrinkWrap` → 实测命中区 56×21dp；`goal_tasks_panel` 的状态徽标同理。
+移动端补到 ≥48dp 并留出可点边缘，**桌面端保持紧凑**（鼠标精度不是手指精度，
+无脑放大只会把工具栏撑开）。判据走 `SpbTheme.isDesktopTheme`。
+`notice_banner` 的关闭 `IconButton` 补 `tooltip: '关闭通知'`（图标按钮没有文字，
+没有 tooltip/Semantics 时读屏只说「按钮」）。
+
+#### 6.118.5 尺寸与长文本：量容器，不量窗口
+
+- **气泡宽度**（#130）：`MediaQuery.sizeOf(context).width * 0.8` 量的是窗口，而
+  桌面端聊天栏 = 窗口 − 320 侧栏。窗口 1280 / 栏 455 时上限算出 1024 > 455，
+  **上限静默失效**，用户气泡铺满整栏，与左对齐的助手消息失去区分。改为
+  `LayoutBuilder` 量 `constraints.maxWidth`（无界时 `double.infinity` 不编造上限）。
+  桌面 455/1280 与移动端 375/390 分别钉住；断言量的是气泡的装饰 `Container`，
+  不是外层 `Align`（那是占位节点，永远等于栏宽）。
+  顺带修掉一处「假绿」：气泡里那行复制按钮包在不带 `widthFactor` 的 `Align`
+  里，`Align` 按 incoming constraints 撑开，把气泡顶到上限——于是「说一个字也
+  横着占大半屏」。webapp 的 `max-w-[80%]` 是 max-width，短气泡本来就收缩。
+- **未知状态**（#131）：服务端没下发 `status_label` 时 `displayStatus` 原样回退
+  wire 值（`partially_completed` / `waiting_upstream_retry`），窄屏 2 倍字号下把行
+  撑破并把标题挤到 0 宽。改为有界宽度 + 单行省略，**完整值通过 Tooltip（桌面悬停 /
+  移动端长按）与 `Semantics(label:)` 保住**——省略的是像素，不是信息。
+- **长路径**（#131）：交付物回传报告里的 `relPath` 是 `Row` 的非弹性 `Text`，
+  30–60 字符的本地相对路径在移动端（可用宽约 264dp）直接溢出。改为上下两行，
+  路径用可换行的 `SelectableText`（它的用途就是复制去核对）。
+
+#### 6.118.6 回归覆盖归属（#133 审计）
+
+| 覆盖项 | 用例（文件::用例名） | 回退会红的那一处 |
+|---|---|---|
+| 状态面有界/无界、长文案、按钮可达 | `spb_ui/test/spb_ui_test.dart::状态面的约束与滚动（#126）`（6 条） | 无条件 `minHeight: maxHeight`（无界高度）或去掉滚动 |
+| 空态嵌 `ListView` 仍可下拉刷新 | `chat/group_list_page_test.dart::空列表仍可下拉刷新` | `StatusSurface` 无条件加 `ConstrainedBox` |
+| 错误文案归一 | `chat/my_turns_page_test.dart::错误文案不泄露运行时类型名`、`pending_confirmations_page_test.dart`、`turn_detail_panel_test.dart::SpbError 只展示 message` | 改回 `'$_error'` |
+| 320dp / 2.0 字号可读可达 | `my_turns_page_test.dart`、`pending_confirmations_page_test.dart`、`turn_detail_panel_test.dart`、`habit/habits_page_rules_test.dart` 各一条同名用例 | 去掉滚动容器或改回 `maxLines` |
+| 小字透明度 | `tools/check_type_tokens_selftest.sh`（规则 3 共 15 条断言） | 删规则 3 的 alpha 判定 |
+| 对比度与真实样式 | `test/a11y_text_contrast_test.dart`（4 条）＋ 4 个组件测试里的样式断言 | 改回 `outline` 或降 alpha |
+| 触控目标 | `spb_ui/test/spb_ui_test.dart::技术详情按钮移动端命中区 ≥48dp` / `命中区上缘…`、`goal_tasks_panel_test.dart::状态徽标命中区 ≥48dp` / `徽标外缘…` | 去掉 `ConstrainedBox(minWidth/minHeight: 48)` |
+| 可读名称 | `settings/notice_banner_test.dart::关闭按钮有可读名称` | 去掉 `tooltip` |
+| 气泡宽度 | `chat/item_widgets_test.dart` 气泡宽度 2 条（容器 455/窗口 1280、移动 375/390 + 短消息自然宽） | 改回 `MediaQuery.sizeOf` / 恢复撑满的 `Align` |
+| 长路径 / 未知状态 | `sync/sync_run_section_test.dart`、`miniapp/works_page_test.dart`、`miniapp/work_detail_page_test.dart` 各一条 | 去掉 `Flexible`/有界宽度或去掉 Tooltip/Semantics |
+
+**变异验证**（实际执行过，不是推断）：删规则 3 → selftest 红；`outline` 回退 →
+对比度断言红；去掉 48dp 约束 → 命中区尺寸断言红；`Align` 回退 → 短消息自然宽红；
+窗口宽回退 → 455/1280 用例红；去掉 `Flexible` → 溢出断言红。
+
+### 6.119 模态载体与动效策略：桌面 dialog / 移动 sheet、退场时序、减少动效（2026-11，issue #132）
+
+#### 6.119.1 载体按端分，判据走主题而不是 `dart:io`
+
+同一个 AppBar 里，`agent_switcher` 早就写明「桌面用 `showDialog`，鼠标操作不该
+从屏幕底部升起一个 sheet」，而对话内搜索却无条件走 `showModalBottomSheet`
+——两个入口的交互语言当场对不上。
+
+判据统一用 `SpbTheme.isDesktopPlatform(context)`（读 `ThemeData.platform`），
+**不用 `SpbEnv.isDesktop`**：后者读 `dart:io`，`flutter test` 里恒为 android，
+两端分支根本测不出来（`agent_switcher` 当前就还是前者，别拿它当「主题注入」的
+依据）。桌面 `DialogRoute`（宽度上限 720、高度取屏高 80%、结果区可滚动），
+移动端保留 `ModalBottomSheetRoute` 的键盘与安全区行为。载体换了，**关闭入口
+不换**：面板自带的 `conversation-search-close` 对两种路由同样有效
+（`maybePop`），Esc 由 `ModalRoute` 的 `DismissIntent` 兜住，`autofocus` 让
+打开即可打字，退场后焦点自动回到下层路由。
+
+#### 6.119.2 `popped` ≠ `completed`：退场时序曾被写反
+
+原先注释写「`showModalBottomSheet` 返回的 Future 在弹层**完全退场后**完成」，
+并据此在 `await` 之后定位。**这是错的**：`Navigator.push` 的 Future 在 route
+被 pop 时就兑现（`Route.popped` 由 `didPop` 立即 complete），退场动画此刻才
+开始。于是「滚动到命中项」会顶着仍在退场的半透明弹层跑，目标在动画结束时
+被压住一半。
+
+正确做法是持有 `TransitionRoute` 并等它的 `completed`——它在
+`finalizeRoute` / `dispose` 时才完成，也就是**真正的退场结束**；不靠固定延时，
+不靠「多 pump 几帧」。用户取消（结果为 null）时不定位，`await` 之后照例检查
+`mounted`。
+
+#### 6.119.3 减少动效覆盖滚动动画
+
+`MediaQuery.disableAnimationsOf` 原先只覆盖 `turn_rail` / `dispatch_progress` /
+`turn_status`，而**滚动位移**没管：搜索定位、回合定位、自动追底仍在跑
+150–220ms 的缓动。对前庭敏感用户，位移比颜色过渡更难受。
+
+`spb_design` 新增 `SpbMotion`，它只有三个成员，因为**调用方必须按 API 区分
+处置**：
+
+| API | 减少动效时 | 为什么不能一律「把时长设 0」 |
+|---|---|---|
+| `Scrollable.ensureVisible` | `duration: Duration.zero` | 合法，无需分支 |
+| `ScrollController.animateTo` | 改 `jumpTo` | **`animateTo` 不接受零时长**（`assert(duration != Duration.zero)`），「把时长归零」直接崩 |
+| `AnimatedRotation` / 隐式动画 | `duration: Duration.zero` | 时长归零 ≠ 停止无限旋转 |
+
+故 `SpbMotion.duration(context, base)` 给前者，`SpbMotion.scrollTo(...)` 给
+controller（内部自动选 `jumpTo` / `animateTo`）。追底的 `_following` /
+`_autoScrolling` / `_jumpingToBottom` 重入控制原样保留。
+
+**不归零**：`SpbDuration.copyFeedback`（「已复制」2 秒）、网络超时、防抖——它们
+不是动效时长，归零会让功能坏掉。`dispatch_progress` / `turn_status` 的
+「spinner → 静态图标」分支必须保留（§6.96 里「远端桌面会话关动效」同一条取向）。
+
+动效令牌同理：`group_deliverables_panel` 的展开箭头写死
+`Duration(milliseconds: 150)`（等同 `SpbDuration.fast`）——两端各写一个数，同一
+操作在两端的反馈节奏就会漂移，这正是 `SpbDuration` 存在的理由。
+
+**验证口径**：不测「工具函数返回 0」，而是按帧采样断言——减少动效下追底与定位
+**一帧到位**，且正常模式下同一场景**仍在途中**（对照断言很关键：若场景本来
+就不需要滚动，前者会在「差值为 0」上假绿；本批用例第一版就这么假绿过）。
