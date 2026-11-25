@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_features/spb_features.dart';
 
@@ -185,6 +186,43 @@ void main() {
     await t.pumpAndSettle();
     expect(calls, hasLength(2));
     expect(find.byKey(const ValueKey('my-turns-error')), findsOneWidget);
+  });
+
+  testWidgets('错误文案不泄露运行时类型名（#128）', (t) async {
+    // `SpbError.toString()` 是 `'$runtimeType: $message'`，那是日志形态。
+    // 直接塞进 `Text` 会让中文界面出现 `NetworkError: 网络不可用`。
+    await t.pumpWidget(host(error: const NetworkError('网络不可用')));
+    await t.pumpAndSettle();
+
+    expect(find.text('网络不可用'), findsOneWidget);
+    expect(find.textContaining('NetworkError'), findsNothing);
+    expect(find.textContaining('SpbError'), findsNothing);
+  });
+
+  testWidgets('320dp / 2.0 字号：长错误文案不溢出，重试按钮可达（#126 / #128）', (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    t.binding.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(t.binding.platformDispatcher.clearTextScaleFactorTestValue);
+
+    final calls = <FetchArgs>[];
+    await t.pumpWidget(
+      host(
+        error: const NetworkError(
+          '连接服务器失败（https://dever.example.com/pba/me/turns）：'
+          'connection timed out after 12s。请检查网络后重试；如果仍然失败，'
+          '请联系管理员并提供上面这行完整提示，以便定位是网络、网关还是服务端的问题。',
+        ),
+        calls: calls,
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(t.takeException(), isNull, reason: '溢出是硬失败');
+    await t.scrollUntilVisible(find.text('重试'), 120);
+    await t.tap(find.text('重试'));
+    await t.pumpAndSettle();
+    expect(calls, hasLength(2));
   });
 
   group('筛选参数透传（漏传不报错，只是筛选静默失效）', () {

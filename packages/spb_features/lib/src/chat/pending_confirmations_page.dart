@@ -3,6 +3,7 @@ import 'package:spb_core/spb_core.dart';
 
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_models/spb_models.dart';
+import 'package:spb_ui/spb_ui.dart';
 
 /// 跨 group 的待确认收件箱（对齐 webapp `dashboard/pending-confirmations`）。
 ///
@@ -136,43 +137,21 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return Center(
+      // 共享 `ErrorState`（#128）：原先是本页的私有副本，文案直接是 `'$_error'`
+      // （屏幕上会出现 `NetworkError: …`）。
+      return ErrorState(
         key: const ValueKey('pending-confirmations-error'),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error_outline, size: SpbSpacing.xxl),
-            const SizedBox(height: SpbSpacing.sm),
-            Padding(
-              padding: SpbSpacing.pagePadding,
-              child: Text(
-                '$_error',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-            const SizedBox(height: SpbSpacing.sm),
-            OutlinedButton(onPressed: _load, child: const Text('重试')),
-          ],
-        ),
+        message: describeErrorForUser(_error!, fallback: '加载失败'),
+        onRetry: _load,
+        retryKey: const ValueKey('pending-confirmations-retry'),
       );
     }
     final items = _items ?? const <ChatConfirmation>[];
     if (items.isEmpty) {
-      return Center(
-        key: const ValueKey('pending-confirmations-empty'),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.check_circle_outline,
-              size: SpbSpacing.xxxl,
-              color: Theme.of(context).colorScheme.tertiary,
-            ),
-            const SizedBox(height: SpbSpacing.sm),
-            const Text('没有待确认的事项'),
-          ],
-        ),
+      return const EmptyState(
+        key: ValueKey('pending-confirmations-empty'),
+        message: '没有待确认的事项',
+        icon: Icons.check_circle_outline,
       );
     }
     return RefreshIndicator(

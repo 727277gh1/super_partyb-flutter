@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_features/spb_features.dart';
 
@@ -101,6 +102,34 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('没有待确认的事项'), findsOneWidget);
+  });
+
+  testWidgets('加载失败：用共享 ErrorState，不泄露运行时类型名（#128）', (t) async {
+    var calls = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: PendingConfirmationsPage(
+          fetch: () async {
+            calls++;
+            throw const NetworkError('待确认列表拉取失败');
+          },
+          groupTitleOf: (_) => null,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey('pending-confirmations-error')),
+      findsOneWidget,
+    );
+    expect(find.text('待确认列表拉取失败'), findsOneWidget);
+    expect(find.textContaining('NetworkError'), findsNothing);
+
+    // 重试按钮的 key 由页面透传（收敛到共享组件后仍可定位）。
+    await t.tap(find.byKey(const ValueKey('pending-confirmations-retry')));
+    await t.pumpAndSettle();
+    expect(calls, 2);
   });
 
   testWidgets('解决确认调用 onResolve 并从列表移除', (t) async {

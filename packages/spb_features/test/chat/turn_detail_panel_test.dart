@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -492,12 +493,36 @@ void main() {
 
       expect(find.byKey(const ValueKey('turn-detail-error')), findsOneWidget);
       expect(find.textContaining('连接超时'), findsOneWidget);
+      // 收敛到共享 `ErrorState` 后，重试按钮的 key 仍由页面透传。
+      expect(find.byKey(const ValueKey('turn-detail-retry')), findsOneWidget);
 
       await t.tap(find.byKey(const ValueKey('turn-detail-retry')));
       await t.pumpAndSettle();
 
       expect(calls, 2);
       expect(find.byKey(const ValueKey('turn-detail-panel')), findsOneWidget);
+    });
+
+    testWidgets('SpbError 只展示 message，不带运行时类型名（#128）', (t) async {
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TurnDetailSheet(
+              groupId: 'grp_1',
+              turnId: 'turn_1',
+              load: (g, tid) async => throw const NetworkError('回合详情拉取失败'),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      expect(find.text('回合详情拉取失败'), findsOneWidget);
+      expect(
+        find.textContaining('NetworkError'),
+        findsNothing,
+        reason: '`SpbError.toString()` 是日志形态，不能直接上界面',
+      );
     });
   });
 }

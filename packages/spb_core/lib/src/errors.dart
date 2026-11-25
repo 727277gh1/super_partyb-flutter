@@ -214,3 +214,23 @@ final class MessageDeliveryFailedError extends SpbError {
     super.stackTrace,
   });
 }
+
+/// 把任意异常归一成**给用户看**的一句文案（issue #128）。
+///
+/// ## 为什么不能用 `'$error'`
+///
+/// [SpbError.toString] 是 `'$runtimeType: $message'`——那是**日志**形态。
+/// 直接铺到界面上，中文界面里会冒出 `NetworkError: 网络不可用`、
+/// `ApiError: …`：把内部运行时类型名当文案给用户看，既不可读也泄露实现细节。
+///
+/// ## 为什么非 [SpbError] 仍要原样透出
+///
+/// 契约外的意外没有结构化 `message` 可取，编一句「出错了」会把排查线索
+/// （例如底层插件抛的那句话）一起抹掉。原样透出至少不带**我们自己的**
+/// 类型名，且这类分支本应罕见。
+///
+/// [fallback] 用于 message 为空串的退化情形（服务端偶尔下发 `{error: ""}`）。
+String describeErrorForUser(Object error, {String fallback = '操作失败'}) {
+  final text = error is SpbError ? error.message : '$error';
+  return text.trim().isEmpty ? fallback : text;
+}

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_models/spb_models.dart';
+import 'package:spb_ui/spb_ui.dart';
 
 /// 拉取**单条规则**的执行记录（`GET /api/habits/:pattern_id/runs`）。
 ///
@@ -546,6 +547,11 @@ class HabitRunTile extends StatelessWidget {
 }
 
 /// 空态（规则页与单规则历史页共用）。
+///
+/// 布局与样式全部来自共享的 [EmptyState]（#128）：本页原先维护一份与它逐字段
+/// 不同的副本（图标间距 `sm` vs `md`、图标色 `onSurfaceVariant` vs `outline`），
+/// 三个页面的「同样的空列表」看起来是三种观感。保留本类只是为了不改各调用点
+/// 的 `icon` / `text` 参数名。
 class HabitEmptyView extends StatelessWidget {
   const HabitEmptyView({super.key, required this.icon, required this.text});
 
@@ -553,33 +559,19 @@ class HabitEmptyView extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Center(
-      child: Padding(
-        padding: SpbSpacing.pagePadding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: SpbSpacing.xxxl, color: scheme.onSurfaceVariant),
-            const SizedBox(height: SpbSpacing.md),
-            Text(
-              text,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium
-                  ?.copyWith(color: scheme.onSurfaceVariant),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => EmptyState(message: text, icon: icon);
 }
 
 /// 错误态（带重试）。
 ///
 /// `retryKey` 由调用方传入：本仓库两份既有测试（规则页 `habits-retry` /
 /// 单规则历史页 `habit-runs-retry`）依赖各自的 key 定位按钮。
+///
+/// ## 为什么保留这层薄适配
+///
+/// 调用方手里是 `Object error`（可能是 `SpbError`，也可能是契约外的意外），
+/// 而共享 [ErrorState] 只接受**已归一**的文案。归一化只该有一份实现，
+/// 故留在这里而不是让每个调用点各写一遍 `is SpbError ? … : '$e'`（#128）。
 class HabitErrorView extends StatelessWidget {
   const HabitErrorView({
     super.key,
@@ -593,36 +585,9 @@ class HabitErrorView extends StatelessWidget {
   final Key retryKey;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final msg = error is SpbError ? (error as SpbError).message : '$error';
-    final display = msg.isEmpty ? '加载失败' : msg;
-    return Center(
-      child: Padding(
-        padding: SpbSpacing.pagePadding,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.error_outline,
-              size: SpbSpacing.xxxl,
-              color: scheme.error,
-            ),
-            const SizedBox(height: SpbSpacing.md),
-            Text(
-              display,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: SpbSpacing.md),
-            FilledButton(
-              key: retryKey,
-              onPressed: onRetry,
-              child: const Text('重试'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => ErrorState(
+    message: describeErrorForUser(error, fallback: '加载失败'),
+    onRetry: onRetry,
+    retryKey: retryKey,
+  );
 }

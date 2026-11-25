@@ -173,6 +173,8 @@ void main() {
 
       expect(find.text('筛选失败'), findsOneWidget);
       expect(find.byKey(const ValueKey('habits-runs-retry')), findsOneWidget);
+      // 收敛到共享 `ErrorState` 后，异常类型名不再上界面（#128）。
+      expect(find.textContaining('NetworkError'), findsNothing);
       // 规则列表没被错误页吞掉。
       await tester.tap(find.text('规则'));
       await tester.pumpAndSettle();
@@ -329,6 +331,7 @@ void main() {
 
       expect(find.text('记录加载失败'), findsOneWidget);
       expect(find.byKey(const ValueKey('habit-runs-retry')), findsOneWidget);
+      expect(find.textContaining('NetworkError'), findsNothing);
     });
 
     testWidgets('筛选是**本地**的（单规则端点无 days/trigger_reason）', (tester) async {

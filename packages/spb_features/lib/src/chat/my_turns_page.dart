@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_models/spb_models.dart';
+import 'package:spb_ui/spb_ui.dart';
 
 /// 拉取最近轮次（`GET /me/turns`）。
 ///
@@ -680,46 +682,24 @@ class _MyTurnsPageState extends State<MyTurnsPage> {
       return const Center(child: CircularProgressIndicator());
     }
     if (error != null) {
-      return Center(
+      // 共享 `ErrorState`（#128）：本页原先是它的私有副本，图标 32 / 文案 12px /
+      // `OutlinedButton`，与其余页面不一致；且直接把异常塞进 `Text`，
+      // 用户看到的是 `NetworkError: 网络不可用`。
+      //
+      // key 挂在组件本身：页面用 `ValueKey(errorKey)` 断言「本页是否在报错」。
+      return ErrorState(
         key: ValueKey(errorKey),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error_outline, size: SpbSpacing.xxl),
-            const SizedBox(height: SpbSpacing.sm),
-            Padding(
-              padding: SpbSpacing.pagePadding,
-              child: Text(
-                '$error',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-            const SizedBox(height: SpbSpacing.sm),
-            OutlinedButton(onPressed: onRetry, child: const Text('重试')),
-          ],
-        ),
+        message: describeErrorForUser(error, fallback: '加载失败'),
+        onRetry: onRetry,
+        retryKey: ValueKey('$errorKey-retry'),
       );
     }
     final list = items ?? const <ChatTurnSummary>[];
     if (list.isEmpty) {
-      return Center(
+      return EmptyState(
         key: ValueKey(emptyKey),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              emptyIcon,
-              size: SpbSpacing.xxxl,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(height: SpbSpacing.sm),
-            Padding(
-              padding: SpbSpacing.pagePadding,
-              child: Text(emptyText, textAlign: TextAlign.center),
-            ),
-          ],
-        ),
+        message: emptyText,
+        icon: emptyIcon,
       );
     }
     return RefreshIndicator(

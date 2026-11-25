@@ -276,6 +276,40 @@ void main() {
 
       expect(find.text('连接失败'), findsOneWidget);
       expect(find.byKey(const ValueKey('habits-retry')), findsOneWidget);
+      // 收敛到共享 `ErrorState` 后，异常类型名不再上界面（#128）。
+      expect(find.textContaining('NetworkError'), findsNothing);
+    });
+
+    testWidgets('320dp / 2.0 字号：长错误文案不溢出，重试按钮可达（#128）', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.binding.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(
+        tester.binding.platformDispatcher.clearTextScaleFactorTestValue,
+      );
+
+      var calls = 0;
+      await tester.pumpWidget(
+        host(
+          loadHabits: () async {
+            calls++;
+            throw const NetworkError(
+              '连接服务器失败（https://dever.example.com/pba/api/habits）：'
+              'connection timed out after 12s，请稍后重试或切换网络。',
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull, reason: '溢出是硬失败');
+      await tester.scrollUntilVisible(
+        find.byKey(const ValueKey('habits-retry')),
+        120,
+      );
+      await tester.tap(find.byKey(const ValueKey('habits-retry')));
+      await tester.pumpAndSettle();
+      expect(calls, greaterThanOrEqualTo(2));
     });
 
     testWidgets('点重试会重新拉取', (tester) async {

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
+import 'package:spb_ui/spb_ui.dart';
 
 import 'agent_file_card.dart';
 import 'agent_file_preview.dart';
@@ -607,30 +609,13 @@ class _TurnDetailSheetState extends State<TurnDetailSheet> {
       );
     }
     if (_error != null) {
-      // 失败给重试而不是只给一句错误：一次网络抖动不该逼用户关掉弹层重进。
-      return Center(
+      // 共享 `ErrorState`（#128）：原先是本文件里的私有副本，文案直接是
+      // `'$_error'`——中文弹层里会冒出 `NetworkError: …`。
+      return ErrorState(
         key: const ValueKey('turn-detail-error'),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.error_outline, size: SpbSpacing.xxl),
-            const SizedBox(height: SpbSpacing.sm),
-            Padding(
-              padding: SpbSpacing.pagePadding,
-              child: Text(
-                '$_error',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-            const SizedBox(height: SpbSpacing.sm),
-            OutlinedButton(
-              key: const ValueKey('turn-detail-retry'),
-              onPressed: _load,
-              child: const Text('重试'),
-            ),
-          ],
-        ),
+        message: describeErrorForUser(_error!, fallback: '加载失败'),
+        onRetry: _load,
+        retryKey: const ValueKey('turn-detail-retry'),
       );
     }
     return TurnDetailPanel(
