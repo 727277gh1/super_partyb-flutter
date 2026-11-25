@@ -710,9 +710,13 @@ void main() {
         );
       }
 
-      // 短消息：气泡的 `Column` 横向取满可用宽，故它填到上限（300）而不是
-      // 文字自然宽——这是**既有观感**，本次只保证上限仍是 0.8×栏宽、
-      // 没有因为「改成量容器」而变成整栏宽。
+      // 短消息：气泡**收缩到内容宽**，而不是填满上限。
+      //
+      // ⚠️ 这条曾经是假绿：气泡里那行复制按钮包在不带 `widthFactor` 的
+      // `Align` 里，`Align` 按 incoming constraints 撑开，把 `Column` 的横向
+      // 尺寸顶到上限——于是「说一个字也横着占大半屏」，而断言只看
+      // `<= 0.8×栏宽` 照样通过。webapp 的 `max-w-[80%]` 是 max-width，
+      // 短气泡本来就收缩。
       await pumpInContainer(
         tester,
         containerWidth: 375,
@@ -720,7 +724,11 @@ void main() {
         text: '好',
       );
       final short = bubbleWidth(tester);
-      expect(short, lessThanOrEqualTo(375 * 0.8 + 0.5));
+      expect(
+        short,
+        lessThan(375 * 0.8 - 1),
+        reason: '改回「撑满上限」的写法时这条会红（此时宽度恰好等于 300）',
+      );
       expect(short, lessThan(375), reason: '上限失效时气泡会顶满整栏（右侧留白消失）');
     });
   });

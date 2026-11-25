@@ -150,11 +150,12 @@ class UserMessageBubble extends StatelessWidget {
                   //
                   // pending 期间消息尚未被服务端确认（可能被 outbox 改写或失败
                   // 移除），复制入口只对「已定稿」内容有意义；转正后恢复。
-                  if (!pending)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: CopyIconButton(text: text),
-                    ),
+                  // ⚠️ 不要再包 `Align`：不带 `widthFactor` 的 `Align` 会**占满**
+                  // 可用宽（它按 incoming constraints 撑开），于是 `Column` 的
+                  // 横向尺寸变成上限宽——短消息的气泡也就被拉成整条 80%（
+                  // 表现为「说一个字也横着占大半屏」，与 webapp 的收缩气泡不符）。
+                  // `Column` 已经 `crossAxisAlignment.end`，本来就会把这行推到右侧。
+                  if (!pending) CopyIconButton(text: text),
                   // 归属徽标：仅在有信息量时渲染（新建对话 / 静默切换 / 未知原因），
                   // 复用当前对话的常规归属不占任何空间。徽标与复制按钮同行：
                   // 复制按钮恒在（非 pending），徽标偶发，共享一行不增加纵向高度；
