@@ -503,6 +503,45 @@ void main() {
       expect(find.byKey(const ValueKey('turn-detail-panel')), findsOneWidget);
     });
 
+    testWidgets('320dp / 2.0 字号：长错误文案不溢出，重试按钮可达（#126 / #128）', (t) async {
+      await t.binding.setSurfaceSize(const Size(320, 640));
+      addTearDown(() => t.binding.setSurfaceSize(null));
+      t.binding.platformDispatcher.textScaleFactorTestValue = 2.0;
+      addTearDown(t.binding.platformDispatcher.clearTextScaleFactorTestValue);
+
+      var calls = 0;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TurnDetailSheet(
+              groupId: 'grp_1',
+              turnId: 'turn_1',
+              load: (g, tid) async {
+                calls++;
+                throw const NetworkError(
+                  '回合详情拉取失败（https://dever.example.com/pba/api/chat/turns/turn_1）：'
+                  'connection timed out after 12s。请检查网络后重试。',
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      expect(t.takeException(), isNull, reason: '溢出是硬失败');
+      expect(find.textContaining('connection timed out'), findsOneWidget);
+      expect(find.byKey(const ValueKey('turn-detail-error')), findsOneWidget);
+
+      await t.scrollUntilVisible(
+        find.byKey(const ValueKey('turn-detail-retry')),
+        120,
+      );
+      await t.tap(find.byKey(const ValueKey('turn-detail-retry')));
+      await t.pumpAndSettle();
+      expect(calls, 2);
+    });
+
     testWidgets('SpbError 只展示 message，不带运行时类型名（#128）', (t) async {
       await t.pumpWidget(
         MaterialApp(

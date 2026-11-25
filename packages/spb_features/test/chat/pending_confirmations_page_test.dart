@@ -132,6 +132,47 @@ void main() {
     );
   });
 
+  testWidgets('320dp / 2.0 字号：长错误文案不溢出，重试按钮可达（#126 / #128）', (t) async {
+    await t.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    t.binding.platformDispatcher.textScaleFactorTestValue = 2.0;
+    addTearDown(t.binding.platformDispatcher.clearTextScaleFactorTestValue);
+
+    var calls = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: PendingConfirmationsPage(
+          fetch: () async {
+            calls++;
+            throw const NetworkError(
+              '待确认列表拉取失败（https://dever.example.com/pba/me/pending-confirmations）：'
+              'connection timed out after 12s。请检查网络后重试；如果仍然失败，'
+              '请联系管理员并提供上面这行完整提示。',
+            );
+          },
+          groupTitleOf: (_) => null,
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expect(t.takeException(), isNull, reason: '溢出是硬失败');
+    // 正文级文案不截断：靠滚动而不是 `maxLines`（字号也不许被 clamp，§6.80）。
+    expect(find.textContaining('connection timed out'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('pending-confirmations-error')),
+      findsOneWidget,
+    );
+
+    await t.scrollUntilVisible(
+      find.byKey(const ValueKey('pending-confirmations-retry')),
+      120,
+    );
+    await t.tap(find.byKey(const ValueKey('pending-confirmations-retry')));
+    await t.pumpAndSettle();
+    expect(calls, 2, reason: '滚下去点得到，才算「操作可达」');
+  });
+
   testWidgets('加载失败：用共享 ErrorState，不泄露运行时类型名（#128）', (t) async {
     var calls = 0;
     await t.pumpWidget(
