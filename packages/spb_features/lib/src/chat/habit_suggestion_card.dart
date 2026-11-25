@@ -125,8 +125,9 @@ class HabitSuggestionCard extends StatelessWidget {
             const SizedBox(height: SpbSpacing.xs),
             Text(
               _scheduleLabel(suggestion),
+              // 12px 小字不叠加透明度（§6.78 规则 3，#127）：0.8 会降到 4.45:1。
               style: textTheme.bodySmall?.copyWith(
-                color: scheme.onSecondaryContainer.withValues(alpha: 0.8),
+                color: scheme.onSecondaryContainer,
               ),
             ),
             if (suggestion.reasons.isNotEmpty) ...[
@@ -136,8 +137,9 @@ class HabitSuggestionCard extends StatelessWidget {
                   padding: const EdgeInsets.only(bottom: SpbSpacing.xxs),
                   child: Text(
                     '· $r',
+                    // 同上：理由是需要读懂的正文级小字（#127）。
                     style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSecondaryContainer.withValues(alpha: 0.8),
+                      color: scheme.onSecondaryContainer,
                     ),
                   ),
                 ),
@@ -388,8 +390,10 @@ class _ResolvedRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    // 局部样式变量同样受 §6.78 规则 3 约束（#127）：透明度降到 0.8 时
+    // 12px 只剩 4.45:1，而这一列的其它字段都是不透明原色。
     final style = textTheme.bodySmall?.copyWith(
-      color: scheme.onSecondaryContainer.withValues(alpha: 0.8),
+      color: scheme.onSecondaryContainer,
     );
 
     final (icon, label) = switch (suggestion.userFeedback) {

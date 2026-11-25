@@ -5,6 +5,8 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 
+import '../support/contrast.dart';
+
 /// 包一层 MaterialApp（组件依赖 Theme 与 Directionality）。
 Widget _host(Widget child) => MaterialApp(home: Scaffold(body: child));
 
@@ -80,6 +82,30 @@ void main() {
       expect(find.textContaining('09:00'), findsOneWidget);
       expect(find.text('置信度 72%'), findsOneWidget);
       expect(find.text('· 每周一你都会让我写周报'), findsOneWidget);
+    });
+
+    testWidgets('调度与理由达到 AA，且不靠透明度拉层次（#127）', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          HabitSuggestionCard(
+            suggestion: item(triggerConfig: timeCfg()),
+            onAccept: () {},
+          ),
+        ),
+      );
+
+      final schedule = find.textContaining('09:00');
+      expectTextReadable(tester, schedule);
+      expectTextReadable(tester, find.text('· 每周一你都会让我写周报'));
+
+      for (final finder in [schedule, find.text('· 每周一你都会让我写周报')]) {
+        final style = tester.widget<Text>(finder).style!;
+        expect(
+          style.color!.a,
+          1.0,
+          reason: 'bodySmall 是 12px，叠加 0.8 只有 4.45:1（§6.78 规则 3）',
+        );
+      }
     });
 
     testWidgets('watch 候选不显示「凌晨 0 点」（用户从未表达过的时刻）', (tester) async {

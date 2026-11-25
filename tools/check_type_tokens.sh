@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 守卫：字号只能来自 `SpbType` 令牌，`labelSmall`(11px) 需要就地说明理由。
+# 守卫：字号只能来自 `SpbType` 令牌，`labelSmall`(11px) 需要就地说明理由，
+# 小字号文字不得再叠加透明度。
 #
 # ## 它防的是什么
 #
@@ -9,7 +10,11 @@
 # 又出现 11px 的状态词、`copyWith(fontSize: 10)` 的角标——这正是 §6.76 缺陷
 # 的原始形态，而它**任何测试都不会红**（golden 只盖 12 张按钮/空态/spec 卡）。
 #
-# ## 判定规则（两条，都需要就地豁免注释）
+# 规则 3 防的是同一篇 §6.78 里**没有守卫**的那条：「小字号不再叠加透明度」。
+# 当时清掉的 6 处后来真的长回来了 5 处（#127）——因为脚本只查前两条，
+# 「规则写在文档里、判定靠人记得」必然回流。
+#
+# ## 判定规则（三条，都需要就地豁免注释）
 #
 # 1. **数字字号字面量**：`fontSize: 12` / `copyWith(fontSize: 10)`。
 #    绘制场景（`TextPainter` 拿不到 `TextTheme`）不是漏洞——令牌提供了
@@ -18,8 +23,17 @@
 # 2. **`labelSmall`**：它是 M3 的 11px 槽位，理论上只该出现在「纯装饰」
 #    或「受 golden 锁定的既有基线」上。
 #
-# 命中后两种情况都要求：该行或**前两行**出现 `字号守卫豁免：<理由>`。
-# 理由必须非空（光写「豁免」不算想过）。
+# 3. **小字号文字叠加透明度**：以 `SpbType.listMeta` / `badge` / `badgeCount` /
+#    `bodySmall` / `labelSmall` / `labelMedium` 这类**小字文字样式**为锚点，
+#    沿括号配平把整段表达式（含跨行 `copyWith`、局部样式变量）取出来，
+#    段内出现 `alpha < 1` 的降透明度即违规。锚点只在该表达式内生效，
+#    所以「同一文件里既有小字又有 alpha」**不会**误报；边框、背景、
+#    装饰图标的 alpha 不在小字表达式里，也不属于本规则。
+#    依据：12px 已经贴着可读下界，`onSecondaryContainer` 压到 0.8 是 4.45:1、
+#    0.7 是 3.54:1，都在 WCAG AA 的 4.5 之下（§6.78 规则 3）。
+#
+# 规则 1、2 命中后要求：该行或**前两行**出现 `字号守卫豁免：<理由>`。
+# 规则 3 要求 `透明度守卫豁免：<理由>`。理由必须非空（光写「豁免」不算想过）。
 #
 # ## 为什么用就地注释而不是白名单
 #
@@ -69,6 +83,70 @@ LABEL_SMALL = re.compile(r'\blabelSmall\b')
 MARKER = re.compile(r'字号守卫豁免[：:]\s*\S')
 SPBTYPE_USE = re.compile(r'\bSpbType\.')
 
+# 规则 3：小字文字样式的锚点。只认「文字样式」这一侧，不认 `Icon(...)`。
+SMALL_TEXT_STYLE = re.compile(
+    r'\b(?:'
+    r'SpbType\.(?:listMeta|badge|badgeCount)'
+    r'|textTheme\.(?:bodySmall|labelSmall|labelMedium)'
+    r'|(?:bodySmall|labelSmall|labelMedium)\b'
+    r')'
+)
+# 降透明度的三种写法：`withValues(alpha: …)`、`withOpacity(…)`、
+# 带 alpha 字节的 `Color(0xAARRGGBB)`（前两位不是 ff 即为半透明）。
+ALPHA_DROP = re.compile(
+    r'withValues\(\s*alpha:\s*(0?\.\d+(?:_\d+)*|\d+(?:\.\d+)?)\s*\)'
+    r'|withOpacity\(\s*(0?\.\d+(?:_\d+)*|\d+(?:\.\d+)?)\s*\)'
+    r'|Color\(\s*(?:0x)?([0-9a-fA-F]{8})\s*\)'
+)
+ALPHA_MARKER = re.compile(r'透明度守卫豁免[：:]\s*\S')
+# 表达式窗口上限：跨行 `copyWith` 很少超过几行；给足余量但不至于吞掉整个函数。
+MAX_EXPR_LINES = 12
+
+
+def _alpha_below_one(line: str) -> bool:
+    """该行是否含 `alpha < 1` 的降透明度写法。"""
+    for m in ALPHA_DROP.finditer(line):
+        a, o, hexcolor = m.group(1), m.group(2), m.group(3)
+        if hexcolor:
+            if int(hexcolor[:2], 16) < 0xFF:
+                return True
+            continue
+        raw = (a or o).replace('_', '')
+        try:
+            if float(raw) < 1.0:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def _balanced(text: str) -> int:
+    """括号净差（`(` 记正、`)` 记负）。字符串与注释已在调用方剥掉。"""
+    return text.count('(') - text.count(')')
+
+
+def small_text_alpha_hits(lines, codes) -> set[int]:
+    """规则 3 的命中行号集合（0 基）。
+
+    从锚点行开始，沿括号配平把整段表达式取出来，段内的降透明度才算违规——
+    这样「同一文件里既有小字、又有别处的 alpha」不会误报，而跨行 `copyWith`
+    与局部样式变量都能覆盖到。
+    """
+    hits: set[int] = set()
+    for i, code in enumerate(codes):
+        if not SMALL_TEXT_STYLE.search(code):
+            continue
+        depth = 0
+        j = i
+        while j < len(codes) and j < i + MAX_EXPR_LINES:
+            if _alpha_below_one(codes[j]):
+                hits.add(j)
+            depth += _balanced(codes[j])
+            j += 1
+            if depth <= 0:
+                break
+    return hits
+
 
 def strip_strings(line: str) -> str:
     """去掉字符串字面量（含转义），避免把文案里的 `//` 当成注释起点。
@@ -102,10 +180,10 @@ def code_part(line: str) -> str:
     return text if idx < 0 else text[:idx]
 
 
-def exempted(lines, i) -> bool:
+def exempted(lines, i, marker=MARKER) -> bool:
     """该行或前两行有带理由的豁免注释。"""
     for j in (i, i - 1, i - 2):
-        if j >= 0 and MARKER.search(lines[j]):
+        if j >= 0 and marker.search(lines[j]):
             return True
     return False
 
@@ -116,8 +194,8 @@ files_with_token = set()
 
 for path in FILES:
     lines = path.read_text(encoding='utf-8').split('\n')
-    for i, raw in enumerate(lines):
-        code = code_part(raw)
+    codes = [code_part(raw) for raw in lines]
+    for i, code in enumerate(codes):
         if SPBTYPE_USE.search(code):
             token_calls += 1
             files_with_token.add(path)
@@ -130,7 +208,20 @@ for path in FILES:
             continue
         if exempted(lines, i):
             continue
-        violations.append((path, i + 1, '、'.join(hits), raw.strip()))
+        violations.append((path, i + 1, '、'.join(hits), lines[i].strip()))
+
+    # ── 规则 3：小字 + 降透明度 ──
+    for i in sorted(small_text_alpha_hits(lines, codes)):
+        if exempted(lines, i, ALPHA_MARKER):
+            continue
+        violations.append(
+            (
+                path,
+                i + 1,
+                '小字号文字叠加透明度（§6.78 规则 3）',
+                lines[i].strip(),
+            )
+        )
 
 if not files_with_token:
     print(
@@ -154,14 +245,18 @@ if violations:
         '  • 角标数字 → `SpbType.badgeCount(theme.textTheme)`\n'
         '  • 正文 → `SpbType.body(theme.textTheme)`；块标题 → `SpbType.cardTitle(theme.textTheme)`\n'
         '  • Canvas 绘制（TextPainter）→ `fontSize: SpbType.metaSize`\n'
+        '  • 小字要拉开层次 → 换字重（w600）或主题色，**不要** `withValues(alpha: …)`\n'
+        '    （12px + 0.8 只有 4.45:1，0.7 只有 3.54:1，都在 WCAG AA 之下）\n'
         '确实只能用 11px（纯装饰或受 golden 锁定的基线）时，在该行或前两行写：\n'
-        '  // 字号守卫豁免：<为什么这里必须 11px>',
+        '  // 字号守卫豁免：<为什么这里必须 11px>\n'
+        '确实需要半透明小字（例如被 golden 锁定的既有基线）时，在该行或前两行写：\n'
+        '  // 透明度守卫豁免：<为什么这里必须半透明>',
         file=sys.stderr,
     )
     sys.exit(1)
 
 print(
     f'✅ 字号令牌检查通过（{len(FILES)} 个文件、{token_calls} 处 SpbType 调用；'
-    '无裸字号、无未说明的 labelSmall）'
+    '无裸字号、无未说明的 labelSmall、无未说明的小字降透明度）'
 )
 PY

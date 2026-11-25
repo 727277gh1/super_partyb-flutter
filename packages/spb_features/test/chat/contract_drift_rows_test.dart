@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:spb_models/spb_models.dart';
 
+import '../support/contrast.dart';
 import '../support/conversation_page_harness.dart';
 
 /// 契约漂移的两条可见出口在**页面上**长什么样（issue #116 / #117）。
@@ -42,6 +43,27 @@ void main() {
     // 不是卡片：卡片会在长对话里抢走正文的视觉权重。
     final row = find.textContaining('未知事件：brand_new_timeline_event');
     expect(find.ancestor(of: row, matching: find.byType(Card)), findsNothing);
+  });
+
+  testWidgets('未知事件行的文字达到 AA，且不用合成斜体（#127）', (tester) async {
+    mockTimeline();
+    await startController(tester);
+    await pumpPage(tester);
+    await pushEvent(
+      tester,
+      'brand_new_timeline_event',
+      sseEvent('brand_new_timeline_event', id: 'evt_unknown'),
+    );
+
+    final row = find.textContaining('未知事件：brand_new_timeline_event');
+    expectTextReadable(tester, row);
+
+    final style = tester.widget<Text>(row).style!;
+    final scheme = Theme.of(tester.element(row)).colorScheme;
+    // `outline` 是边框角色（浅色主题 4.27:1）；CJK 斜体是引擎的合成倾斜，
+    // 笔画会被拉变形，比拉丁字母更伤可读性。
+    expect(style.color, scheme.onSurfaceVariant);
+    expect(style.fontStyle, isNot(FontStyle.italic));
   });
 
   testWidgets('已登记的控制类不冒泡成「未知事件」行', (tester) async {

@@ -466,8 +466,11 @@ class _ReviewItem extends StatelessWidget {
           Text(
             entry.groupTitle,
             key: ValueKey('sync-review-group-$id'),
+            // 层次靠字重不靠透明度（§6.78 规则 3，#127）：0.8 会把 12px
+            // 压到 4.45:1，而同列相邻字段用的都是不透明原色。
             style: SpbType.listMeta(textTheme)?.copyWith(
-              color: scheme.onSecondaryContainer.withValues(alpha: 0.8),
+              color: scheme.onSecondaryContainer,
+              fontWeight: FontWeight.w600,
             ),
           ),
         // SelectableText：路径可能很长且用户要复制去文件管理器/对话里核对。
@@ -494,9 +497,9 @@ class _ReviewItem extends StatelessWidget {
           for (final sample in review.samples)
             Text(
               sample,
-              style: SpbType.listMeta(textTheme)?.copyWith(
-                color: scheme.onSecondaryContainer.withValues(alpha: 0.7),
-              ),
+              // 0.7 透明度把 12px 降到 3.54:1（§6.78 规则 3，#127）。
+              style: SpbType.listMeta(textTheme)
+                  ?.copyWith(color: scheme.onSecondaryContainer),
             ),
         const SizedBox(height: SpbSpacing.xs),
         Row(

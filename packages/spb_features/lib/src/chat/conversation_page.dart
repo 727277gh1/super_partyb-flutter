@@ -3820,8 +3820,12 @@ class _UnknownEventRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: SpbSpacing.xs),
       child: Text(
         '未知事件：${item.eventType}$times（客户端可能需要升级）',
+        // 弱化但不越界（#127）：`outline` 是边框角色，12px 文字用它只有
+        // 4.27:1；CJK 斜体是引擎的**合成倾斜**，可读性比拉丁字母更差。
+        // 这条是「客户端覆盖缺口」的兼容性提示（不是要用户处理的告警），
+        // 故取文字角色 onSurfaceVariant，层级靠括号里的说明而不是靠颜色。
         style: SpbType.listMeta(Theme.of(context).textTheme)
-            ?.copyWith(fontStyle: FontStyle.italic, color: scheme.outline),
+            ?.copyWith(color: scheme.onSurfaceVariant),
       ),
     );
   }

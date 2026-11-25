@@ -5,6 +5,8 @@ import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_features/spb_features.dart';
 
+import '../support/contrast.dart';
+
 /// [PendingConfirmationsPage] 的渲染与交互测试。
 ///
 /// 页面纯 UI：数据拉取与解决都靠注入回调，不发起真实网络（无头环境）。
@@ -102,6 +104,32 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('没有待确认的事项'), findsOneWidget);
+  });
+
+  testWidgets('过期状态词达到 AA 对比度（#127）', (t) async {
+    // 「已过期」原先用 `scheme.outline`：那是 M3 的**边框**角色，12px 文字压在
+    // 卡片上只有 4.27:1（浅色主题），卡在 WCAG AA 的 4.5 之下。
+    await t.pumpWidget(
+      MaterialApp(
+        home: PendingConfirmationsPage(
+          fetch: () async => [
+            _confirmation(
+              expiresAt: DateTime.now().subtract(const Duration(minutes: 1)),
+            ),
+          ],
+          groupTitleOf: (_) => '对话一',
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    expectTextReadable(t, find.text('已过期'));
+    final scheme = Theme.of(t.element(find.text('已过期'))).colorScheme;
+    expect(
+      t.widget<Text>(find.text('已过期')).style!.color,
+      scheme.onSurfaceVariant,
+      reason: '改回 outline 时对比度断言仍可能因背景不同而侥幸通过，这里直接钉角色',
+    );
   });
 
   testWidgets('加载失败：用共享 ErrorState，不泄露运行时类型名（#128）', (t) async {

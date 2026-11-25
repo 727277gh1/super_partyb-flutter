@@ -9,7 +9,13 @@
 #      必须放行（守卫若把 `fontSize:` 整个拦掉，绘制场景就没法写）；
 #   2. `labelSmall` 必须报错，但**带理由的豁免注释**必须放行——否则下一次
 #      「受 golden 锁定、暂时不能改」的位置会被逼着写白名单；
-#   3. **注释里的 `fontSize: 10`** 必须放行（那是解释为什么禁止，不是使用）。
+#   3. **注释里的 `fontSize: 10`** 必须放行（那是解释为什么禁止，不是使用）；
+#   4. 规则 3（小字 + 降透明度，#127）的判定边界：跨行 `copyWith` 与局部样式
+#      变量必须抓到；边框/背景/图标的 alpha、不透明原色必须放行；
+#      豁免注释要带理由、且只能在命中行或前两行生效。
+#
+# 规则 3 的误报代价尤其高：一旦把「同一文件里既有小字、又有别处的 alpha」
+# 当成违规，开发者会直接删掉注释而不是加豁免——守卫就死了。
 #
 # 外加一条**空转保护**：扫描路径全空时必须硬失败，不能报「通过」——一个会假绿
 # 的守卫比没有守卫更危险（给出「已覆盖」的错觉）。
@@ -149,7 +155,128 @@ if ! out=$(run_guard); then
 fi
 
 # ---------------------------------------------------------------------------
-# 8) 空转：扫描范围没有任何 SpbType 调用 → 必须硬失败
+# 8) 规则 3：跨行 `copyWith` 里的小字降透明度 → 必须报错，行号指向 alpha 那一行
+# ---------------------------------------------------------------------------
+cat > "$src" <<'DART'
+Text build(ThemeData theme) => Text(
+  'q',
+  style: SpbType.listMeta(theme.textTheme)?.copyWith(
+    color: theme.colorScheme.onSecondaryContainer.withValues(alpha: 0.8),
+  ),
+);
+DART
+
+out=$(run_guard) && note_fail "跨行 copyWith 的小字 alpha 未被检出" || true
+case "$out" in
+  *demo.dart:4*) ;;
+  *) note_fail "小字 alpha 未指出正确行号（期望 demo.dart:4）：$out" ;;
+esac
+
+# ---------------------------------------------------------------------------
+# 9) 规则 3：局部样式变量 → 必须报错
+# ---------------------------------------------------------------------------
+cat > "$src" <<'DART'
+TextStyle build(ThemeData theme) {
+  final style = theme.textTheme.bodySmall?.copyWith(
+    color: theme.colorScheme.onSecondaryContainer.withValues(alpha: 0.7),
+  );
+  return style;
+}
+DART
+
+out=$(run_guard) && note_fail "局部样式变量里的小字 alpha 未被检出" || true
+
+# ---------------------------------------------------------------------------
+# 10) 规则 3：不透明原色 → 必须放行
+# ---------------------------------------------------------------------------
+cat > "$src" <<'DART'
+Text build(ThemeData theme) => Text(
+  'q',
+  style: SpbType.listMeta(theme.textTheme)?.copyWith(
+    color: theme.colorScheme.onSecondaryContainer,
+    fontWeight: FontWeight.w600,
+  ),
+);
+DART
+
+if ! out=$(run_guard); then
+  note_fail "不透明原色 + 字重被误报（§6.78 推荐的写法）：$out"
+fi
+
+# ---------------------------------------------------------------------------
+# 11) 规则 3：非文字 alpha（边框 / 背景 / 图标）→ 必须放行
+# ---------------------------------------------------------------------------
+# 小字与 alpha 同文件共存，但 alpha 不在小字表达式里——这正是「不能因为
+# 同文件出现就判违规」的那一条。
+cat > "$src" <<'DART'
+Widget build(ThemeData theme) => Container(
+  decoration: BoxDecoration(
+    color: theme.colorScheme.secondary.withValues(alpha: 0.3),
+    border: Border.all(color: theme.colorScheme.outline.withOpacity(0.5)),
+  ),
+  child: Icon(Icons.info, color: const Color(0x80FFFFFF)),
+);
+
+Text meta(ThemeData theme) =>
+    Text('q', style: SpbType.listMeta(theme.textTheme));
+DART
+
+if ! out=$(run_guard); then
+  note_fail "边框/背景/图标的 alpha 被误报：$out"
+fi
+
+# ---------------------------------------------------------------------------
+# 12) 规则 3：带理由的透明度豁免 → 必须放行
+# ---------------------------------------------------------------------------
+cat > "$src" <<'DART'
+Text build(ThemeData theme) => Text(
+  'q',
+  // 透明度守卫豁免：受 golden 锁定的既有基线，改动会破坏基线图。
+  style: SpbType.listMeta(theme.textTheme)?.copyWith(
+    color: theme.colorScheme.onSecondaryContainer.withValues(alpha: 0.8),
+  ),
+);
+DART
+
+if ! out=$(run_guard); then
+  note_fail "带理由的透明度豁免被误报：$out"
+fi
+
+# ---------------------------------------------------------------------------
+# 13) 规则 3：豁免注释但**没有理由** → 必须报错
+# ---------------------------------------------------------------------------
+cat > "$src" <<'DART'
+Text build(ThemeData theme) => Text(
+  'q',
+  // 透明度守卫豁免：
+  style: SpbType.listMeta(theme.textTheme)?.copyWith(
+    color: theme.colorScheme.onSecondaryContainer.withValues(alpha: 0.8),
+  ),
+);
+DART
+
+out=$(run_guard) && note_fail "空理由的透明度豁免被放行" || true
+
+# ---------------------------------------------------------------------------
+# 14) 规则 3：豁免注释落在窗口外（前两行之外）→ 必须报错
+# ---------------------------------------------------------------------------
+# 注释离命中行超过两行 → 豁免不生效（alpha 在第 7 行，注释在第 3 行）。
+cat > "$src" <<'DART'
+Text build(ThemeData theme) => Text(
+  'q',
+  // 透明度守卫豁免：离命中行超过两行，不应生效。
+  style: SpbType.listMeta(theme.textTheme)?.copyWith(
+    fontWeight: FontWeight.w600,
+    height: 1.5,
+    color: theme.colorScheme.onSecondaryContainer.withValues(alpha: 0.8),
+  ),
+);
+DART
+
+out=$(run_guard) && note_fail "超出两行窗口的豁免注释被误放行" || true
+
+# ---------------------------------------------------------------------------
+# 15) 空转：扫描范围没有任何 SpbType 调用 → 必须硬失败
 # ---------------------------------------------------------------------------
 rm -f "$src" "$ok"
 out=$(run_guard) && note_fail "无 SpbType 调用时未触发空转保护（假绿）" || true
@@ -161,7 +288,7 @@ esac
 # ---------------------------------------------------------------------------
 echo
 if [ ${#failures[@]} -eq 0 ]; then
-  echo "✅ check_type_tokens 自测通过（8 条断言）"
+  echo "✅ check_type_tokens 自测通过（15 条断言）"
   exit 0
 fi
 

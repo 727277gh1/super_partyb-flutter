@@ -304,7 +304,9 @@ class _ConfirmationTile extends StatelessWidget {
     } else if (remaining.isNegative) {
       // 理论上不会出现（服务端排除过期项），但防御性展示。
       label = '已过期';
-      color = scheme.outline;
+      // `outline` 是 M3 的**边框**角色：12px 文字压在 surface 上只有 4.27:1，
+      // 卡在 WCAG AA 的 4.5 之下（#127）。文字一律用文字角色色。
+      color = scheme.onSurfaceVariant;
       icon = Icons.schedule_outlined;
     } else if (mins <= 60) {
       label = '$mins分钟后过期';

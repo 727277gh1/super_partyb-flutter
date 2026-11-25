@@ -7,6 +7,8 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 
+import '../support/contrast.dart';
+
 /// `WorkspaceSyncReviewsSection` 测试（设置页「交付物同步」标签里的待确认项区块）。
 ///
 /// ## 这个测试防的是什么
@@ -100,6 +102,28 @@ void main() {
     await tester.tap(finder);
     await tester.pumpAndSettle();
   }
+
+  testWidgets('群名与路径样例达到 AA，且不靠透明度拉层次（#127）', (tester) async {
+    // 12px 的群名原先叠 `alpha: 0.8`（4.45:1）、路径样例叠 0.7（3.54:1），
+    // 都在 WCAG AA 的 4.5 之下；而同列相邻字段用的都是不透明原色。
+    await pumpSection(
+      tester,
+      load: () async => snapshot([entry('r1')]),
+      resolve: (e, a) async {},
+    );
+
+    expectTextReadable(
+      tester,
+      find.byKey(const ValueKey('sync-review-group-r1')),
+    );
+    expectTextReadable(tester, find.text('a.md'));
+
+    final groupStyle = tester
+        .widget<Text>(find.byKey(const ValueKey('sync-review-group-r1')))
+        .style!;
+    expect(groupStyle.color!.a, 1.0, reason: '小字不得叠加透明度（§6.78 规则 3）；层次用字重');
+    expect(groupStyle.fontWeight, FontWeight.w600, reason: '层次改由字重承担');
+  });
 
   testWidgets('常态（没有待确认项）整块不渲染', (tester) async {
     await pumpSection(
