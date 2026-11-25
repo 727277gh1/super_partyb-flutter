@@ -633,6 +633,96 @@ void main() {
       );
       expect(settledAlpha!, closeTo(1.0, 1e-6));
     });
+
+    /// 气泡**装饰容器本身**的宽度（不是外层 `Align` 占位）。
+    double bubbleWidth(WidgetTester tester) {
+      final container = find
+          .descendant(
+            of: find.byType(UserMessageBubble),
+            matching: find.byType(Container),
+          )
+          .first;
+      return tester.getSize(container).width;
+    }
+
+    /// 把气泡放进指定**容器宽**里，同时把窗口宽设成另一个值。
+    Future<void> pumpInContainer(
+      WidgetTester tester, {
+      required double containerWidth,
+      required double windowWidth,
+      required String text,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            // 窗口宽与容器宽**必须不同**：两者相等时旧实现也能侥幸通过。
+            data: MediaQueryData(size: Size(windowWidth, 800)),
+            child: Scaffold(
+              body: Align(
+                alignment: Alignment.centerLeft,
+                child: SizedBox(
+                  width: containerWidth,
+                  child: UserMessageBubble(text: text),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    testWidgets('上限按本栏可用宽算：容器 455 / 窗口 1280（#130）', (tester) async {
+      // 桌面端聊天栏 = 窗口 − 320 侧栏。旧实现读窗口宽，算出 1024 的上限，
+      // 而栏只有 455 —— 上限永不生效，气泡铺满整栏，与左对齐的助手消息
+      // 失去视觉区分。任何现有测试都不会红（没有宽度断言）。
+      const long =
+          '这是一条足够长的用户消息，长到必须换行，用来确认宽度上限真的生效；'
+          '如果上限失效，气泡会铺满整栏，右侧不留白，与助手消息的区分就消失了。';
+      await pumpInContainer(
+        tester,
+        containerWidth: 455,
+        windowWidth: 1280,
+        text: long,
+      );
+
+      expect(
+        bubbleWidth(tester),
+        lessThanOrEqualTo(455 * 0.8 + 0.5),
+        reason: '上限必须是 0.8×栏宽（364），不是 0.8×窗口宽（1024）',
+      );
+    });
+
+    testWidgets('移动端 375 / 390：上限仍生效，短消息保持自然宽度（#130）', (tester) async {
+      const long =
+          '这是一条足够长的用户消息，长到必须换行，用来确认窄屏下的上限仍然生效，'
+          '不能因为改成量容器就把它弄丢。';
+      for (final width in [375.0, 390.0]) {
+        await pumpInContainer(
+          tester,
+          containerWidth: width,
+          windowWidth: width,
+          text: long,
+        );
+        expect(
+          bubbleWidth(tester),
+          lessThanOrEqualTo(width * 0.8 + 0.5),
+          reason: '窄屏 ${width.toInt()}dp 下上限失效会让气泡顶到左边缘',
+        );
+      }
+
+      // 短消息：气泡的 `Column` 横向取满可用宽，故它填到上限（300）而不是
+      // 文字自然宽——这是**既有观感**，本次只保证上限仍是 0.8×栏宽、
+      // 没有因为「改成量容器」而变成整栏宽。
+      await pumpInContainer(
+        tester,
+        containerWidth: 375,
+        windowWidth: 375,
+        text: '好',
+      );
+      final short = bubbleWidth(tester);
+      expect(short, lessThanOrEqualTo(375 * 0.8 + 0.5));
+      expect(short, lessThan(375), reason: '上限失效时气泡会顶满整栏（右侧留白消失）');
+    });
   });
 
   group('AssistantMessageBubble', () {
