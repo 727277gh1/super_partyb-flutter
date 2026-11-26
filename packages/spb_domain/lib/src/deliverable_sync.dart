@@ -1284,7 +1284,7 @@ class SyncEngine {
 
     // 隔离后的失败项也是「已知进不了本轮状态」的事实：把它的 updatedAt
     // 一并推给游标，否则下一轮清单仍会返回它，隔离白做（issue #64）。
-    if (advanceCursor) {
+    if (advanceCursor && canAdvance()) {
       for (final result in results) {
         if (result is! _Failed) continue;
         if (!quarantinedAfter(result.relPath)) continue;
