@@ -146,6 +146,8 @@ class SseClient {
   String? _lastEventId;
   bool _closedByUser = false;
   Timer? _retryTimer;
+  // 每次重建/关闭递增，迟到的旧连接回调不得清理或重连新连接。
+  int _connectionGeneration = 0;
 
   /// 解析后的 SSE 帧流。
   Stream<SseFrame> get frames => _frameController.stream;
@@ -211,8 +213,10 @@ class SseClient {
     // 会留下一个陈旧定时器，到期后无视新连接再开一条流。
     _retryTimer?.cancel();
     _retryTimer = null;
-    await _teardown();
+    final generation = ++_connectionGeneration;
     _closedByUser = false;
+    await _teardown();
+    if (generation != _connectionGeneration) return;
     _retryCount = 0;
     _path = path;
     _lastEventId = (initialCursor != null && initialCursor.isNotEmpty)
@@ -224,9 +228,11 @@ class SseClient {
   /// 主动关闭，不再重连。
   Future<void> close() async {
     _closedByUser = true;
+    final generation = ++_connectionGeneration;
     _retryTimer?.cancel();
+    _retryTimer = null;
     await _teardown();
-    _setState(SseState.idle);
+    if (generation == _connectionGeneration) _setState(SseState.idle);
   }
 
   /// 从上次事件续接（断线后由上层手动触发，或自动重连时内部调用）。
@@ -244,7 +250,9 @@ class SseClient {
     _retryCount = 0;
     _retryTimer?.cancel();
     _retryTimer = null;
+    final generation = ++_connectionGeneration;
     await _teardown();
+    if (generation != _connectionGeneration) return;
     await _openStream();
   }
 
@@ -266,14 +274,19 @@ class SseClient {
     if (path == null || _closedByUser) return false;
     _retryCount = 0;
     _lastEventId = null;
+    final generation = ++_connectionGeneration;
+    _retryTimer?.cancel();
+    _retryTimer = null;
     await _teardown();
+    if (generation != _connectionGeneration) return false;
     await _openStream();
     return true;
   }
 
   Future<void> _openStream() async {
     final path = _path;
-    if (path == null) return;
+    if (path == null || _closedByUser) return;
+    final generation = _connectionGeneration;
 
     // 防重入（issue #54）：已有在途请求或活流时不得再开一条，否则两条 HTTP
     // 流的下字机会交错进入同一套行缓冲，帧被截断/串接，连接数还随时间放大。
@@ -309,6 +322,11 @@ class SseClient {
       );
 
       final body = response.data;
+      if (generation != _connectionGeneration) {
+        // 旧响应可能已穿过 Dio 的取消检查，仍需释放其响应流。
+        await body?.stream.listen(null).cancel();
+        return;
+      }
       if (body == null) {
         throw const NetworkError('SSE 响应体为空', retryable: true);
       }
@@ -327,17 +345,20 @@ class SseClient {
 
       _byteSub = body.stream.listen(
         (bytes) {
+          if (generation != _connectionGeneration) return;
           // 收到任何字节（含心跳注释行）都刷新活跃时刻——它是判断连接是否
           // 已成半开僵尸的唯一本地证据，见 [_lastByteAt]。
           _lastByteAt = DateTime.now();
           utf8Sink.add(bytes);
         },
         onError: (Object e, StackTrace st) {
+          if (generation != _connectionGeneration) return;
           SpbLog.warn('SSE 流错误', {'error': e.toString()});
           _markStreamDead();
           _scheduleReconnect();
         },
         onDone: () {
+          if (generation != _connectionGeneration) return;
           SpbLog.info('SSE 流结束');
           _markStreamDead();
           _scheduleReconnect();
@@ -345,6 +366,7 @@ class SseClient {
         cancelOnError: true,
       );
     } on DioException catch (e) {
+      if (generation != _connectionGeneration) return;
       final mapped = mapDioError(e);
       // 连接建立失败：把 _openStream 开头的占位清掉，否则重连定时器回调的
       // 「已有活流」守卫会把之后的合法重连误拦掉（issue #54 配套）。
@@ -362,6 +384,7 @@ class SseClient {
       SpbLog.warn('SSE 连接失败', {'error': mapped.toString()});
       _scheduleReconnect(error: mapped);
     } catch (e, st) {
+      if (generation != _connectionGeneration) return;
       SpbLog.error('SSE 连接异常', error: e, stackTrace: st);
       _markStreamDead();
       _scheduleReconnect(error: NetworkError(e.toString(), cause: e));
@@ -573,12 +596,14 @@ class SseClient {
   }
 
   Future<void> _teardown() async {
-    await _byteSub?.cancel();
+    // 先摘掉当前资源再等待取消，避免 await 期间把较新的连接一起清掉。
+    final subscription = _byteSub;
+    final cancelToken = _cancelToken;
     _byteSub = null;
-    if (_cancelToken != null && !_cancelToken!.isCancelled) {
-      _cancelToken!.cancel('SSE 连接重建');
-    }
     _cancelToken = null;
+    if (cancelToken != null && !cancelToken.isCancelled) {
+      cancelToken.cancel('SSE 连接重建');
+    }
     // 新连接的活跃时刻从零算起：上一个连接的「刚收到字节」不能为本次连接
     // 作证（否则重建后立刻会被判成「不静默」，僵尸连接永远判不出来）。
     _lastByteAt = null;
@@ -587,11 +612,13 @@ class SseClient {
     _pendingData.clear();
     _pendingEvent = null;
     _pendingId = null;
+    await subscription?.cancel();
   }
 
   /// 释放资源。调用后实例不可再用。
   Future<void> dispose() async {
     _closedByUser = true;
+    _connectionGeneration++;
     _retryTimer?.cancel();
     _retryTimer = null;
     await _teardown();
