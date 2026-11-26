@@ -45,7 +45,7 @@ function loadingBody() {
   return '<div class="notice" role="status">正在读取工作与待确认快照…</div><div aria-hidden="true"><div class="placeholder"></div><div class="placeholder"></div><div class="placeholder"></div></div><p class="muted">此状态用于评审加载布局；可在顶部切换回“正常”。</p>';
 }
 
-function workCard(group) {
+function workCard(group, primaryLink = workLink(group)) {
   const pending = pendingOf(group);
   const issues = problemsOf(group);
   const status = pending > 0 ? '等待确认' : issues.length ? issues[0][1] : '任务进行中';
@@ -55,7 +55,7 @@ function workCard(group) {
     <p class="meta">当前任务：${escapeHtml(group.current)}</p>
     <progress value="${group.completed}" max="${group.tasks.length}" aria-label="${escapeHtml(group.title)}任务进度">${group.completed}/${group.tasks.length}</progress>
     <p class="meta">${group.completed}/${group.tasks.length} 项已完成${pending === null ? ' · 待确认状态未知' : pending > 0 ? ` · ${scenario === 'truncated' ? '至少 ' : ''}${pending} 项待确认` : ''}</p>
-    <div class="actions">${workLink(group)}${workLink(group, 'tasks', '查看任务')}</div>
+    <div class="actions">${primaryLink}${workLink(group, 'tasks', '查看任务')}</div>
   </article>`;
 }
 
@@ -93,7 +93,7 @@ function overview() {
       <a class="button" href="#overview/current">当前工作<strong>${groups().length} 个已加载</strong></a>
       <a class="button" href="#overview/deliverables">交付物<strong>按工作查看</strong></a>
     </nav><div class="overview-grid">${attentionSummary()}
-      <section id="current" aria-labelledby="current-heading"><div class="section-heading"><h2 id="current-heading" tabindex="-1">当前工作</h2><a href="#conversations">查看对话列表</a></div>${groups().map(workCard).join('')}</section>
+      <section id="current" aria-labelledby="current-heading"><div class="section-heading"><h2 id="current-heading" tabindex="-1">当前工作</h2><a href="#conversations">查看对话列表</a></div>${groups().map(group => workCard(group)).join('')}</section>
       ${filesSummary()}
     </div>${sourceNote}`;
 }
@@ -114,7 +114,7 @@ function issuesPage() {
 
 function conversationsPage() {
   const shown = groups().filter(group => activeFilter === 'all' || (activeFilter === 'confirmation' ? pendingOf(group) > 0 : problemsOf(group).length));
-  return pageHeading('对话', '保留按对话查找、继续沟通的入口。', '<button class="primary" data-action="capture">快速对话</button>') + notice() + (scenario === 'loading' ? loadingBody() : `<div class="filter-bar" role="group" aria-label="筛选已加载对话">${[['all', '全部已加载'], ['confirmation', '待确认'], ['issue', '失败或阻塞']].map(([key, label]) => `<button data-action="filter" data-filter="${key}" aria-pressed="${key === activeFilter}" ${key === 'confirmation' && unavailable() ? 'disabled' : ''}>${label}</button>`).join('')}</div>${shown.map(workCard).join('') || '<div class="card empty-state">当前筛选下没有可展示的工作。</div>'}<p class="footer-note">${scenario === 'truncated' ? '示例列表尚有下一页。' : ''}共展示 ${shown.length} 个已加载工作；此筛选范围不代表全量工作。</p>`);
+  return pageHeading('对话', '保留按对话查找、继续沟通的入口。', '<button class="primary" data-action="capture">快速对话</button>') + notice() + (scenario === 'loading' ? loadingBody() : `<div class="filter-bar" role="group" aria-label="筛选已加载对话">${[['all', '全部已加载'], ['confirmation', '待确认'], ['issue', '失败或阻塞']].map(([key, label]) => `<button data-action="filter" data-filter="${key}" aria-pressed="${key === activeFilter}" ${key === 'confirmation' && unavailable() ? 'disabled' : ''}>${label}</button>`).join('')}</div>${shown.map(group => workCard(group, workLink(group, 'chat', '进入对话'))).join('') || '<div class="card empty-state">当前筛选下没有可展示的工作。</div>'}<p class="footer-note">${scenario === 'truncated' ? '示例列表尚有下一页。' : ''}共展示 ${shown.length} 个已加载工作；此筛选范围不代表全量工作。</p>`);
 }
 
 function detailOverview(group) {
@@ -129,6 +129,14 @@ function taskPanel(group) {
 }
 
 function chatPanel(group, anchor) {
+  const threads = groups().map(item =>
+    `<a href="#work/${item.id}/chat" ${item.id === group.id ? 'aria-current="true"' : ''}>${escapeHtml(item.title)}</a>`
+  ).join('');
+  return '<div class="context-layout"><nav class="context-nav" aria-label="切换对话"><h2>已加载的对话</h2>'
+    + threads + '</nav>' + chatMessages(group, anchor) + '</div>';
+}
+
+function chatMessages(group, anchor) {
   const confirmation = confirmations().find(item => item.group === group.id && (!anchor || item.turn === anchor));
   return `<section class="chat-log" aria-label="对话示例"><p class="meta">${anchor ? '已定位到待确认事项所属轮次 · 示例' : '执行上下文 · 示例片段'}</p><article class="card user"><h2>我的需求</h2><p>${escapeHtml(group.goal)}</p></article><article class="card"><h2>Agent</h2><p>已完成 ${group.completed} 项任务。当前任务：${escapeHtml(group.current)}。</p>${problemsOf(group).length ? '<p>请结合任务状态与执行记录查看具体原因。</p>' : ''}</article>${confirmation && !unavailable() ? `<article class="card attention-card"><h2>需要确认</h2><p>${escapeHtml(confirmation.reason)}</p><button data-action="confirmation" data-id="${confirmation.id}">查看确认</button></article>` : ''}<p class="footer-note">此处用于评审从工作、任务与确认事项回到对话的路径。完整消息输入仍由既有对话页承接。</p></section>`;
 }
@@ -158,9 +166,10 @@ function morePage() {
 function render({ restore = false, focus = true } = {}) {
   const route = location.hash.slice(1) || 'overview';
   const [page, part, tab, anchor] = route.split('/');
-  document.title = `${page === 'conversations' ? '对话' : page === 'more' ? '更多' : '工作概览'} · Super PartyB 原型`;
+  const inChat = page === 'conversations' || (page === 'work' && tab === 'chat');
+  document.title = `${inChat ? '对话' : page === 'more' ? '更多' : '工作概览'} · Super PartyB 原型`;
   document.querySelectorAll('[data-nav]').forEach(link => {
-    if (link.dataset.nav === (page === 'conversations' ? 'conversations' : page === 'more' ? 'more' : 'overview')) link.setAttribute('aria-current', 'page');
+    if (link.dataset.nav === (inChat ? 'conversations' : page === 'more' ? 'more' : 'overview')) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
   main.setAttribute('aria-busy', String(scenario === 'loading'));
@@ -176,10 +185,11 @@ function render({ restore = false, focus = true } = {}) {
 
 function announce(message) { announcement.textContent = message; }
 
-function openDialog(title, body) {
+function openDialog(title, body, mode = '') {
+  dialog.className = mode;
   document.querySelector('#dialog-title').textContent = title;
   document.querySelector('#dialog-body').innerHTML = body;
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
 }
 
 document.querySelector('#close-dialog').addEventListener('click', () => dialog.close());
@@ -188,11 +198,13 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   main.focus({ preventScroll: true });
   main.scrollIntoView({ block: 'start' });
 });
-// 底栏随系统字号换行后也要留出足够空间，避免遮住最后一项或键盘焦点。
+// 导航可能随字号换行，锚点和键盘焦点需要避开实际占用的高度。
 const appNav = document.querySelector('.app-nav');
 const updateNavigationInset = () => {
-  const height = matchMedia('(max-width: 719px)').matches ? appNav.getBoundingClientRect().height : 0;
-  document.documentElement.style.setProperty('--nav-height', `${height}px`);
+  const compact = matchMedia('(max-width: 719px)').matches;
+  const height = appNav.getBoundingClientRect().height;
+  document.documentElement.style.setProperty('--nav-height', `${compact ? height : 0}px`);
+  document.documentElement.style.setProperty('--top-nav-height', `${compact ? 0 : height}px`);
 };
 new ResizeObserver(updateNavigationInset).observe(appNav);
 window.addEventListener('resize', updateNavigationInset);
@@ -243,7 +255,16 @@ document.addEventListener('click', event => {
     const group = groupOf(button.dataset.group);
     const file = group?.files[Number(button.dataset.index)];
     if (!file) return;
-    openDialog(file.name, `<p class="meta">示例文件预览 · 只读</p><div class="preview-document">${escapeHtml(file.text)}</div>`);
+    const switching = dialog.open;
+    const files = group.files.map((entry, index) =>
+      `<button data-action="preview" data-group="${group.id}" data-index="${index}" ${entry === file ? 'aria-current="true"' : ''}>${escapeHtml(entry.name)}</button>`
+    ).join('');
+    const listing = group.files.length > 1
+      ? `<nav class="context-nav" aria-label="切换文件"><h3>工作文件</h3>${files}</nav>` : '';
+    openDialog(file.name,
+      `<div class="${listing ? 'context-layout' : ''}">${listing}<div><p class="meta">只读预览</p><div class="preview-document">${escapeHtml(file.text)}</div></div></div>`,
+      'file-preview');
+    if (switching) dialog.querySelector('[aria-current="true"]')?.focus();
   } else if (action === 'capture') {
     openDialog('快速对话', '<form id="capture-form"><label for="capture-input">想让 Agent 做什么？</label><textarea id="capture-input" required placeholder="例如：整理本周资料，列出需要我确认的事项"></textarea><p class="meta">仅演示入口与反馈；不会发送消息、上传附件或创建工作。</p><div class="actions"><button class="primary" type="submit">演示提交</button></div></form>');
     document.querySelector('#capture-input').focus();
