@@ -669,7 +669,8 @@ jobs:
             fi
           } >> RELEASE_NOTES.md
 
-          cat >> RELEASE_NOTES.md <<EOF
+          # 引号避免 Markdown 的反引号被 shell 当成命令执行。
+          cat >> RELEASE_NOTES.md <<'EOF'
 
           ## 构建信息
 
