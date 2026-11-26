@@ -467,6 +467,7 @@ class OidcClient {
         config.tokenEndpoint,
         data: form,
         options: Options(
+          followRedirects: false,
           contentType: Headers.formUrlEncodedContentType,
           headers: headers,
           // 与 createDio 不同：这里需要看到 4xx 的错误体（invalid_grant 等），

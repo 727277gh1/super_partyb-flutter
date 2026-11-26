@@ -313,6 +313,9 @@ class SseClient {
         queryParameters: query.isEmpty ? null : query,
         cancelToken: _cancelToken,
         options: Options(
+          followRedirects: false,
+          validateStatus: (status) =>
+              status != null && status >= 200 && status < 300,
           responseType: ResponseType.stream,
           headers: {'Accept': 'text/event-stream', 'Cache-Control': 'no-cache'},
           // SSE 是长连接，不能套用普通请求的超时。

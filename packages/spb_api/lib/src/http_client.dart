@@ -60,20 +60,26 @@ Dio createDio({
       receiveTimeout: receiveTimeout,
       // Go API 返回裸 JSON，不包 {success,data,error}。
       responseType: ResponseType.json,
+      // API 响应不能由另一个 origin 代答，自定义凭据头也不能随跳转传播。
+      followRedirects: false,
       headers: {
         'Accept': 'application/json',
         'Content-Type': 'application/json',
         if (userAgent != null) 'User-Agent': userAgent,
       },
-      // 不让 dio 对 4xx/5xx 抛异常——统一在拦截器里转成 SpbError，
-      // 使调用方只需 catch 一种类型。
+      // 业务 4xx 交给 API 方法解析，5xx 与重定向交给错误拦截器。
+      // 304 是 UFS 缓存命中，仍作为正常响应返回。
       //
       // **例外：401 / 403 必须抛。** 否则它们到不了 `onError` 拦截器，
       // 也就无从「刷新凭证后重放请求」；且各 API 方法得各自判状态码
       // （`validateStatus` 放行的 4xx 不会抛，`_unwrap` 才会补判）。
       // 把这两个码排除在外，等于把认证失败收敛到一条链路上。
       validateStatus: (status) =>
-          status != null && status < 500 && status != 401 && status != 403,
+          status != null &&
+          status < 500 &&
+          (status < 300 || status == 304 || status >= 400) &&
+          status != 401 &&
+          status != 403,
     ),
   );
 
@@ -131,3 +137,15 @@ Dio createDio({
 
   return dio;
 }
+
+/// IdP API 不允许跳转，也不能把宽松 Dio 的非成功响应解析为登录结果。
+/// 每次请求设置，避免注入自定义 Dio 时绕过边界或修改调用方的共享配置。
+Options idpRequestOptions({
+  String? contentType,
+  Map<String, dynamic>? headers,
+}) => Options(
+  contentType: contentType,
+  headers: headers,
+  followRedirects: false,
+  validateStatus: (status) => status != null && status >= 200 && status < 300,
+);

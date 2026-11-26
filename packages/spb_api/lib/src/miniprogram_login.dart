@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:spb_core/spb_core.dart';
 
+import 'http_client.dart';
 import 'oidc_client.dart';
 
 /// 小程序扫码登录（App 内「微信一键」）。
@@ -206,7 +207,7 @@ class MiniProgramLoginClient {
     final res = await _request(
       () => _dio.post<dynamic>(
         uri.toString(),
-        options: Options(contentType: Headers.jsonContentType),
+        options: idpRequestOptions(contentType: Headers.jsonContentType),
       ),
     );
     final data = _asMap(res.data);
@@ -237,7 +238,7 @@ class MiniProgramLoginClient {
     final res = await _request(
       () => _dio.post<dynamic>(
         uri.toString(),
-        options: Options(contentType: Headers.jsonContentType),
+        options: idpRequestOptions(contentType: Headers.jsonContentType),
       ),
     );
     final data = _asMap(res.data);
@@ -270,7 +271,7 @@ class MiniProgramLoginClient {
     final res = await _request(
       () => _dio.get<dynamic>(
         uri.toString(),
-        options: Options(headers: _pollSecretHeader(pollSecret)),
+        options: idpRequestOptions(headers: _pollSecretHeader(pollSecret)),
       ),
     );
     final data = _asMap(res.data);
@@ -292,6 +293,7 @@ class MiniProgramLoginClient {
     final res = await _request(
       () => _dio.post<dynamic>(
         uri.toString(),
+        options: idpRequestOptions(),
         data: {
           'scene': scene,
           'client_id': clientId,
@@ -340,6 +342,7 @@ class MiniProgramLoginClient {
       handoff: true,
       () => _dio.post<dynamic>(
         uri.toString(),
+        options: idpRequestOptions(),
         data: {
           // 字段名与正向 exchange 一致（服务端复用同一个请求结构），语义是
           // 「用户手抄的码」。带不带横线都行：服务端会归一化。
@@ -375,6 +378,7 @@ class MiniProgramLoginClient {
     try {
       res = await _dio.post<dynamic>(
         uri.toString(),
+        options: idpRequestOptions(),
         // 码不进 URL：查询串会被各级访问日志/代理计下来，而这是一个凭据。
         data: {'code': code},
       );

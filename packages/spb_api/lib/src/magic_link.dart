@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:spb_core/spb_core.dart';
 
+import 'http_client.dart';
 import 'oidc_client.dart';
 
 /// 邮箱 magic link 登录（「用邮件登录」）。
@@ -91,7 +92,11 @@ class MagicLinkClient {
   /// 不该据此推断账号是否存在。
   Future<MagicLinkRequest> request(String email) async {
     final res = await _request(
-      () => _dio.post<dynamic>(endpointBase.toString(), data: {'email': email}),
+      () => _dio.post<dynamic>(
+        endpointBase.toString(),
+        data: {'email': email},
+        options: idpRequestOptions(),
+      ),
     );
     final data = _asMap(res.data);
     final requestId = _str(data['requestId']);
@@ -110,7 +115,9 @@ class MagicLinkClient {
       path: '${endpointBase.path}/check',
       queryParameters: {'request_id': requestId},
     );
-    final res = await _request(() => _dio.get<dynamic>(uri.toString()));
+    final res = await _request(
+      () => _dio.get<dynamic>(uri.toString(), options: idpRequestOptions()),
+    );
     switch (_str(_asMap(res.data)['status'])) {
       case 'confirmed':
         return MagicLinkPollState.confirmed;
@@ -134,6 +141,7 @@ class MagicLinkClient {
     final res = await _request(
       () => _dio.post<dynamic>(
         uri.toString(),
+        options: idpRequestOptions(),
         data: {
           'request_id': requestId,
           'client_id': clientId,

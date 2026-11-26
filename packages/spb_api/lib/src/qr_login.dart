@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:spb_core/spb_core.dart';
 
+import 'http_client.dart';
+
 /// App 扫码登录（浏览器出码 → 本机 App 确认 → 浏览器登录）。
 ///
 /// ## 它解决什么
@@ -173,13 +175,13 @@ class QrLoginClient {
       final res = method == 'GET'
           ? await _dio.get<dynamic>(
               uri.toString(),
-              options: Options(headers: headers),
+              options: idpRequestOptions(headers: headers),
             )
           : await _dio.post<dynamic>(
               uri.toString(),
               // 空 body 但必须带 Content-Type：网关对无 Content-Type 的 POST
               // 直接 400（与小程序登录同一条坑）。
-              options: Options(
+              options: idpRequestOptions(
                 headers: headers,
                 contentType: Headers.jsonContentType,
               ),

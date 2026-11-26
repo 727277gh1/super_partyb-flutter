@@ -240,6 +240,8 @@ factory StoredTokens.fromOidcTokens(OidcTokens tokens, {DateTime Function()? now
 故 `pumpApp` 里 `loopbackSignIn` 与 `signInAction` 互斥（同时传抛
 `ArgumentError`，不用 `assert`——release 下会被去掉而静默测错对象）。
 
+API/SSE 与 IdP 后台请求禁止 HTTP redirect，不能让其他 origin 的响应代替认证服务返回结果。小程序轮询的 `X-Poll-Secret` 不受 Dart 对标准 Authorization 的跳转清理保护，必须在请求层关闭跳转；自定义 Dio 也遵守相同限制，且不修改其共享配置。普通 API 保留 304 缓存命中，IdP 仅解析 2xx 登录结果；系统浏览器的交互式授权跳转不受影响。真实 HTTP 回归见 `credential_redirect_test.dart`。
+
 ### 6.39 放置一段时间后被登出、关闭重开又正常：一次断网被当成「凭证失效」
 
 **症状**：应用放一段时间（笔记本合盖 / 切网）后，第一次操作弹「会话已失效，
