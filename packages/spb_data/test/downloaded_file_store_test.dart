@@ -94,6 +94,69 @@ void main() {
     expect(await store.read('grp_a', entry('file_a')), isNull);
   });
 
+  test('清单按实际磁盘文件统计，并把索引缺失文件纳入清理', () async {
+    final indexed = entry('indexed');
+    await store.save('grp_a', indexed, [1, 2, 3]);
+
+    final orphan = File.fromUri(
+      root.uri.resolve('deliverables/grp_a/reports/orphan.bin'),
+    );
+    await orphan.parent.create(recursive: true);
+    await orphan.writeAsBytes([4, 5]);
+
+    final inventory = await store.inventory();
+    expect(inventory.totalFiles, 2);
+    expect(inventory.totalBytes, 5);
+    expect(inventory.groupIds, {'grp_a'});
+    expect(
+      inventory.files.map((file) => (file.relativePath, file.isIndexed)),
+      unorderedEquals([
+        ('reports/indexed.txt', true),
+        ('reports/orphan.bin', false),
+      ]),
+    );
+  });
+
+  test('按文件删除只移除当前账号副本并更新索引', () async {
+    final first = entry('first');
+    const second = UfsFileEntry(
+      id: 'second',
+      path: '/workspace/groups/grp_a/reports/second.txt/',
+      name: 'second.txt',
+      mimeType: 'text/plain',
+      size: 3,
+    );
+    await store.save('grp_a', first, [1, 2]);
+    await store.save('grp_a', second, [3, 4, 5]);
+    final inventory = await store.inventory();
+    final selected = inventory.files.singleWhere(
+      (file) => file.fileName == first.name,
+    );
+
+    final result = await store.removeFiles([selected.key]);
+    expect(result.deletedFiles, 1);
+    expect(result.deletedBytes, 2);
+    expect(result.failures, isEmpty);
+    expect(await store.read('grp_a', first), isNull);
+    expect(await store.read('grp_a', second), [3, 4, 5]);
+    expect((await store.inventory()).files.single.fileName, second.name);
+  });
+
+  test('拒绝删除穿越路径，其他选中项仍可部分成功', () async {
+    final file = entry('safe');
+    await store.save('grp_a', file, [1]);
+    final outside = File.fromUri(root.uri.resolve('outside.txt'));
+    await outside.writeAsString('keep');
+
+    final result = await store.removeFiles([
+      (groupId: 'grp_a', relativePath: '../outside.txt'),
+      (groupId: 'grp_a', relativePath: 'reports/safe.txt'),
+    ]);
+    expect(result.deletedFiles, 1);
+    expect(result.failures.keys, contains('grp_a/../outside.txt'));
+    expect(await outside.readAsString(), 'keep');
+  });
+
   test('只复用同一文件的同一修订，本地旧版本回退远端', () async {
     final original = UfsFileEntry(
       id: 'file_a',

@@ -2816,6 +2816,26 @@ final downloadedFileStoreProvider = Provider<DownloadedFileStore>((ref) {
   });
 });
 
+/// 当前账号下载副本清单（包含索引外的落盘文件，供设置页核对占用）。
+final loadDownloadedFilesProvider = Provider<LoadDownloadedFiles>((ref) {
+  final store = ref.watch(downloadedFileStoreProvider);
+  return store.inventory;
+});
+
+/// 清理当前账号选中的本机副本，并刷新对话面板的本地路径快照。
+final deleteDownloadedFilesProvider = Provider<DeleteDownloadedFiles>((ref) {
+  final store = ref.watch(downloadedFileStoreProvider);
+  return (files) async {
+    final selected = files.toSet();
+    final result = await store.removeFiles(selected);
+    for (final groupId in selected.map((file) => file.groupId).toSet()) {
+      ref.invalidate(groupDeliverablesProvider(groupId));
+      ref.invalidate(downloadedFilePathsProvider(groupId));
+    }
+    return result;
+  };
+});
+
 /// 预加载本地路径，列表构建期间只查内存。
 final downloadedFilePathsProvider = FutureProvider.autoDispose
     .family<Map<String, ({UfsFileEntry file, String path})>, String>((

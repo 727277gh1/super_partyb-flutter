@@ -5,6 +5,7 @@
 /// 本目录只做**渲染与表单交互**。**不含**以下内容（各自归属明确）：
 /// - 持久化（偏好 + 目录绑定 + 状态重置事务）→ `spb_data` / app 装配层；
 /// - 本地目录扫描与删除 → `spb_platform`（`local_prune.dart`）；
+/// - 应用下载副本清单与删除 → `spb_data.DownloadedFileStore`，通过回调注入；
 /// - 清理**计划**的规则（哪些目录有资格删）→ `spb_domain`（`sync_prune.dart`）；
 /// - 对话列表 → `spb_api`（`ChatApi.listGroups`）；
 /// - 桌面集成区块的显隐与文案 → [DesktopIntegrationInfo]（纯数据，
@@ -23,5 +24,6 @@
 library;
 
 export 'notification_subscriptions_card.dart';
+export 'downloaded_files_card.dart';
 export 'settings_page.dart';
 export 'user_preferences_card.dart';

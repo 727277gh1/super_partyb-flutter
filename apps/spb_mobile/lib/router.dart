@@ -957,6 +957,8 @@ class _SettingsTab extends ConsumerWidget {
       loadGroups: ref.watch(loadSyncGroupsProvider),
       scanGroups: ref.watch(scanLocalGroupsProvider),
       executePrune: ref.watch(executePruneProvider),
+      loadDownloadedFiles: ref.watch(loadDownloadedFilesProvider),
+      deleteDownloadedFiles: ref.watch(deleteDownloadedFilesProvider),
       pickDirectory: ref.watch(pickDirectoryProvider),
       // 同步执行区块：移动端也有（手动同步可用，只是没有后台排程）。
       runSync: ref.watch(runSyncActionProvider),

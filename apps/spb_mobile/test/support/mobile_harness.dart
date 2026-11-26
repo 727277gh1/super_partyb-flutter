@@ -604,4 +604,14 @@ class FakeDownloadedFileStore extends DownloadedFileStore {
     String groupId,
     List<UfsFileEntry> remote,
   ) async => remote;
+
+  @override
+  Future<DownloadedFileInventory> inventory() async =>
+      DownloadedFileInventory(const []);
+
+  @override
+  Future<DownloadedFileCleanupResult> removeFiles(
+    Iterable<DownloadedFileKey> keys,
+  ) async =>
+      const DownloadedFileCleanupResult(deletedFiles: 0, deletedBytes: 0);
 }

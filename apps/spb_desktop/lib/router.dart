@@ -3248,6 +3248,8 @@ class _SettingsPage extends ConsumerWidget {
       loadGroups: ref.watch(loadSyncGroupsProvider),
       scanGroups: ref.watch(scanLocalGroupsProvider),
       executePrune: ref.watch(executePruneProvider),
+      loadDownloadedFiles: ref.watch(loadDownloadedFilesProvider),
+      deleteDownloadedFiles: ref.watch(deleteDownloadedFilesProvider),
       // 走 provider 而非就地拿 caps：测试只需 override 这一个注入点就能模拟
       // 「用户选了某个目录」（真实实现里 `file_selector` 需要 GUI，本机与 CI
       // 都没有）。与移动端同名同构。

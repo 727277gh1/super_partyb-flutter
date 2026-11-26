@@ -14,6 +14,7 @@ import '../auth/qr_scan.dart';
 import '../sync/sync_run_section.dart';
 import '../sync/workspace_sync_reviews_section.dart';
 import 'notification_subscriptions_card.dart';
+import 'downloaded_files_card.dart';
 import 'notice_center_card.dart';
 import 'user_preferences_card.dart';
 
@@ -217,6 +218,8 @@ class SettingsPage extends StatefulWidget {
     required this.scanGroups,
     required this.executePrune,
     required this.pickDirectory,
+    this.loadDownloadedFiles,
+    this.deleteDownloadedFiles,
     this.desktopInfo = DesktopIntegrationInfo.hidden,
     this.runSync,
     this.scanDirtyFiles,
@@ -251,7 +254,10 @@ class SettingsPage extends StatefulWidget {
     this.showAutoSync = false,
     this.localRootIsDefault = false,
     this.title = '设置',
-  });
+  }) : assert(
+         (loadDownloadedFiles == null) == (deleteDownloadedFiles == null),
+         '下载副本清单与清理回调必须同时提供',
+       );
 
   final LoadSyncSettings loadSettings;
   final SaveSyncSettings saveSettings;
@@ -259,6 +265,12 @@ class SettingsPage extends StatefulWidget {
   final ScanLocalGroups scanGroups;
   final ExecutePrune executePrune;
   final PickSettingsDirectory pickDirectory;
+
+  /// 加载当前账号的下载副本。与 [deleteDownloadedFiles] 成对注入。
+  final LoadDownloadedFiles? loadDownloadedFiles;
+
+  /// 删除当前账号选中的本地下载副本。不会触碰同步目录或远端文件。
+  final DeleteDownloadedFiles? deleteDownloadedFiles;
 
   /// 在文件管理器中打开同步目录（桌面端）。null = 不展示入口（移动端无目录概念）。
   final Future<bool> Function(String path)? onOpenDirectory;
@@ -1867,6 +1879,16 @@ class _SettingsPageState extends State<SettingsPage>
                 canPrune: draft.hasLocalRoot,
                 onPrune: _prune,
               ),
+
+              if (widget.loadDownloadedFiles != null &&
+                  widget.deleteDownloadedFiles != null) ...[
+                const SizedBox(height: SpbSpacing.lg),
+                const SectionTitle('下载副本', highlight: true),
+                DownloadedFilesCard(
+                  loadFiles: widget.loadDownloadedFiles!,
+                  deleteFiles: widget.deleteDownloadedFiles!,
+                ),
+              ],
 
               const SizedBox(height: SpbSpacing.lg),
             ],

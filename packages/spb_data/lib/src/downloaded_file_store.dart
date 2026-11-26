@@ -14,6 +14,17 @@ class DownloadedFileStore {
   final _unrecoverableIndexes = <String>{};
   Future<void> _writes = Future<void>.value();
 
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final result = _writes.then((_) => action());
+    _writes = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {
+        // 单次失败由调用方处理，不能阻塞后续保存或清理。
+      },
+    );
+    return result;
+  }
+
   bool _validGroupId(String groupId) =>
       isValidPathSegment(groupId) && !groupId.contains('/');
 
@@ -70,6 +81,50 @@ class DownloadedFileStore {
       }
       _unrecoverableIndexes.add(groupId);
       return <String, UfsFileEntry>{};
+    }
+  }
+
+  Future<void> _writeIndex(
+    Directory root,
+    String groupId,
+    Map<String, UfsFileEntry> entries,
+  ) async {
+    final index = _child(root, '.index/$groupId.json');
+    await index.parent.create(recursive: true);
+    final indexPart = File('${index.path}.part');
+    final backupPart = File('${index.path}.bak.part');
+    try {
+      await indexPart.writeAsString(
+        jsonEncode([
+          for (final entry in entries.values)
+            {
+              'id': entry.id,
+              'path': entry.path,
+              'name': entry.name,
+              'size': entry.size,
+              'mime_type': entry.mimeType,
+              'etag': entry.etag,
+              'created_at': entry.createdAt?.toIso8601String(),
+              'updated_at':
+                  entry.updatedAtRaw ?? entry.updatedAt?.toIso8601String(),
+              'metadata_json': entry.metadata,
+            },
+        ]),
+        flush: true,
+      );
+      // 先提交一份完整索引，主文件切换中断时仍有可恢复版本。
+      await indexPart.copy(backupPart.path);
+      await backupPart.rename('${index.path}.bak');
+      await indexPart.rename(index.path);
+    } on Object {
+      for (final temporary in [indexPart, backupPart]) {
+        try {
+          if (await temporary.exists()) await temporary.delete();
+        } on Object {
+          // 保留原始索引错误；遗留临时索引不会被当作有效记录读取。
+        }
+      }
+      rethrow;
     }
   }
 
@@ -137,7 +192,7 @@ class DownloadedFileStore {
         file.isDeleted) {
       throw ArgumentError('无效的交付物下载路径');
     }
-    final result = _writes.then((_) async {
+    return _serialize(() async {
       final entries = await _load(groupId);
       if (_unrecoverableIndexes.contains(groupId)) {
         throw const FileSystemException('下载索引损坏，拒绝覆盖现有记录');
@@ -165,43 +220,182 @@ class DownloadedFileStore {
           (_, entry) => groupRelativePath(entry.path, groupId) == rel,
         )
         ..[file.id] = savedFile;
-      final index = _child(root, '.index/$groupId.json');
-      await index.parent.create(recursive: true);
-      final indexPart = File('${index.path}.part');
-      await indexPart.writeAsString(
-        jsonEncode([
-          for (final entry in updated.values)
-            {
-              'id': entry.id,
-              'path': entry.path,
-              'name': entry.name,
-              'size': entry.size,
-              'mime_type': entry.mimeType,
-              'etag': entry.etag,
-              'created_at': entry.createdAt?.toIso8601String(),
-              'updated_at':
-                  entry.updatedAtRaw ?? entry.updatedAt?.toIso8601String(),
-              'metadata_json': entry.metadata,
-            },
-        ]),
-        flush: true,
-      );
-      // 先提交一份完整备份，索引切换中断时仍能恢复上一条有效状态。
-      final backupPart = File('${index.path}.bak.part');
-      await indexPart.copy(backupPart.path);
-      await backupPart.rename('${index.path}.bak');
-      await indexPart.rename(index.path);
+      await _writeIndex(root, groupId, updated);
       _entries[groupId] = updated;
       _unrecoverableIndexes.remove(groupId);
       return target.path;
     });
-    _writes = result.then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {
-        // 错误由本次调用方接收，不能让失败阻塞后续下载。
-      },
-    );
-    return result;
+  }
+
+  /// 扫描当前账号下载目录中的实际文件，避免索引损坏或中断写入导致占用漏算。
+  Future<DownloadedFileInventory> inventory() async {
+    await _writes;
+    final root = await _downloadsDirectory();
+    final deliverables = Directory(_child(root, 'deliverables').path);
+    if (await FileSystemEntity.type(deliverables.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return DownloadedFileInventory(const []);
+    }
+
+    final records = <DownloadedFileRecord>[];
+    await for (final groupEntity in deliverables.list(followLinks: false)) {
+      if (groupEntity is! Directory) continue;
+      final groupId = groupEntity.uri.pathSegments
+          .where((segment) => segment.isNotEmpty)
+          .last;
+      if (!_validGroupId(groupId)) continue;
+
+      final indexedByPath = <String, UfsFileEntry>{};
+      final entries = await _load(groupId);
+      for (final entry in entries.values) {
+        final rel = groupRelativePath(entry.path, groupId);
+        if (rel != null) indexedByPath[rel] = entry;
+      }
+
+      Future<void> visit(Directory directory, String prefix) async {
+        await for (final entity in directory.list(followLinks: false)) {
+          if (entity is Link) continue;
+          final rel = prefix.isEmpty
+              ? entity.path.substring(groupEntity.path.length + 1)
+              : '$prefix/${entity.path.substring(directory.path.length + 1)}';
+          final normalizedRel = rel.replaceAll(Platform.pathSeparator, '/');
+          if (entity is Directory) {
+            await visit(entity, normalizedRel);
+          } else if (entity is File) {
+            final entry = indexedByPath[normalizedRel];
+            records.add(
+              DownloadedFileRecord(
+                groupId: groupId,
+                relativePath: normalizedRel,
+                fileName: switch (entry) {
+                  final indexed? when indexed.name.isNotEmpty => indexed.name,
+                  _ => normalizedRel.split('/').last,
+                },
+                sizeBytes: await entity.length(),
+                isIndexed: entry != null,
+              ),
+            );
+          }
+        }
+      }
+
+      await visit(groupEntity, '');
+    }
+
+    records.sort((a, b) {
+      final byGroup = a.groupId.compareTo(b.groupId);
+      return byGroup != 0 ? byGroup : a.relativePath.compareTo(b.relativePath);
+    });
+    return DownloadedFileInventory(records);
+  }
+
+  /// 删除用户选中的下载副本；只处理账号目录内的普通文件，不跟随符号链接。
+  Future<DownloadedFileCleanupResult> removeFiles(
+    Iterable<DownloadedFileKey> keys,
+  ) {
+    final requested = keys.toSet();
+    if (requested.isEmpty) {
+      return Future.value(
+        const DownloadedFileCleanupResult(deletedFiles: 0, deletedBytes: 0),
+      );
+    }
+
+    return _serialize(() async {
+      final root = await _downloadsDirectory();
+      var deletedFiles = 0;
+      var deletedBytes = 0;
+      final failures = <String, String>{};
+      final groups = requested.map((key) => key.groupId).toSet();
+
+      for (final groupId in groups) {
+        if (!_validGroupId(groupId)) {
+          failures[groupId] = '无效的对话目录';
+          continue;
+        }
+        final entries = await _load(groupId);
+        final updated = Map<String, UfsFileEntry>.of(entries);
+        var indexChanged = false;
+        final groupKeys = requested.where((key) => key.groupId == groupId);
+
+        for (final key in groupKeys) {
+          final label = '$groupId/${key.relativePath}';
+          if (!_validRelativePath(key.relativePath)) {
+            failures[label] = '无效的文件路径';
+            continue;
+          }
+          final target = await _safeFile(root, groupId, key.relativePath);
+          if (target == null) {
+            final previousLength = updated.length;
+            updated.removeWhere(
+              (_, entry) =>
+                  groupRelativePath(entry.path, groupId) == key.relativePath,
+            );
+            indexChanged = updated.length != previousLength || indexChanged;
+            continue;
+          }
+
+          try {
+            final size = await target.length();
+            await target.delete();
+            deletedFiles++;
+            deletedBytes += size;
+            final previousLength = updated.length;
+            updated.removeWhere(
+              (_, entry) =>
+                  groupRelativePath(entry.path, groupId) == key.relativePath,
+            );
+            indexChanged = updated.length != previousLength || indexChanged;
+          } on Object catch (e) {
+            failures[label] = '删除失败：$e';
+          }
+        }
+
+        _entries[groupId] = updated;
+        if (indexChanged && !_unrecoverableIndexes.contains(groupId)) {
+          try {
+            await _writeIndex(root, groupId, updated);
+          } on Object catch (e) {
+            failures['$groupId/<索引>'] = '文件已删除，但索引更新失败：$e';
+          }
+        }
+      }
+
+      return DownloadedFileCleanupResult(
+        deletedFiles: deletedFiles,
+        deletedBytes: deletedBytes,
+        failures: failures,
+      );
+    });
+  }
+
+  bool _validRelativePath(String relativePath) =>
+      relativePath.isNotEmpty &&
+      relativePath.split('/').every(isValidPathSegment);
+
+  Future<File?> _safeFile(
+    Directory root,
+    String groupId,
+    String relativePath,
+  ) async {
+    final segments = relativePath.split('/');
+    var directory = Directory(_child(root, 'deliverables/$groupId').path);
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return null;
+    }
+    for (final segment in segments.take(segments.length - 1)) {
+      directory = Directory(_child(directory, segment).path);
+      if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        return null;
+      }
+    }
+    final target = File(_child(directory, segments.last).path);
+    if (await FileSystemEntity.type(target.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    return target;
   }
 
   /// 只读当前账号索引并核对远端版本；旧版无账号归属的缓存不自动复用。
