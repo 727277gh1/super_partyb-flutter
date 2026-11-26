@@ -590,7 +590,7 @@ void main() {
         filter: const SyncFilterConfig(),
       );
 
-      expect(downloader.calls.single.$2, 'W/"2"');
+      expect(downloader.calls.single.$2, 'W/"1"');
     });
   });
   group('同步热路径结构性开销（issue #67）', () {

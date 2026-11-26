@@ -1055,9 +1055,9 @@ class SyncEngine {
         // 这里用**入参 state**（而非阶段 2 的 `next`）判断 `contains`：状态
         // 是「本轮开始前」的事实，与并发无关。`presentLocally` 同理（阶段 1
         // 之前探的）。故判定结果是确定的，不受完成顺序影响。
-        final conditionalEtag =
-            (state.contains(relPath) && presentLocally.contains(relPath))
-            ? etag
+        // If-None-Match 描述本地已有版本，不能拿刚列出的远端新 ETag 冒充缓存。
+        final conditionalEtag = presentLocally.contains(relPath)
+            ? state.files[relPath]?.etag
             : null;
         try {
           final result = await downloader.download(

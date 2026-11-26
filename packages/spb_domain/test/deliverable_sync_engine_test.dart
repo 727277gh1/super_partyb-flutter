@@ -167,7 +167,7 @@ void main() {
         filter: permissiveFixture,
       );
 
-      expect(downloader.calls.single.$2, 'W/"1"');
+      expect(downloader.calls.single.$2, 'W/"0"');
     });
 
     test('状态里有记录但本地文件已被删 → 必须发无条件请求，文件重新落盘', () async {
@@ -535,10 +535,10 @@ void main() {
       expect(downloader.finished.first, 'id-b.md');
       expect(
         downloader.conditionalEtags['id-a.md'],
-        'W/"2"',
+        'W/"1"',
         reason: 'a.md 的 etag 来自本轮开始前的状态，不因 b.md 先完成而丢失',
       );
-      expect(downloader.conditionalEtags['id-b.md'], 'W/"9"');
+      expect(downloader.conditionalEtags['id-b.md'], 'W/"8"');
       expect(result.report.downloaded, 2);
     });
 
