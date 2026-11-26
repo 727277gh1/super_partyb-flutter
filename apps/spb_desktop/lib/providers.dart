@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -2803,6 +2804,37 @@ Future<int?> _readSinceDays(PreferencesStore prefs) async {
 
 // ==================== 交付物侧边栏 ====================
 
+/// 两个下载入口共用磁盘文件与下载记录，按账号隔离新下载。
+final downloadedFileStoreProvider = Provider<DownloadedFileStore>((ref) {
+  final userId = ref.watch(cachedUserIdProvider).value;
+  return DownloadedFileStore(
+    () async {
+      if (userId == null || userId.isEmpty) throw StateError('尚未确认下载归属');
+      final dir = await getApplicationSupportDirectory();
+      return Directory(
+        p.join(dir.path, 'downloads', base64Url.encode(utf8.encode(userId))),
+      );
+    },
+    legacyDownloadsDirectory: () async {
+      final dir = await getApplicationSupportDirectory();
+      return Directory(p.join(dir.path, 'downloads'));
+    },
+  );
+});
+
+/// 预加载本地路径，列表构建期间只查内存。
+final downloadedFilePathsProvider = FutureProvider.autoDispose
+    .family<Map<String, String>, String>((ref, groupId) async {
+      final store = ref.watch(downloadedFileStoreProvider);
+      final files = await store.merge(groupId, const []);
+      final paths = <String, String>{};
+      for (final file in files) {
+        final path = await store.localPath(groupId, file);
+        if (path != null) paths[file.id] = path;
+      }
+      return paths;
+    });
+
 /// 拉取当前 group 的 workspace 交付物清单（UFS `/api/files` 分页汇总）。
 ///
 /// ## 为什么分页拉全量而不是只拉一页
@@ -2825,83 +2857,58 @@ final groupDeliverablesProvider = FutureProvider.autoDispose
     .family<List<UfsFileEntry>, String>((ref, groupId) async {
       if (groupId.isEmpty) return const [];
       final ufs = ref.watch(ufsApiProvider);
+      final downloads = ref.watch(downloadedFileStoreProvider);
 
-      const pageSize = 100;
-      final all = <UfsFileEntry>[];
-      var page = 1;
-      // 上限防御：即使服务端 total 异常（例如恒大于已拉数），也不会无限循环。
-      // 单 group 的交付物远超 100 页（1 万条）在现实中不存在，触顶即停并记日志。
-      const maxPages = 100;
-      while (page <= maxPages) {
-        final res = await ufs.listFiles(
-          pathPrefix: '$workspaceGroupsPrefix$groupId',
-          page: page,
-          pageSize: pageSize,
-        );
-        all.addAll(res.items);
-        if (!res.hasMore(page: page, pageSize: pageSize)) break;
-        page++;
+      try {
+        const pageSize = 100;
+        final all = <UfsFileEntry>[];
+        var page = 1;
+        // 上限防御：即使服务端 total 异常（例如恒大于已拉数），也不会无限循环。
+        // 单 group 的交付物远超 100 页（1 万条）在现实中不存在，触顶即停并记日志。
+        const maxPages = 100;
+        while (page <= maxPages) {
+          final res = await ufs.listFiles(
+            pathPrefix: '$workspaceGroupsPrefix$groupId',
+            includeDeleted: true,
+            page: page,
+            pageSize: pageSize,
+          );
+          all.addAll(res.items);
+          if (!res.hasMore(page: page, pageSize: pageSize)) break;
+          page++;
+        }
+        if (page > maxPages) {
+          SpbLog.warn('交付物分页达到上限，可能未拉全', {
+            'group': groupId,
+            'pages': maxPages,
+            'count': all.length,
+          });
+        }
+        return await downloads.merge(groupId, all);
+      } on Object catch (e) {
+        final local = await downloads.merge(groupId, const []);
+        if (local.isEmpty) rethrow;
+        SpbLog.warn('交付物清单暂不可用，显示本地下载', {'error': '$e'});
+        return local;
       }
-      if (page > maxPages) {
-        SpbLog.warn('交付物分页达到上限，可能未拉全', {
-          'group': groupId,
-          'pages': maxPages,
-          'count': all.length,
-        });
-      }
-      return all;
     });
 
-/// 下载一个交付物到本地，返回**用户可见的落地路径**。
-///
-/// ## 落地布局：`downloads/deliverables/{groupId}/<group 内相对路径>`
-///
-/// ⚠️ **不是平铺**。修复前所有 group 的文件都写到同一个
-/// `downloads/deliverables/` 目录下，于是：
-///
-/// 1. 不同 group 的同名文件（每个 group 都有自己的 `README.md` /
-///    `reports/a.md`）**互相覆盖**——用户看到的是「下载完内容变了」；
-/// 2. 下载到 `reports/a.md` 时会被压成 `a.md`，丢失目录结构，而交付物面板
-///    里显示的是树形路径；
-/// 3. 下载完用户去文件管理器里根本分不清哪个文件属于哪个对话。
-///
-/// 现在保留两段：`{groupId}/` + group 内相对路径，与同步链路的 workspace
-/// 布局（`{gid}/reports/a.md`）**形状一致**——同一个文件无论走同步还是走
-/// 手动下载，相对位置相同，用户只需记一种布局。
-///
-/// ## 为什么落到应用支持目录而不是弹保存对话框
-///
-/// 与 `_ensureAgentFileLocal`（时间线内联卡）同一取舍：保存对话框需要额外的
-/// 平台插件与权限面，而侧边栏的「打开 / 定位」只需要一个稳定的本地路径。
-/// 落盘目录用 `downloads/deliverables/`，与时间线的 `downloads/agent/` 隔离
-/// ——后者会被清理计划动，用户手动下载的不能被带上（与同步目录也隔离）。
-///
-/// ## 路径穿越防御
-///
-/// UFS 的 `path` 是**服务端可控输入**。相对路径由 `groupRelativePath` /
-/// `workspaceRelativePath` 生成（`spb_domain`，含段级校验：空段 / `.` / `..` /
-/// `\` / NUL 一律拒绝），并再 `p.join` 一次确保没有逃出目标目录。
-/// 生成不了安全相对路径时**退化为单文件名**（`p.basename`），而不是报错
-/// ——文件还是能拿到，只是没有目录结构。
+/// 下载交付物并持久化记录；显式下载仍可取得远端最新内容。
+/// 时间线与面板统一写入账号下载目录，保留 `{groupId}/<相对路径>`。
 final downloadDeliverableProvider = Provider<DownloadDeliverable>((ref) {
   return (UfsFileEntry file) async {
-    final ufs = ref.read(ufsApiProvider);
-    final res = await ufs.download(file.id);
-    // 304 或空正文：内容未变/无内容，不覆盖本地（对齐同步链路的语义）。
-    if (res.notModified || res.bytes == null || res.bytes!.isEmpty) {
-      return '';
+    final rel = workspaceRelativePath(file.path);
+    if (rel == null || file.id.isEmpty || file.isDirectory || file.isDeleted) {
+      throw ArgumentError('无效的交付物下载路径');
     }
-    final dir = await getApplicationSupportDirectory();
-    final root = Directory(p.join(dir.path, 'downloads', 'deliverables'));
-    // 相对路径的口径在领域层（`spb_domain`，与移动端逐条同构、可无头单测）。
-    final rel = deliverableDownloadRelPath(file);
-    final target = Directory(p.join(root.path, p.dirname(rel)));
-    if (!await target.exists()) {
-      await target.create(recursive: true);
-    }
-    final out = p.join(root.path, rel);
-    await File(out).writeAsBytes(res.bytes!, flush: true);
-    return out;
+    final groupId = rel.split('/').first;
+    final store = ref.read(downloadedFileStoreProvider);
+    final res = await ref.read(ufsApiProvider).download(file.id);
+    if (res.notModified || res.bytes == null) return '';
+    final path = await store.save(groupId, file, res.bytes!);
+    ref.invalidate(groupDeliverablesProvider(groupId));
+    ref.invalidate(downloadedFilePathsProvider(groupId));
+    return path;
   };
 });
 
@@ -3090,16 +3097,16 @@ Map<String, GroupFileSummary> groupFileSummariesFromStates({
 final resolveLocalDeliverableProvider = Provider.autoDispose
     .family<ResolveLocalDeliverable, String>((ref, groupId) {
       final index = ref.watch(deliverableLocalIndexProvider(groupId)).value;
-      if (index == null || !index.hasRoot) {
-        return (UfsFileEntry file) => null;
-      }
-      final root = index.localRoot!;
+      final downloads = ref.watch(downloadedFilePathsProvider(groupId)).value;
       return (UfsFileEntry file) {
-        final rel = index.relativePathOf(groupId, file.path);
-        if (rel == null) return null;
-        // 拼接用 path 包的 join：Windows 上才会得到反斜杠分隔的路径。
-        final abs = p.join(root, rel);
-        return File(abs).existsSync() ? abs : null;
+        if (index != null && index.hasRoot) {
+          final rel = index.relativePathOf(groupId, file.path);
+          if (rel != null) {
+            final path = p.join(index.localRoot!, rel);
+            if (File(path).existsSync()) return path;
+          }
+        }
+        return downloads?[file.id];
       };
     });
 

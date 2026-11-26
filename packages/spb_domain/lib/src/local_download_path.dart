@@ -106,6 +106,20 @@ String agentFileDownloadRelPath(AgentFileItem file, String groupId) {
   return gid == null ? safe.join('/') : '$gid/${safe.join('/')}';
 }
 
+/// 下载记录与 UFS 清单共用文件身份，使时间线下载能出现在交付物树中。
+UfsFileEntry agentFileDownloadEntry(AgentFileItem file, String groupId) =>
+    UfsFileEntry(
+      id: file.ufsFileId ?? '',
+      path: '$workspaceGroupsPrefix${agentFileDownloadRelPath(file, groupId)}/',
+      name: file.fileName,
+      size: file.sizeBytes ?? 0,
+      mimeType: file.mimeType,
+      createdAt: file.createdAt,
+      updatedAt: file.modifiedAt ?? file.createdAt,
+      deletedAt: file.deletedAt,
+      metadata: {'nice_name': file.displayName},
+    );
+
 /// 取最后一段作文件名，并保证结果可用（空 / 非法时回落到 [orElse]）。
 ///
 /// `p.basename` 在纯 Dart 包里可用，但这里手写更直白：只需要按 `/` 与 `\`

@@ -1507,8 +1507,10 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
             groupId: widget.groupId,
             // 弹层自带拖拽条，面板标题会与它重复；只保留工具条（刷新 + 计数）。
             title: '',
-            loadFiles: () =>
-                ref.read(groupDeliverablesProvider(widget.groupId).future),
+            loadFiles: () => Future.microtask(
+              () =>
+                  ref.refresh(groupDeliverablesProvider(widget.groupId).future),
+            ),
             onDownload: (file) => ref.read(downloadDeliverableProvider)(file),
             // 应用内预览（与时间线卡片同一套能力）：交付物弹层以前只能
             // 「下载 / 跳系统程序」，而移动端只有下载——看一眼产出得先落盘
@@ -2912,22 +2914,16 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
 
   /// 下载 agent 文件产物到本地（复用桌面端的语义，详见桌面 router）。
   ///
-  /// 布局同样是 `downloads/agent/{groupId}/<group 内相对路径>`——不同对话的
-  /// 同名交付物不会互相覆盖。
+  /// 与交付物面板共用账号下载目录，成功后刷新当前面板。
   Future<void> _downloadAgentFile(AgentFileItem file, String userId) async {
-    final fileId = file.ufsFileId;
-    if (fileId == null || fileId.isEmpty || file.isDeleted) return;
-    final ufs = ref.read(ufsApiProvider);
-    final res = await ufs.download(fileId);
-    if (res.notModified || res.bytes == null || res.bytes!.isEmpty) return;
-    final dir = await getApplicationSupportDirectory();
-    final root = Directory(p.join(dir.path, 'downloads', 'agent'));
-    final rel = agentFileDownloadRelPath(file, widget.groupId);
-    final target = Directory(p.join(root.path, p.dirname(rel)));
-    if (!await target.exists()) {
-      await target.create(recursive: true);
+    final id = file.ufsFileId;
+    if (id == null || id.isEmpty || file.isDeleted) return;
+    final path = await ref.read(downloadDeliverableProvider)(
+      agentFileDownloadEntry(file, widget.groupId),
+    );
+    if (path.isNotEmpty && mounted) {
+      setState(() => _deliverablesReloadToken++);
     }
-    await File(p.join(root.path, rel)).writeAsBytes(res.bytes!, flush: true);
   }
 
   /// 预览能力打包（时间线卡片 / 交付物弹层**共用同一份**）。
@@ -2958,16 +2954,25 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {
     final fileId = file.ufsFileId;
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+    final local = await _readLocalAgentFile(file);
+    if (local != null) return local;
     return ref.read(ufsApiProvider).thumbnail(fileId);
   }
 
-  /// 取文件**原始字节**供预览。与桌面端同名方法同源（不落盘、用原图非缩略图）。
+  /// 预览先读已下载的副本；本地不可读时再请求远端，不为预览额外落盘。
   Future<List<int>?> _loadAgentFileBytes(AgentFileItem file) async {
     final fileId = file.ufsFileId;
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+    final local = await _readLocalAgentFile(file);
+    if (local != null) return local;
     final res = await ref.read(ufsApiProvider).download(fileId);
     if (res.notModified || res.bytes == null || res.bytes!.isEmpty) return null;
     return res.bytes;
+  }
+
+  Future<List<int>?> _readLocalAgentFile(AgentFileItem file) async {
+    final entry = agentFileDownloadEntry(file, widget.groupId);
+    return ref.read(downloadedFileStoreProvider).read(widget.groupId, entry);
   }
 
   /// 在高德地图打开一个地点（map spec 的地点行，issue #12）。

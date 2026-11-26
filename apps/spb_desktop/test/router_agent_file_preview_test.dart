@@ -1,8 +1,12 @@
+import 'dart:io';
+import 'dart:convert' show utf8;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http_mock_adapter/http_mock_adapter.dart';
 
 import 'package:spb_features/spb_features.dart';
+import 'package:spb_data/spb_data.dart';
 
 import 'package:spb_desktop/router.dart';
 
@@ -18,7 +22,11 @@ import 'support/desktop_harness.dart';
 void main() {
   const groupId = 'grp_prev';
 
-  Future<TestHarness> pumpInChat(WidgetTester tester) async {
+  Future<TestHarness> pumpInChat(
+    WidgetTester tester, {
+    DownloadedFileStore? downloadedFileStore,
+    FakeUfsApi? ufsApi,
+  }) async {
     tester.view.physicalSize = const Size(1280, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() {
@@ -30,6 +38,8 @@ void main() {
     final h = await pumpApp(
       tester,
       sseClient: sse,
+      downloadedFileStore: downloadedFileStore,
+      ufsApi: ufsApi,
       beforePump: (DioAdapter adapter) {
         adapter.onGet(
           '/chat/groups/$groupId',
@@ -100,6 +110,61 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     return h;
   }
+
+  testWidgets('对话流下载进入交付面板，两个入口预览都优先读本地', (tester) async {
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('spb_preview_download_'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final store = (await tester.runAsync(
+      () async => DownloadedFileStore(() async => root),
+    ))!;
+    final ufs = FakeUfsApi()..bytes = utf8.encode('downloaded content');
+    await pumpInChat(tester, downloadedFileStore: store, ufsApi: ufs);
+
+    final card = tester.widget<AgentFileCard>(find.byType(AgentFileCard));
+    await tester.runAsync(() => card.onDownload!(card.file));
+    await tester.pumpAndSettle();
+    expect(ufs.downloadCalls, ['file_prev']);
+    final chat = tester.widget<ConversationPage>(find.byType(ConversationPage));
+    final content = await tester.runAsync(
+      () => chat.onPreviewAgentFile!.loadBytes!(card.file),
+    );
+    expect(utf8.decode(content!), 'downloaded content');
+    expect(ufs.downloadCalls, ['file_prev']);
+
+    // 远端清单为空，面板仍能从已落盘记录补齐文件。
+    await tester.tap(find.byKey(const ValueKey('toggle-deliverables')));
+    await tester.pump();
+    final panel = tester.widget<GroupDeliverablesPanel>(
+      find.byType(GroupDeliverablesPanel),
+    );
+    // 真实文件 IO 在 runAsync 中推进，provider 通知仍由测试帧消费。
+    final artifact = find.byKey(
+      const ValueKey('deliverable-preview-out/note.txt'),
+    );
+    for (
+      var attempt = 0;
+      attempt < 20 && artifact.evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(ufs.entries, isEmpty);
+    expect(
+      find.byKey(const ValueKey('deliverable-preview-out/note.txt')),
+      findsOneWidget,
+    );
+    final panelContent = await tester.runAsync(
+      () => panel.onPreview!.loadBytes!(card.file),
+    );
+    expect(utf8.decode(panelContent!), 'downloaded content');
+    expect(ufs.downloadCalls, ['file_prev']);
+  });
 
   Future<void> openPreview(WidgetTester tester) async {
     final button = find.byKey(const ValueKey('agent-file-preview'));

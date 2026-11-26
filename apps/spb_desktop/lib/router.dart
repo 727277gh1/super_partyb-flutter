@@ -1987,15 +1987,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       // ——这正是 issue #6 要求的「菜单不出现，而不是出现后失败」。
       onOpenAgentFile: (file) => _openAgentFile(file),
       onRevealAgentFile: (file) => _revealAgentFile(file),
-      // 文件预览（text / image / external 三类）。取数与「打开本地副本」
-      // 走**不同**的链路：
-      // - `loadBytes` 取**原始字节**（text 解码 / image 渲染），复用
-      //   `UfsApi.download`，**不落盘**（预览是看内容，不是拿文件）；
-      // - `openExternal` 拼 UFS 预览页 URL 并交给系统浏览器。
-      //
-      // 两者都不复用 `_ensureAgentFileLocal`：那条链路会写盘（为了给
-      // `xdg-open` 一个真实路径），而预览不应该在用户只是「看一眼」时
-      // 往磁盘上留副本。
+      // 预览优先读取已同步 / 已下载的本地副本，不可用时再访问 UFS。
       onPreviewAgentFile: _agentFilePreviewCallbacks(),
       // 打开 Markdown 回复里的链接。
       //
@@ -2193,8 +2185,10 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
                           title: '',
                           // 用 provider 取数：注入的是**不带参数的取数函数**，
                           // groupId 已由面板自己传入。
-                          loadFiles: () => ref.read(
-                            groupDeliverablesProvider(widget.groupId).future,
+                          loadFiles: () => Future.microtask(
+                            () => ref.refresh(
+                              groupDeliverablesProvider(widget.groupId).future,
+                            ),
                           ),
                           onDownload: (file) =>
                               ref.read(downloadDeliverableProvider)(file),
@@ -2887,11 +2881,16 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       a.length == b.length && a.containsAll(b);
 
   /// 下载 agent 文件产物到本地（时间线卡片的「下载」按钮）。
-  //
-  // 落地路径由 [_ensureAgentFileLocal] 决定；本方法只丢掉路径（用户点「下载」
-  // 后自己去找文件，与打开/定位不同）。
+  /// 与交付物面板共用下载入口，成功后刷新当前面板。
   Future<void> _downloadAgentFile(AgentFileItem file, String userId) async {
-    await _ensureAgentFileLocal(file);
+    final id = file.ufsFileId;
+    if (id == null || id.isEmpty || file.isDeleted) return;
+    final path = await ref.read(downloadDeliverableProvider)(
+      agentFileDownloadEntry(file, widget.groupId),
+    );
+    if (path.isNotEmpty && mounted) {
+      setState(() => _deliverablesReloadToken++);
+    }
   }
 
   /// 用默认程序打开 agent 文件；本地没有则先下载再打开。
@@ -2919,55 +2918,30 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     return ref.read(desktopCapabilitiesProvider).revealPath(path);
   }
 
-  /// 确保文件已在本地，返回其绝对路径；不可用（无 id / 已删除 / 无字节）返回 null。
-  ///
-  /// ## 为什么每次都重新下载而不缓存路径
-  ///
-  /// 卡片是**无状态透传**的（不持有本地路径），且落地目录可能被清理计划动。
-  /// 每次重拉由服务端 etag/304 与本地小文件写盘兑底，换来的是「不缓存就不会
-  /// 指向一个已被删掉的位置」（与 `resolveLocalDeliverableProvider` 校验
-  /// `existsSync` 同一理由）。
-  ///
-  /// ## 落地布局：`downloads/agent/{groupId}/<group 内相对路径>`
-  ///
-  /// ⚠️ **不是平铺**。修复前所有文件都写到 `downloads/agent/<文件名>`，于是
-  /// 不同对话的同名交付物（每个对话都有 `QWEN.md` / `README.md`）**互相
-  /// 覆盖**，而且文件与对话的对应关系在磁盘上完全消失——用户点「定位」
-  /// 后看到的是一个分不清属于哪个对话的文件。
-  ///
-  /// 用 [AgentFileItem.relativePath]（已归一化、已剥掉 workspace 前缀）作
-  /// 子路径，保留目录结构；与同步链路 / 交付物面板下载**同一个形状**
-  /// （`{gid}/reports/a.md`），用户只需记一种布局。
-  ///
-  /// 具体口径在领域层（`agentFileDownloadRelPath`，纯函数、可无头单测）——
-  /// 与移动端共用同一份，避免「桌面端改了移动端没改」。段级校验（穿越防御）
-  /// 与退化规则见该函数的文档。
+  /// 打开 / 定位与下载共用记录，已有本地副本时不再重复请求。
   Future<String?> _ensureAgentFileLocal(AgentFileItem file) async {
-    final fileId = file.ufsFileId;
-    if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
-    final ufs = ref.read(ufsApiProvider);
-    final res = await ufs.download(fileId);
-    if (res.notModified || res.bytes == null || res.bytes!.isEmpty) return null;
-    final dir = await getApplicationSupportDirectory();
-    final root = Directory(p.join(dir.path, 'downloads', 'agent'));
-
-    final rel = _agentFileRelPath(file);
-    final target = Directory(p.join(root.path, p.dirname(rel)));
-    if (!await target.exists()) {
-      await target.create(recursive: true);
-    }
-    final out = p.join(root.path, rel);
-    await File(out).writeAsBytes(res.bytes!, flush: true);
-    return out;
+    final id = file.ufsFileId;
+    if (id == null || id.isEmpty || file.isDeleted) return null;
+    final entry = agentFileDownloadEntry(file, widget.groupId);
+    final synced = await _syncedAgentFilePath(entry);
+    if (synced != null) return synced;
+    final existing = await ref
+        .read(downloadedFileStoreProvider)
+        .localPath(widget.groupId, entry);
+    if (existing != null) return existing;
+    final path = await ref.read(downloadDeliverableProvider)(entry);
+    return path.isEmpty ? null : path;
   }
 
-  /// 时间线交付物在下载目录内的相对路径：`{groupId}/<relativePath>`。
-  ///
-  /// 口径在领域层（`agentFileDownloadRelPath`，纯函数、可无头单测）——
-  /// 两端的下载链路共用同一份，避免「桌面端改了移动端没改」的漂移。
-  /// 段级校验（穿越防御）与退化规则见该函数的文档。
-  String _agentFileRelPath(AgentFileItem file) =>
-      agentFileDownloadRelPath(file, widget.groupId);
+  Future<String?> _syncedAgentFilePath(UfsFileEntry entry) async {
+    final index = await ref.read(
+      deliverableLocalIndexProvider(widget.groupId).future,
+    );
+    final rel = index.relativePathOf(widget.groupId, entry.path);
+    if (!index.hasRoot || rel == null) return null;
+    final path = p.join(index.localRoot!, rel);
+    return await File(path).exists() ? path : null;
+  }
 
   /// 预览能力打包（时间线卡片 / 交付物侧栏**共用同一份**）。
   ///
@@ -3000,29 +2974,35 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {
     final fileId = file.ufsFileId;
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+    final local = await _readLocalAgentFile(file);
+    if (local != null) return local;
     return ref.read(ufsApiProvider).thumbnail(fileId);
   }
 
-  /// 取文件**原始字节**供预览（text 解码 / image 渲染）。
-  //
-  // ## 为什么不复用 `_loadAgentFileThumbnail`
-  //
-  // 缩略图是 256px 的小图，是给**列表内联**用的；把它放大到全屏对话框会糊。
-  // 预览是用户主动点开的单文件，要用原图。
-  //
-  // ## 为什么走 `download` 而 `_ensureAgentFileLocal`
-  //
-  // 后者会写盘（为了给系统「打开」一个真实路径）。预览只是看一眼，不应该
-  // 在用户没要求时往磁盘留副本。`download` 直接返回内存字节。
-  //
-  // 返回 null = 取不到（无 id / 已删除 / 304 / 空字节），由对话框退化为
-  // 「未能取到文件内容」提示。
+  /// 预览先读已下载的副本；本地不可读时再请求远端，不为预览额外落盘。
   Future<List<int>?> _loadAgentFileBytes(AgentFileItem file) async {
     final fileId = file.ufsFileId;
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+    final local = await _readLocalAgentFile(file);
+    if (local != null) return local;
     final res = await ref.read(ufsApiProvider).download(fileId);
     if (res.notModified || res.bytes == null || res.bytes!.isEmpty) return null;
     return res.bytes;
+  }
+
+  Future<List<int>?> _readLocalAgentFile(AgentFileItem file) async {
+    final entry = agentFileDownloadEntry(file, widget.groupId);
+    final downloaded = await ref
+        .read(downloadedFileStoreProvider)
+        .read(widget.groupId, entry);
+    if (downloaded != null) return downloaded;
+    try {
+      final path = await _syncedAgentFilePath(entry);
+      if (path != null) return await File(path).readAsBytes();
+    } on Object catch (e) {
+      SpbLog.debug('同步副本不可读，回退远端', {'error': '$e'});
+    }
+    return null;
   }
 
   /// 在系统浏览器中打开该文件的预览面（external 类的唯一出路）。

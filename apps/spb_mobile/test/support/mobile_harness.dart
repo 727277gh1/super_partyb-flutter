@@ -200,6 +200,7 @@ Future<TestHarness> pumpApp(
   /// UFS API（交付物弹层用）。默认不 override：弹层默认不打开，用不到的用例
   /// 不应被它拖慢（同桌面端同名参数的理由）。
   UfsApi? ufsApi,
+  DownloadedFileStore? downloadedFileStore,
 
   /// 本地通知发送桩（issue #21）。默认 [NoopNotificationSink]。
   ///
@@ -358,6 +359,9 @@ Future<TestHarness> pumpApp(
       // 见 `loadAgents` 参数的说明：不 override 会留下未结算的 Timer。
       loadAgentsProvider.overrideWithValue(
         loadAgents ?? () async => const <Agent>[],
+      ),
+      downloadedFileStoreProvider.overrideWithValue(
+        downloadedFileStore ?? FakeDownloadedFileStore(),
       ),
       if (ufsApi != null) ufsApiProvider.overrideWithValue(ufsApi),
     ],
@@ -566,4 +570,21 @@ class RecordingNotificationSink implements NotificationSink {
   }
 
   final cancelled = <String>[];
+}
+
+/// 默认不触发真实文件 IO；需要验证落盘的用例显式注入真实 store。
+class FakeDownloadedFileStore extends DownloadedFileStore {
+  FakeDownloadedFileStore() : super(() async => throw UnimplementedError());
+
+  @override
+  Future<String?> localPath(String groupId, UfsFileEntry file) async => null;
+
+  @override
+  Future<List<int>?> read(String groupId, UfsFileEntry file) async => null;
+
+  @override
+  Future<List<UfsFileEntry>> merge(
+    String groupId,
+    List<UfsFileEntry> remote,
+  ) async => remote;
 }

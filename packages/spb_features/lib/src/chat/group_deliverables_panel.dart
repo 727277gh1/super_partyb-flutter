@@ -8,7 +8,7 @@ import 'package:spb_ui/spb_ui.dart';
 
 import 'agent_file_preview.dart';
 
-/// 加载当前 group 的交付物清单（UFS `/api/files?path_prefix=…` 的分页汇总）。
+/// 加载当前 group 的交付物清单（远端分页汇总，并补入本地下载记录）。
 ///
 /// 由 app 装配层实现：它持有 Riverpod provider、拼接 `groupId`、做分页。
 /// 页面本身**不**依赖 `spb_api`——与 `AgentFileCard` / `ConversationPage`
@@ -42,11 +42,11 @@ typedef OpenLocalDeliverable = Future<bool> Function(String path);
 /// 在系统文件管理器中定位已下载文件。返回是否成功发起。
 typedef RevealLocalDeliverable = Future<bool> Function(String path);
 
-/// 查询某个交付物**在同步目录里的本地绝对路径**（未同步返回 null）。
+/// 查询某个交付物的本地绝对路径（同步目录或已持久化的下载记录）。
 ///
 /// 与 [DownloadDeliverable] 的区别是「这份文件从哪来」：
 /// - [DownloadDeliverable]：用户点「下载」，把远端内容拉到应用目录；
-/// - 本回调：**只查询**，回答「交付物同步是否已经把这文件放到用户选的目录里了」。
+/// - 本回调：**只查询**同步索引与已加载的下载记录，不触发下载。
 ///
 /// 由 app 装配层实现（它持有同步状态库与同步目录），页面本身不碰存储。
 typedef ResolveLocalDeliverable = String? Function(UfsFileEntry file);
@@ -57,10 +57,10 @@ typedef ResolveLocalDeliverable = String? Function(UfsFileEntry file);
 ///
 /// - 时间线里的 [AgentFileCard] 是 **事件日志**：「agent 刚在第 N 轮产出了
 ///   spec.md」。带时间上下文，在对话流里可追溯。
-/// - 本面板是 **当前权威快照**：「这个 group 现在 workspace 里有哪些文件」，
+/// - 本面板汇总当前 workspace 清单与本地下载记录：「这个 group 有哪些文件」，
 ///   按目录树组织，可浏览、可批量操作。
 /// - 两者的数据源不同：内联卡来自 SSE `agent.file.*` 事件归约（增量投影），
-///   本面板来自 UFS `/api/files`（全量清单）。**保留两者**——删内联卡会丢失
+///   本面板由 app 汇总 UFS `/api/files` 与下载记录。**保留两者**——删内联卡会丢失
 ///   「什么时候产生的」这条维度（与 webapp `WorkbenchGroupDocsPanel` 与时间线
 ///   文件卡并存的理由一致）。
 ///
@@ -76,7 +76,7 @@ typedef ResolveLocalDeliverable = String? Function(UfsFileEntry file);
 /// 远端文件没有本地路径，无法交给系统默认程序或文件管理器。本面板按**优先级**
 /// 取两者之一：
 ///
-/// 1. [resolveLocalPath]（交付物**同步**索引）：**已同步则直接打开**——用户若
+/// 1. [resolveLocalPath]（同步索引与持久化下载记录）：有本地副本则直接打开——用户若
 ///    已把该 group 同步到本地目录，文件早就在磁盘上了，不必再下载一次；
 /// 2. [onDownload] 的落地路径（用户在本面板里点过「下载」）。
 ///

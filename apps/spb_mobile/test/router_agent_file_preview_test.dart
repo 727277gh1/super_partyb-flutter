@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:convert' show utf8;
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -5,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http_mock_adapter/http_mock_adapter.dart';
 
 import 'package:spb_features/spb_features.dart';
+import 'package:spb_data/spb_data.dart';
+import 'package:spb_domain/spb_domain.dart';
 
 import 'package:spb_mobile/router.dart';
 
@@ -30,11 +35,17 @@ void main() {
   const groupId = 'grp_prev';
 
   /// 进入对话页并推一张文件卡（预览入口靠它出现）。
-  Future<TestHarness> pumpInChat(WidgetTester tester) async {
+  Future<TestHarness> pumpInChat(
+    WidgetTester tester, {
+    DownloadedFileStore? downloadedFileStore,
+    FakeUfsApi? ufsApi,
+  }) async {
     final sse = FakeSseClient();
     final h = await pumpApp(
       tester,
       sseClient: sse,
+      downloadedFileStore: downloadedFileStore,
+      ufsApi: ufsApi,
       beforePump: (DioAdapter adapter) {
         adapter.onGet(
           '/chat/groups/$groupId',
@@ -111,6 +122,61 @@ void main() {
   }
 
   /// 点文件卡的预览按钮并等页面就位。
+  testWidgets('对话流下载进入交付面板，两个入口预览都优先读本地', (tester) async {
+    final root = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('spb_preview_download_'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final store = (await tester.runAsync(
+      () async => DownloadedFileStore(() async => root),
+    ))!;
+    final ufs = FakeUfsApi()..bytes = utf8.encode('downloaded content');
+    await pumpInChat(tester, downloadedFileStore: store, ufsApi: ufs);
+
+    final card = tester.widget<AgentFileCard>(find.byType(AgentFileCard));
+    await tester.runAsync(() => card.onDownload!(card.file));
+    await tester.pumpAndSettle();
+    expect(ufs.downloadCalls, ['file_prev']);
+    final chat = tester.widget<ConversationPage>(find.byType(ConversationPage));
+    final content = await tester.runAsync(
+      () => chat.onPreviewAgentFile!.loadBytes!(card.file),
+    );
+    expect(utf8.decode(content!), 'downloaded content');
+    expect(ufs.downloadCalls, ['file_prev']);
+
+    // 远端清单为空，面板仍能从已落盘记录补齐文件。
+    await tester.tap(find.byKey(const ValueKey('open-group-deliverables')));
+    await tester.pump();
+    final panel = tester.widget<GroupDeliverablesPanel>(
+      find.byType(GroupDeliverablesPanel),
+    );
+    final files = (await tester.runAsync(panel.loadFiles))!;
+    await tester.pumpAndSettle();
+    expect(files.map((file) => file.id), ['file_prev']);
+    expect(
+      find.byKey(const ValueKey('deliverable-preview-out/note.txt')),
+      findsOneWidget,
+    );
+    final panelContent = await tester.runAsync(
+      () => panel.onPreview!.loadBytes!(card.file),
+    );
+    expect(utf8.decode(panelContent!), 'downloaded content');
+    expect(ufs.downloadCalls, ['file_prev']);
+
+    // 删除本地副本后预览自动回退远端，不能被过期路径卡住。
+    final entry = agentFileDownloadEntry(card.file, groupId);
+    await tester.runAsync(() async {
+      final path = await store.localPath(groupId, entry);
+      await File(path!).delete();
+    });
+    ufs.bytes = utf8.encode('remote fallback');
+    final fallback = await tester.runAsync(
+      () => panel.onPreview!.loadBytes!(card.file),
+    );
+    expect(utf8.decode(fallback!), 'remote fallback');
+    expect(ufs.downloadCalls, ['file_prev', 'file_prev']);
+  });
+
   Future<void> openPreview(WidgetTester tester) async {
     final button = find.byKey(const ValueKey('agent-file-preview'));
     expect(button, findsOneWidget, reason: '文件卡必须渲染预览入口');

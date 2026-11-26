@@ -276,6 +276,7 @@ Future<TestHarness> pumpApp(
   /// UFS API（交付物侧边栏用）。默认不 override：侧边栏默认不展开，
   /// 用不到的用例不应被它拖慢。
   UfsApi? ufsApi,
+  DownloadedFileStore? downloadedFileStore,
 
   /// 进入对话时的同步判定（可注入）。默认「无需同步」。
   ///
@@ -491,6 +492,9 @@ Future<TestHarness> pumpApp(
               groupId: groupId,
               need: GroupSyncNeed.unknown,
             ),
+      ),
+      downloadedFileStoreProvider.overrideWithValue(
+        downloadedFileStore ?? FakeDownloadedFileStore(),
       ),
       if (ufsApi != null) ufsApiProvider.overrideWithValue(ufsApi),
       notificationStateStoreProvider.overrideWithValue(notificationState),
@@ -882,4 +886,21 @@ class NoopAutoSyncScheduler implements AutoSyncScheduler {
     disposeCalls++;
     _applied = false;
   }
+}
+
+/// 默认不触发真实文件 IO；需要验证落盘的用例显式注入真实 store。
+class FakeDownloadedFileStore extends DownloadedFileStore {
+  FakeDownloadedFileStore() : super(() async => throw UnimplementedError());
+
+  @override
+  Future<String?> localPath(String groupId, UfsFileEntry file) async => null;
+
+  @override
+  Future<List<int>?> read(String groupId, UfsFileEntry file) async => null;
+
+  @override
+  Future<List<UfsFileEntry>> merge(
+    String groupId,
+    List<UfsFileEntry> remote,
+  ) async => remote;
 }
