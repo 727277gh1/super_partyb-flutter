@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -2923,7 +2924,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     final id = file.ufsFileId;
     if (id == null || id.isEmpty || file.isDeleted) return null;
     final entry = agentFileDownloadEntry(file, widget.groupId);
-    final synced = await _syncedAgentFilePath(entry);
+    final synced = await _syncedAgentFilePath(file, entry);
     if (synced != null) return synced;
     final existing = await ref
         .read(downloadedFileStoreProvider)
@@ -2933,13 +2934,41 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     return path.isEmpty ? null : path;
   }
 
-  Future<String?> _syncedAgentFilePath(UfsFileEntry entry) async {
+  Future<String?> _syncedAgentFilePath(
+    AgentFileItem file,
+    UfsFileEntry entry,
+  ) async {
     final index = await ref.read(
       deliverableLocalIndexProvider(widget.groupId).future,
     );
-    final rel = index.relativePathOf(widget.groupId, entry.path);
-    if (!index.hasRoot || rel == null) return null;
-    final path = p.join(index.localRoot!, rel);
+    if (!index.hasRoot) return null;
+    final workspaceRel = resolveLocalDeliverablePath(
+      index.workspace,
+      widget.groupId,
+      entry.path,
+    );
+    if (workspaceRel != null &&
+        syncedFileMatchesAgentRevision(
+          index.workspace.files[workspaceRel]!,
+          file,
+        )) {
+      final path = p.join(index.localRoot!, workspaceRel);
+      if (await File(path).exists()) return path;
+    }
+    final singleRel = resolveLocalDeliverablePath(
+      index.singleGroup,
+      widget.groupId,
+      entry.path,
+      layout: DeliverableSyncLayout.singleGroup,
+    );
+    if (singleRel == null ||
+        !syncedFileMatchesAgentRevision(
+          index.singleGroup.files[singleRel]!,
+          file,
+        )) {
+      return null;
+    }
+    final path = p.join(index.localRoot!, singleRel);
     return await File(path).exists() ? path : null;
   }
 
@@ -2974,8 +3003,6 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {
     final fileId = file.ufsFileId;
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
-    final local = await _readLocalAgentFile(file);
-    if (local != null) return local;
     return ref.read(ufsApiProvider).thumbnail(fileId);
   }
 
@@ -2985,24 +3012,44 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
     final local = await _readLocalAgentFile(file);
     if (local != null) return local;
-    final res = await ref.read(ufsApiProvider).download(fileId);
-    if (res.notModified || res.bytes == null || res.bytes!.isEmpty) return null;
-    return res.bytes;
+    return _loadInlinePreviewFromUfs(fileId);
+  }
+
+  Future<List<int>?> _loadInlinePreviewFromUfs(String fileId) async {
+    final res = await ref.read(ufsApiProvider).downloadStream(fileId);
+    if (res.notModified) return null;
+    final builder = BytesBuilder(copy: false);
+    var size = 0;
+    await for (final chunk in res.bytes) {
+      if (size + chunk.length > kMaxInlinePreviewBytes) return null;
+      size += chunk.length;
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   Future<List<int>?> _readLocalAgentFile(AgentFileItem file) async {
     final entry = agentFileDownloadEntry(file, widget.groupId);
-    final downloaded = await ref
-        .read(downloadedFileStoreProvider)
-        .read(widget.groupId, entry);
-    if (downloaded != null) return downloaded;
+    final path = await _localAgentFilePath(file, entry);
+    if (path == null) return null;
+    final local = File(path);
+    if (await local.length() > kMaxInlinePreviewBytes) return null;
+    return local.readAsBytes();
+  }
+
+  Future<String?> _localAgentFilePath(
+    AgentFileItem file,
+    UfsFileEntry entry,
+  ) async {
     try {
-      final path = await _syncedAgentFilePath(entry);
-      if (path != null) return await File(path).readAsBytes();
+      final synced = await _syncedAgentFilePath(file, entry);
+      if (synced != null) return synced;
     } on Object catch (e) {
-      SpbLog.debug('同步副本不可读，回退远端', {'error': '$e'});
+      SpbLog.debug('读取同步副本路径失败', {'error': '$e'});
     }
-    return null;
+    return ref
+        .read(downloadedFileStoreProvider)
+        .localPath(widget.groupId, entry);
   }
 
   /// 在系统浏览器中打开该文件的预览面（external 类的唯一出路）。
@@ -3043,8 +3090,21 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   Future<bool> _openAgentFileExternal(AgentFileItem file) async {
     final fileId = file.ufsFileId;
     if (fileId == null || fileId.isEmpty || file.isDeleted) return false;
-    final url = await _agentFilePreviewUrl(file, fileId);
     try {
+      final channel = resolveExternalPreviewChannel(
+        mimeType: file.mimeType,
+        fileName: file.relativePath.isEmpty ? file.fileName : file.relativePath,
+      );
+      // HTML/SVG 是主动内容，继续使用隔离的预览域；其它外部类型优先打开本地副本。
+      if (channel != ExternalPreviewChannel.htmlSession) {
+        final entry = agentFileDownloadEntry(file, widget.groupId);
+        final path = await _localAgentFilePath(file, entry);
+        if (path != null &&
+            await ref.read(desktopCapabilitiesProvider).openFile(path)) {
+          return true;
+        }
+      }
+      final url = await _agentFilePreviewUrl(file, fileId);
       await openInBrowser(url);
       return true;
     } on Object catch (e) {

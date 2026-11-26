@@ -298,6 +298,29 @@ void main() {
       expect(recorder.last.responseType, ResponseType.bytes);
     });
 
+    test('流式下载返回原始分块和响应元数据，不缓冲整个文件', () async {
+      adapter.onGet(
+        '/api/files/file_1/download',
+        (server) => server.reply(
+          200,
+          Uint8List.fromList([1, 2, 3, 4]),
+          headers: {
+            'etag': ['W/"stream-v1"'],
+            'content-type': ['application/octet-stream'],
+          },
+        ),
+      );
+
+      final result = await api.downloadStream('file_1');
+      final bytes = await result.bytes.expand((chunk) => chunk).toList();
+
+      expect(result.notModified, isFalse);
+      expect(bytes, [1, 2, 3, 4]);
+      expect(result.etag, 'W/"stream-v1"');
+      expect(result.contentType, 'application/octet-stream');
+      expect(recorder.last.responseType, ResponseType.stream);
+    });
+
     test('不传 ifNoneMatch 时不发送该头', () async {
       adapter.onGet(
         '/api/files/file_1/download',

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
@@ -260,6 +262,50 @@ class UfsApi {
     }
   }
 
+  /// 以块流下载 UFS 文件，供直接落盘的用户下载路径使用。
+  ///
+  /// [download] 仍用于同步/预览等需要字节结果的调用；此方法不把整个响应
+  /// 保存在 Dart 堆中，调用方必须消费或取消返回的 [UfsDownloadStream.bytes]。
+  Future<UfsDownloadStream> downloadStream(
+    String fileId, {
+    String? ifNoneMatch,
+  }) async {
+    try {
+      final res = await _dio.get<ResponseBody>(
+        '/api/files/$fileId/download',
+        options: Options(
+          responseType: ResponseType.stream,
+          headers: {
+            if (ifNoneMatch != null && ifNoneMatch.isNotEmpty)
+              'If-None-Match': ifNoneMatch,
+          },
+        ),
+      );
+      final status = res.statusCode ?? 0;
+      final body = res.data?.stream ?? const Stream<List<int>>.empty();
+      if (status == 304) {
+        await body.drain<void>();
+        return UfsDownloadStream(
+          notModified: true,
+          bytes: const Stream<List<int>>.empty(),
+          etag: _etagOf(res.headers) ?? ifNoneMatch,
+        );
+      }
+      if (status < 200 || status >= 300) {
+        await body.drain<void>();
+        throw HttpError(status, 'HTTP $status');
+      }
+      return UfsDownloadStream(
+        notModified: false,
+        bytes: body,
+        etag: _etagOf(res.headers),
+        contentType: res.headers.value('content-type'),
+      );
+    } on DioException catch (e) {
+      throw _toSpbError(e);
+    }
+  }
+
   /// `GET /api/files/{file_id}/thumbnails/{size}`
   ///
   /// 服务端在缺失或内容已变更时**同步补生成**（`internal/service/thumbnail.go`），
@@ -452,4 +498,19 @@ class UfsDownload {
   String toString() => notModified
       ? 'UfsDownload(304 未变更, etag=$etag)'
       : 'UfsDownload($length 字节, etag=$etag)';
+}
+
+/// 流式下载结果；正文只在调用方消费时进入内存，内存占用与块大小相关。
+class UfsDownloadStream {
+  const UfsDownloadStream({
+    required this.notModified,
+    required this.bytes,
+    this.etag,
+    this.contentType,
+  });
+
+  final bool notModified;
+  final Stream<List<int>> bytes;
+  final String? etag;
+  final String? contentType;
 }

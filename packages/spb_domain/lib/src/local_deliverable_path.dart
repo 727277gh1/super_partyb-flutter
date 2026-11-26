@@ -21,6 +21,9 @@
 /// 打开的是一个不存在的路径」。
 library;
 
+import 'package:spb_models/spb_models.dart';
+
+import 'conversation_item.dart';
 import 'sync_path.dart';
 import 'sync_state.dart';
 
@@ -94,6 +97,35 @@ String? resolveLocalDeliverablePath(
   if (!state.contains(rel)) return null;
 
   return rel;
+}
+
+/// 同步副本是否仍与时间线中的文件修订相符。
+///
+/// 时间线事件不包含 UFS ETag，故用事件更新时间与文件大小交叉验证；任一侧缺
+/// 更新时间时退化为大小判断。无法证明同版本时不读本地副本，预览调用方可回退 UFS。
+bool syncedFileMatchesAgentRevision(SyncedFile synced, AgentFileItem file) {
+  final size = file.sizeBytes;
+  if (size != null && size != synced.size) return false;
+  final revisionAt = file.modifiedAt ?? file.createdAt;
+  final syncedAt = synced.updatedAt;
+  if (syncedAt != null) {
+    final parsed = DateTime.tryParse(syncedAt);
+    if (parsed != null && parsed != revisionAt) return false;
+  }
+  return true;
+}
+
+/// 下载副本是否与面板当前拿到的 UFS 版本一致。
+bool downloadedFileMatchesVersion(UfsFileEntry saved, UfsFileEntry current) {
+  if (saved.id != current.id || saved.path != current.path) return false;
+  if (current.etag != null && saved.etag != current.etag) return false;
+  if (current.updatedAt != null &&
+      saved.updatedAt != null &&
+      current.updatedAt != saved.updatedAt) {
+    return false;
+  }
+  if (current.size > 0 && saved.size != current.size) return false;
+  return true;
 }
 
 /// workspace 布局的相对路径，并**额外**确认它确实属于 [groupId]。

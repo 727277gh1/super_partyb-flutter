@@ -79,37 +79,112 @@ void main() {
     final old = entry('old');
     final replacement = entry('new', path: old.path);
     await store.save('grp_a', old, [1]);
-    await store.save('grp_a', replacement, [2]);
+    await store.save('grp_a', replacement, [2, 3, 4, 5, 6]);
     expect(await store.read('grp_a', old), isNull);
-    expect(await store.read('grp_a', replacement), [2]);
+    expect(await store.read('grp_a', replacement), [2, 3, 4, 5, 6]);
     expect((await store.merge('grp_a', [])).single.id, replacement.id);
   });
 
-  test('升级前时间线与面板下载目录都可直接读取', () async {
-    final legacy = Directory.fromUri(root.uri.resolve('legacy/'));
-    final current = Directory.fromUri(root.uri.resolve('account/'));
-    final file = entry('old');
-    final target = File.fromUri(
-      legacy.uri.resolve('agent/grp_a/reports/old.txt'),
+  test('旧的无账号索引目录不会被当前账号当作本地副本', () async {
+    final old = File.fromUri(
+      root.uri.resolve('agent/grp_a/reports/file_a.txt'),
     );
-    await target.parent.create(recursive: true);
-    await target.writeAsBytes([1, 2]);
-    final migrated = DownloadedFileStore(
-      () async => current,
-      legacyDownloadsDirectory: () async => legacy,
-    );
-    expect(await migrated.read('grp_a', file), [1, 2]);
+    await old.parent.create(recursive: true);
+    await old.writeAsBytes([1, 2]);
+    expect(await store.read('grp_a', entry('file_a')), isNull);
   });
 
-  test('索引损坏不阻断后续下载，非法路径不能写出下载目录', () async {
+  test('只复用同一文件的同一修订，本地旧版本回退远端', () async {
+    final original = UfsFileEntry(
+      id: 'file_a',
+      path: '/workspace/groups/grp_a/reports/file_a.txt/',
+      size: 5,
+      etag: 'etag-v1',
+      updatedAt: DateTime.utc(2026, 1, 1),
+    );
+    await store.save('grp_a', original, utf8.encode('hello'), etag: 'etag-v1');
+    final changed = UfsFileEntry(
+      id: original.id,
+      path: original.path,
+      size: 5,
+      etag: 'etag-v2',
+      updatedAt: DateTime.utc(2026, 1, 2),
+    );
+    expect(await store.read('grp_a', changed), isNull);
+    expect(await store.read('grp_a', original), utf8.encode('hello'));
+  });
+
+  test('索引损坏时从备份恢复，不能静默覆盖既有记录', () async {
+    await store.save('grp_a', entry('one'), [1]);
+    await store.save('grp_a', entry('two'), [2]);
+    final index = File.fromUri(root.uri.resolve('.index/grp_a.json'));
+    await index.writeAsString('{broken');
+
+    final restored = DownloadedFileStore(() async => root);
+    expect(
+      (await restored.merge('grp_a', [])).map((file) => file.id),
+      unorderedEquals(['one', 'two']),
+    );
+    await restored.save('grp_a', entry('three'), [3]);
+    final afterSave = DownloadedFileStore(() async => root);
+    expect(
+      (await afterSave.merge('grp_a', [])).map((file) => file.id),
+      unorderedEquals(['one', 'two', 'three']),
+    );
+  });
+
+  test('没有可恢复的索引时拒绝覆盖坏记录，非法路径不能写出下载目录', () async {
     final index = File.fromUri(root.uri.resolve('.index/grp_a.json'));
     await index.parent.create(recursive: true);
     await index.writeAsString('{broken');
-    await store.save('grp_a', entry('good'), [1]);
-    expect((await store.merge('grp_a', [])).single.id, 'good');
+    await expectLater(
+      store.save('grp_a', entry('good'), [1]),
+      throwsA(isA<FileSystemException>()),
+    );
     await expectLater(
       store.save('../escape', entry('bad', group: '../escape'), [1]),
       throwsArgumentError,
+    );
+  });
+
+  test('流式下载按块落盘并在失败时不更新索引', () async {
+    final path = await store.saveStream(
+      'grp_a',
+      entry('streamed'),
+      Stream<List<int>>.fromIterable([
+        [1, 2],
+        [3, 4, 5],
+      ]),
+      etag: 'etag-stream',
+    );
+    expect(await File(path).readAsBytes(), [1, 2, 3, 4, 5]);
+    expect(
+      (await DownloadedFileStore(
+        () async => root,
+      ).merge('grp_a', [])).single.etag,
+      'etag-stream',
+    );
+
+    await expectLater(
+      store.saveStream(
+        'grp_a',
+        entry('failed'),
+        Stream<List<int>>.error(StateError('network interrupted')),
+      ),
+      throwsStateError,
+    );
+    expect(
+      (await DownloadedFileStore(
+        () async => root,
+      ).merge('grp_a', [])).map((file) => file.id),
+      ['streamed'],
+    );
+    expect(
+      await root
+          .list(recursive: true)
+          .where((entity) => entity.path.endsWith('.part'))
+          .isEmpty,
+      isTrue,
     );
   });
 }

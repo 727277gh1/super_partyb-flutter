@@ -26,6 +26,9 @@ import 'spec_ui_card.dart';
 const double kImagePreviewDecodeCeilingLogicalWidth =
     kImageDecodeCeilingLogicalWidth;
 
+/// 内联预览的单文件上限；更大的文件交给外部预览/系统程序，避免整份载入内存。
+const int kMaxInlinePreviewBytes = 32 * 1024 * 1024;
+
 /// 取文件**原始字节**（预览用）。null 表示取不到（无 id / 已删除 / 下载失败）。
 ///
 /// 与 [AgentFileCard.onLoadThumbnail] 的分工：
@@ -297,11 +300,18 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
   AgentFileItem get f => widget.file;
 
   /// 类型判定（纯函数，同步可得）。
-  FilePreviewKind get _kind => resolvePreviewKind(
-    mimeType: f.mimeType,
-    fileName: f.fileName,
-    relativePath: f.relativePath,
-  );
+  FilePreviewKind get _kind {
+    final kind = resolvePreviewKind(
+      mimeType: f.mimeType,
+      fileName: f.fileName,
+      relativePath: f.relativePath,
+    );
+    if (kind != FilePreviewKind.external &&
+        (f.sizeBytes ?? 0) > kMaxInlinePreviewBytes) {
+      return FilePreviewKind.external;
+    }
+    return kind;
+  }
 
   @override
   void initState() {
@@ -366,7 +376,9 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
 
     _loading = Future<_PreviewPayload>(() async {
       final bytes = await loader(f);
-      if (bytes == null || bytes.isEmpty) {
+      if (bytes == null ||
+          (bytes.isEmpty &&
+              !(kind == FilePreviewKind.text && f.sizeBytes == 0))) {
         throw const _PreviewUnavailable('未能取到文件内容');
       }
       switch (kind) {

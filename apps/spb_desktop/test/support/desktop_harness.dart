@@ -594,6 +594,19 @@ class FakeUfsApi extends UfsApi {
   }
 
   @override
+  Future<UfsDownloadStream> downloadStream(
+    String fileId, {
+    String? ifNoneMatch,
+  }) async {
+    downloadCalls.add(fileId);
+    return UfsDownloadStream(
+      notModified: false,
+      bytes: Stream<List<int>>.value(bytes),
+      etag: 'W/"test"',
+    );
+  }
+
+  @override
   Future<UfsFilePage> listFiles({
     String? pathPrefix,
     String? updatedSince,
@@ -896,7 +909,11 @@ class FakeDownloadedFileStore extends DownloadedFileStore {
   Future<String?> localPath(String groupId, UfsFileEntry file) async => null;
 
   @override
-  Future<List<int>?> read(String groupId, UfsFileEntry file) async => null;
+  Future<List<int>?> read(
+    String groupId,
+    UfsFileEntry file, {
+    int? maxBytes,
+  }) async => null;
 
   @override
   Future<List<UfsFileEntry>> merge(

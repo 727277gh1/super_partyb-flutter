@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:url_launcher/url_launcher.dart';
 
@@ -2954,8 +2955,6 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {
     final fileId = file.ufsFileId;
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
-    final local = await _readLocalAgentFile(file);
-    if (local != null) return local;
     return ref.read(ufsApiProvider).thumbnail(fileId);
   }
 
@@ -2965,14 +2964,72 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
     final local = await _readLocalAgentFile(file);
     if (local != null) return local;
-    final res = await ref.read(ufsApiProvider).download(fileId);
-    if (res.notModified || res.bytes == null || res.bytes!.isEmpty) return null;
-    return res.bytes;
+    final res = await ref.read(ufsApiProvider).downloadStream(fileId);
+    if (res.notModified) return null;
+    final builder = BytesBuilder(copy: false);
+    var size = 0;
+    await for (final chunk in res.bytes) {
+      if (size + chunk.length > kMaxInlinePreviewBytes) return null;
+      size += chunk.length;
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
   }
 
   Future<List<int>?> _readLocalAgentFile(AgentFileItem file) async {
     final entry = agentFileDownloadEntry(file, widget.groupId);
-    return ref.read(downloadedFileStoreProvider).read(widget.groupId, entry);
+    final path = await _localAgentFilePath(file, entry);
+    if (path == null) return null;
+    final local = File(path);
+    if (await local.length() > kMaxInlinePreviewBytes) return null;
+    return local.readAsBytes();
+  }
+
+  Future<String?> _localAgentFilePath(
+    AgentFileItem file,
+    UfsFileEntry entry,
+  ) async {
+    try {
+      final root = await ref.read(syncLocalRootProvider.future);
+      if (root != null && root.trim().isNotEmpty) {
+        final stateStore = ref.read(syncStateStoreProvider);
+        final workspace = await stateStore.load(workspaceStateKey);
+        final workspaceRel = resolveLocalDeliverablePath(
+          workspace,
+          widget.groupId,
+          entry.path,
+        );
+        if (workspaceRel != null &&
+            syncedFileMatchesAgentRevision(
+              workspace.files[workspaceRel]!,
+              file,
+            )) {
+          final path = p.join(root, workspaceRel);
+          if (await File(path).exists()) return path;
+        }
+
+        final singleGroup = await stateStore.load(widget.groupId);
+        final singleRel = resolveLocalDeliverablePath(
+          singleGroup,
+          widget.groupId,
+          entry.path,
+          layout: DeliverableSyncLayout.singleGroup,
+        );
+        if (singleRel != null &&
+            syncedFileMatchesAgentRevision(
+              singleGroup.files[singleRel]!,
+              file,
+            )) {
+          final path = p.join(root, singleRel);
+          if (await File(path).exists()) return path;
+        }
+      }
+    } on Object catch (e) {
+      SpbLog.debug('读取移动端同步副本失败，继续查下载记录', {'error': '$e'});
+    }
+    return ref
+        .read(downloadedFileStoreProvider)
+        .localPath(widget.groupId, entry);
   }
 
   /// 在高德地图打开一个地点（map spec 的地点行，issue #12）。

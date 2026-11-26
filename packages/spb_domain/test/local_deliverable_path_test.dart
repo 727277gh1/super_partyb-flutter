@@ -1,3 +1,4 @@
+import 'package:spb_models/spb_models.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:test/test.dart';
 
@@ -26,6 +27,68 @@ SyncState stateWith(List<String> relPaths) => SyncState(
 String ufsPath(String gid, String rel) => '/workspace/groups/$gid/$rel/';
 
 void main() {
+  group('本地副本修订核验', () {
+    final file = AgentFileItem(
+      id: 'reports/a.md',
+      createdAt: DateTime.utc(2026, 1, 1),
+      relativePath: 'reports/a.md',
+      fileName: 'a.md',
+      displayName: 'a.md',
+      action: 'modified',
+      ufsFileId: 'ufs_a',
+      sizeBytes: 5,
+      modifiedAt: DateTime.utc(2026, 1, 2),
+    );
+
+    test('同步副本的大小与更新时间都匹配时可复用', () {
+      expect(
+        syncedFileMatchesAgentRevision(
+          const SyncedFile(size: 5, updatedAt: '2026-01-02T00:00:00Z'),
+          file,
+        ),
+        isTrue,
+      );
+    });
+
+    test('同大小但更新时间不同的同步副本视为旧版本', () {
+      expect(
+        syncedFileMatchesAgentRevision(
+          const SyncedFile(size: 5, updatedAt: '2026-01-01T00:00:00Z'),
+          file,
+        ),
+        isFalse,
+      );
+    });
+
+    test('下载副本须匹配 UFS id、路径、etag 与大小', () {
+      const saved = UfsFileEntry(
+        id: 'ufs_a',
+        path: '/workspace/groups/$gidA/reports/a.md/',
+        size: 5,
+        etag: 'v1',
+      );
+      const current = UfsFileEntry(
+        id: 'ufs_a',
+        path: '/workspace/groups/$gidA/reports/a.md/',
+        size: 5,
+        etag: 'v1',
+      );
+      expect(downloadedFileMatchesVersion(saved, current), isTrue);
+      expect(
+        downloadedFileMatchesVersion(
+          saved,
+          const UfsFileEntry(
+            id: 'ufs_a',
+            path: '/workspace/groups/$gidA/reports/a.md/',
+            size: 5,
+            etag: 'v2',
+          ),
+        ),
+        isFalse,
+      );
+    });
+  });
+
   // =========================================================================
   group('workspace 布局（全部 / 选中若干 group）', () {
     test('已同步的路径命中，返回含 groupId 的相对路径', () {

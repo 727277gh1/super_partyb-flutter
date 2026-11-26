@@ -1967,30 +1967,27 @@ final runSyncActionProvider = Provider<RunSyncAction>((ref) {
 /// 两个下载入口共用磁盘文件与下载记录，按账号隔离新下载。
 final downloadedFileStoreProvider = Provider<DownloadedFileStore>((ref) {
   final userId = ref.watch(cachedUserIdProvider).value;
-  return DownloadedFileStore(
-    () async {
-      if (userId == null || userId.isEmpty) throw StateError('尚未确认下载归属');
-      final dir = await getApplicationSupportDirectory();
-      return Directory(
-        p.join(dir.path, 'downloads', base64Url.encode(utf8.encode(userId))),
-      );
-    },
-    legacyDownloadsDirectory: () async {
-      final dir = await getApplicationSupportDirectory();
-      return Directory(p.join(dir.path, 'downloads'));
-    },
-  );
+  return DownloadedFileStore(() async {
+    if (userId == null || userId.isEmpty) throw StateError('尚未确认下载归属');
+    final dir = await getApplicationSupportDirectory();
+    return Directory(
+      p.join(dir.path, 'downloads', base64Url.encode(utf8.encode(userId))),
+    );
+  });
 });
 
 /// 预加载本地路径，列表构建期间只查内存。
 final downloadedFilePathsProvider = FutureProvider.autoDispose
-    .family<Map<String, String>, String>((ref, groupId) async {
+    .family<Map<String, ({UfsFileEntry file, String path})>, String>((
+      ref,
+      groupId,
+    ) async {
       final store = ref.watch(downloadedFileStoreProvider);
       final files = await store.merge(groupId, const []);
-      final paths = <String, String>{};
+      final paths = <String, ({UfsFileEntry file, String path})>{};
       for (final file in files) {
         final path = await store.localPath(groupId, file);
-        if (path != null) paths[file.id] = path;
+        if (path != null) paths[file.id] = (file: file, path: path);
       }
       return paths;
     });
@@ -2063,9 +2060,14 @@ final downloadDeliverableProvider = Provider<DownloadDeliverable>((ref) {
     }
     final groupId = rel.split('/').first;
     final store = ref.read(downloadedFileStoreProvider);
-    final res = await ref.read(ufsApiProvider).download(file.id);
-    if (res.notModified || res.bytes == null) return '';
-    final path = await store.save(groupId, file, res.bytes!);
+    final res = await ref.read(ufsApiProvider).downloadStream(file.id);
+    if (res.notModified) return '';
+    final path = await store.saveStream(
+      groupId,
+      file,
+      res.bytes,
+      etag: res.etag,
+    );
     ref.invalidate(groupDeliverablesProvider(groupId));
     ref.invalidate(downloadedFilePathsProvider(groupId));
     return path;

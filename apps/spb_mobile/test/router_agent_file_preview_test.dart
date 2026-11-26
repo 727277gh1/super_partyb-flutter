@@ -100,7 +100,7 @@ void main() {
       'payload': {
         'relative_path': 'out/note.txt',
         'mime_type': 'text/plain',
-        'size_bytes': 5,
+        'size_bytes': 18,
         'ufs_file_id': 'file_prev',
       },
     });
