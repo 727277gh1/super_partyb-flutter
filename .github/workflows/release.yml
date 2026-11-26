@@ -26,7 +26,7 @@
 # macOS 的 10× 是硬成本：私有仓库 Free 计划 2,000 分钟/月，单次 macOS
 # 构建约 15 分钟即消耗 150 分钟额度。
 #
-# ## 为什么锁 windows-2022 / macos-14 而不是 latest
+# ## 为什么锁 windows-2022 / macos-15 而不是 latest
 #
 # runner 版本漂移会带走 VS / Xcode / SDK 版本，出包结果不可复现。发布
 # 流水线对「可复现」的要求高于「用最新」。
@@ -452,10 +452,10 @@ jobs:
   # 时跑，PR 与普通 push 不跑（workflow_dispatch 手动触发不受此限，
   # 用于验证构建参数）。
   #
-  # ## 为什么锁 macos-14
+  # ## 为什么锁 macos-15
   #
   # 与 windows-2022 同理：runner 版本漂移会带走 Xcode / macOS SDK 版本，
-  # 出包不可复现。macos-14 预装 Xcode 15/16，满足 Flutter 3.47.5 的要求。
+  # 出包不可复现。macos-14 已于 2026-11-02 退役，固定到仍受支持的 macos-15。
   #
   # ## 为什么不需要签名证书
   #
@@ -480,7 +480,7 @@ jobs:
     # Dart 层参数是否生效。真要手验 macOS 就临时改这一行。
     if: startsWith(github.ref, 'refs/tags/')
     needs: config
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
 

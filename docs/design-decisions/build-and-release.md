@@ -1126,6 +1126,10 @@ macOS runner 在 GitHub Actions 上**按 10× 计费倍数**，成本显著（�
 
 #### macOS 出包（已在 `release.yml` 实现，仅 tag 触发）
 
+固定使用 `macos-15` runner。GitHub 于 2026-11-02 退役 macOS 14 镜像
+（actions/runner-images #15226），继续使用 `macos-14` 会在启动构建前返回
+`The configuration 'macos-14-arm64-us-default' is not supported`。
+
 不需要 Apple Developer 账号：Flutter 的 macOS 模板在 project 级设了
 `CODE_SIGN_IDENTITY = "-"`（**ad-hoc 签名**）。Apple Silicon **强制要求**
 二进制至少被 ad-hoc 签过，故不能像 iOS 那样「完全跳过签名」。
