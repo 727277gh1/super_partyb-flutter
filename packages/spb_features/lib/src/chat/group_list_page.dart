@@ -12,6 +12,7 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 
 import 'group_management.dart';
+import 'group_turn_labels.dart';
 import 'work_overview_page.dart';
 
 /// 新建对话时使用的**默认占位标题**。
@@ -27,6 +28,7 @@ const String defaultGroupTitle = '新对话';
 enum _GroupFilter {
   all('全部'),
   confirmation('待确认'),
+  turnFailed('最近一轮失败'),
   failed('任务失败'),
   blocked('任务阻塞');
 
@@ -118,6 +120,8 @@ class GroupListPage extends StatefulWidget {
     this.onOpenWorkDetail,
     this.onOpenOverviewConfirmations,
     this.overviewGoalUpdates,
+    this.turnController,
+    this.onOpenTurn,
   });
 
   final ChatApi api;
@@ -127,6 +131,8 @@ class GroupListPage extends StatefulWidget {
   final OpenWorkDetail? onOpenWorkDetail;
   final ValueChanged<ChatConfirmation?>? onOpenOverviewConfirmations;
   final Stream<GoalUpdate>? overviewGoalUpdates;
+  final ChatStreamController? turnController;
+  final void Function(String groupId, String turnId)? onOpenTurn;
 
   /// 路由可见性由宿主判断；子路由/tab 保留本页时，回来要重新取快照。
   final bool isActive;
@@ -419,6 +425,14 @@ class _GroupListPageState extends State<GroupListPage> {
   /// [GroupListPage.groupUpdates] 的订阅。
   StreamSubscription<GroupUpdate>? _groupUpdatesSub;
   StreamSubscription<GoalUpdate>? _goalUpdatesSub;
+  StreamSubscription<ChatEvent>? _turnEventsSub;
+  StreamSubscription<SseState>? _turnConnectionSub;
+  final _turnIndex = GroupTurnIndex();
+  Map<String, GroupTurnSummary> _turns = const {};
+  Future<void>? _turnRequest;
+  bool _needsTurnReconcile = false;
+  final _unresolvedTurnEvents = <(String, String)>{};
+  Timer? _turnReconcileTimer;
 
   @override
   void initState() {
@@ -426,7 +440,11 @@ class _GroupListPageState extends State<GroupListPage> {
     _scrollController.addListener(_onScroll);
     _subscribeGroupUpdates();
     _goalUpdatesSub = widget.overviewGoalUpdates?.listen(_onOverviewGoalUpdate);
-    if (widget.isActive) _loadMore();
+    _subscribeTurnUpdates();
+    if (widget.isActive) {
+      unawaited(_loadMore());
+      unawaited(_loadTurnSummaries());
+    }
   }
 
   @override
@@ -444,6 +462,12 @@ class _GroupListPageState extends State<GroupListPage> {
         unawaited(_refresh(refreshConfirmations: false));
       });
     }
+    if (!oldWidget.isActive &&
+        widget.isActive &&
+        resumeOverview &&
+        _needsTurnReconcile) {
+      unawaited(_loadTurnSummaries());
+    }
     if (oldWidget.groupUpdates != widget.groupUpdates) {
       unawaited(_groupUpdatesSub?.cancel());
       _groupUpdatesSub = null;
@@ -455,14 +479,102 @@ class _GroupListPageState extends State<GroupListPage> {
         _onOverviewGoalUpdate,
       );
     }
+    if (oldWidget.turnController != widget.turnController) {
+      unawaited(_turnEventsSub?.cancel());
+      unawaited(_turnConnectionSub?.cancel());
+      _subscribeTurnUpdates();
+    }
   }
 
   @override
   void dispose() {
     _groupUpdatesSub?.cancel();
     _goalUpdatesSub?.cancel();
+    _turnEventsSub?.cancel();
+    _turnConnectionSub?.cancel();
+    _turnReconcileTimer?.cancel();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _subscribeTurnUpdates() {
+    final controller = widget.turnController;
+    if (controller == null) return;
+    var wasConnected = controller.currentState == SseState.connected;
+    _turnEventsSub = controller.groupTurnEvents.listen(_onTurnEvent);
+    _turnConnectionSub = controller.connectionState.listen((state) {
+      if (!mounted) return;
+      if (state == SseState.connected) {
+        if (_needsTurnReconcile && widget.isActive) {
+          unawaited(_loadTurnSummaries());
+        }
+        wasConnected = true;
+      } else if (wasConnected) {
+        _needsTurnReconcile = true;
+        _turnIndex.markUnverified();
+        setState(() => _turns = _turnIndex.summaries);
+        wasConnected = false;
+      }
+    });
+  }
+
+  void _onTurnEvent(ChatEvent event) {
+    if (!mounted || event.groupId.isEmpty || event.turnId.isEmpty) return;
+    final applied = _turnIndex.applyEvent(event);
+    if (applied) setState(() => _turns = _turnIndex.summaries);
+    final key = (event.groupId, event.turnId);
+    if ((event.eventType == EventTypes.done ||
+            event.eventType == EventTypes.error) &&
+        !applied) {
+      final status = GroupTurnStatus.parse(
+        event.payload?[event.eventType == EventTypes.done
+            ? 'status'
+            : 'turn_status'],
+      );
+      if (status?.isTerminal == true) return;
+      _unresolvedTurnEvents.add(key);
+      _turnReconcileTimer ??= Timer(const Duration(seconds: 1), () {
+        _turnReconcileTimer = null;
+        if (_unresolvedTurnEvents.isEmpty) return;
+        _unresolvedTurnEvents.clear();
+        _needsTurnReconcile = true;
+        if (widget.isActive) unawaited(_loadTurnSummaries());
+      });
+    } else if (applied) {
+      _unresolvedTurnEvents.remove(key);
+    }
+  }
+
+  Future<void> _loadTurnSummaries() async {
+    if (widget.onOpenTurn == null) return;
+    final current = _turnRequest;
+    if (current != null) {
+      await current;
+      if (mounted && _needsTurnReconcile) await _loadTurnSummaries();
+      return;
+    }
+    _needsTurnReconcile = false;
+    final request = _fetchTurnSummaries();
+    _turnRequest = request;
+    try {
+      await request;
+    } finally {
+      _turnRequest = null;
+    }
+  }
+
+  Future<void> _fetchTurnSummaries() async {
+    final since = _turnIndex.revision;
+    try {
+      final items = await widget.api.listMyTurns(limit: 200, days: 30);
+      if (!mounted || _needsTurnReconcile) return;
+      _turnIndex.applySnapshot(items, since: since);
+    } on SpbError catch (error) {
+      if (!mounted) return;
+      SpbLog.debug('读取列表轮次摘要失败', {'error': error.toString()});
+      _turnIndex.markUnverified();
+    }
+    setState(() => _turns = _turnIndex.summaries);
   }
 
   void _onOverviewGoalUpdate(GoalUpdate update) {
@@ -773,7 +885,7 @@ class _GroupListPageState extends State<GroupListPage> {
       // 允许刷新请求立即启动；旧请求的响应由 _loadGeneration 丢弃。
       _loading = false;
     });
-    await _loadMore();
+    await Future.wait([_loadMore(), _loadTurnSummaries()]);
   }
 
   /// 用默认占位标题创建对话，成功后进入该对话。
@@ -1154,6 +1266,8 @@ class _GroupListPageState extends State<GroupListPage> {
         loadFailed: _error != null,
         confirmations: widget.pendingConfirmations,
         confirmationsUnavailable: widget.pendingConfirmationsUnavailable,
+        turnSummaries: widget.onOpenTurn == null ? null : _turns,
+        onOpenTurn: widget.onOpenTurn,
         onRefresh: _refresh,
         onLoadMore: _loadMore,
         onOpenWork: widget.onOpenWorkDetail!,
@@ -1211,7 +1325,12 @@ class _GroupListPageState extends State<GroupListPage> {
                     },
                     itemBuilder: (context) => [
                       for (final filter in _GroupFilter.values)
-                        PopupMenuItem(value: filter, child: Text(filter.label)),
+                        if (filter != _GroupFilter.turnFailed ||
+                            widget.onOpenTurn != null)
+                          PopupMenuItem(
+                            value: filter,
+                            child: Text(filter.label),
+                          ),
                     ],
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -1416,6 +1535,12 @@ class _GroupListPageState extends State<GroupListPage> {
   }
 
   bool _matchesFilter(ChatGroup group) {
+    if (_filter == _GroupFilter.turnFailed) {
+      final summary = _turns[group.id];
+      return !group.isArchived &&
+          summary?.isVerified == true &&
+          summary?.latestFinished?.status == GroupTurnStatus.failed;
+    }
     if (_filter == _GroupFilter.confirmation) {
       return widget.pendingConfirmations?.byGroup.containsKey(group.id) ??
           false;
@@ -1449,6 +1574,9 @@ class _GroupListPageState extends State<GroupListPage> {
   Widget _cardAt(List<ChatGroup> groups, int index, double cardWidth) {
     if (index >= groups.length) return const SizedBox.shrink();
     final group = groups[index];
+    final turnSummary = _turns[group.id];
+    final finished = turnSummary?.latestFinished;
+    final openTurn = widget.onOpenTurn;
     return _GroupTile(
       key: ValueKey(group.id),
       group: group,
@@ -1467,6 +1595,21 @@ class _GroupListPageState extends State<GroupListPage> {
       pendingCount: widget.pendingConfirmations?.byGroup[group.id] ?? 0,
       pendingCountIsTruncated:
           widget.pendingConfirmations?.isTruncated ?? false,
+      turnLabel: openTurn == null
+          ? null
+          : groupTurnLabel(
+              turnSummary,
+              archived: group.isArchived,
+              hasConfirmation:
+                  (widget.pendingConfirmations?.byGroup[group.id] ?? 0) > 0,
+            ),
+      onOpenFailedTurn:
+          openTurn != null &&
+              !group.isArchived &&
+              turnSummary?.isVerified == true &&
+              finished?.status == GroupTurnStatus.failed
+          ? () => openTurn(group.id, finished!.id)
+          : null,
     );
   }
 
@@ -1657,10 +1800,14 @@ class _GroupTile extends StatelessWidget {
     this.agentNameOf,
     this.pendingCount = 0,
     this.pendingCountIsTruncated = false,
+    this.turnLabel,
+    this.onOpenFailedTurn,
   });
 
   final int pendingCount;
   final bool pendingCountIsTruncated;
+  final String? turnLabel;
+  final VoidCallback? onOpenFailedTurn;
   final ChatGroup group;
   final bool compact;
   final VoidCallback? onTap;
@@ -1932,6 +2079,10 @@ class _GroupTile extends StatelessWidget {
         : _GroupMenuButton(
             onPressed: actionsEnabled ? (anchor) => _openMenu(anchor) : null,
           );
+    final turnStatus = _GroupTurnLine(
+      label: turnLabel,
+      onOpenFailure: onOpenFailedTurn,
+    );
 
     // 信息卡（对齐小程序 work-card 的密度）：标题行 + 目标行 + 进度条 +
     // 文件条 + 元信息行。各段**缺数据即不渲染**，避免满屏空占位。
@@ -1947,6 +2098,7 @@ class _GroupTile extends StatelessWidget {
             summary: summary,
             pendingCount: pendingCount,
             pendingCountIsTruncated: pendingCountIsTruncated,
+            turnStatus: turnStatus,
             updatedAt: updatedAt,
             menuButton: menuButton,
             agentLabel: group.activeSession == null
@@ -2007,6 +2159,7 @@ class _GroupTile extends StatelessWidget {
                     ],
                   ],
                 ),
+                turnStatus,
                 // 待处理提示优先于目标与元信息；图标配文字，不只靠颜色区分。
                 if (pendingCount > 0) ...[
                   const SizedBox(height: SpbSpacing.sm),
@@ -2242,6 +2395,7 @@ class _DesktopGroupContent extends StatelessWidget {
     required this.summary,
     required this.pendingCount,
     required this.pendingCountIsTruncated,
+    required this.turnStatus,
     required this.updatedAt,
     this.menuButton,
     this.agentLabel,
@@ -2253,6 +2407,7 @@ class _DesktopGroupContent extends StatelessWidget {
   final GroupGoalSummary summary;
   final int pendingCount;
   final bool pendingCountIsTruncated;
+  final Widget turnStatus;
   final Widget updatedAt;
   final Widget? menuButton;
   final String? agentLabel;
@@ -2355,6 +2510,7 @@ class _DesktopGroupContent extends StatelessWidget {
                   ],
                 ],
               ),
+              turnStatus,
               if (preview.isNotEmpty) ...[
                 const SizedBox(height: SpbSpacing.xs),
                 Text(
@@ -2386,6 +2542,33 @@ class _DesktopGroupContent extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+class _GroupTurnLine extends StatelessWidget {
+  const _GroupTurnLine({this.label, this.onOpenFailure});
+
+  final String? label;
+  final VoidCallback? onOpenFailure;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (label == null && onOpenFailure == null) return const SizedBox.shrink();
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: SpbSpacing.sm,
+      children: [
+        if (label != null && (label != '最近一轮失败' || onOpenFailure == null))
+          Text(label!, style: SpbType.listMeta(theme.textTheme)),
+        if (onOpenFailure != null)
+          TextButton.icon(
+            onPressed: onOpenFailure,
+            icon: Icon(Icons.error_outline, color: theme.colorScheme.error),
+            label: const Text('最近一轮失败 · 查看'),
+          ),
+      ],
     );
   }
 }

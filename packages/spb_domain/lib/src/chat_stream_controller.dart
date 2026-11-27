@@ -167,6 +167,7 @@ class ChatStreamController {
   /// （[GroupUpdate] 是最小身份快照，[GoalUpdate] 是完整目标快照），且消费方
   /// 也不同（列表页 vs 对话页/设置面板）。
   final _goalUpdatesController = StreamController<GoalUpdate>.broadcast();
+  final _groupTurnEvents = StreamController<ChatEvent>.broadcast();
 
   /// 待办清单失效通知流（`todo.changed`）。
   ///
@@ -527,6 +528,9 @@ class ChatStreamController {
   ///
   /// 故 [_onFrame] 对它**提前分流并 return**，绝不落到 `recordEventId`。
   Stream<GoalUpdate> get goalUpdates => _goalUpdatesController.stream;
+
+  /// 概览使用用户级 SSE，切换对话时仍能更新其他对话的轮次。
+  Stream<ChatEvent> get groupTurnEvents => _groupTurnEvents.stream;
 
   /// 待办清单失效通知流（`todo.changed`，逐条通知）。
   ///
@@ -2190,6 +2194,14 @@ class ChatStreamController {
       return;
     }
 
+    switch (event.eventType) {
+      case EventTypes.start:
+      case EventTypes.queueState:
+      case EventTypes.done:
+      case EventTypes.error:
+        if (!_groupTurnEvents.isClosed) _groupTurnEvents.add(event);
+    }
+
     // 通知表可能变了：只发一个「去拉一次」的信号。
     //
     // ## 为什么在 group 过滤**之前**
@@ -3106,6 +3118,7 @@ class ChatStreamController {
     await _fromCacheController.close();
     await _groupUpdatesController.close();
     await _goalUpdatesController.close();
+    await _groupTurnEvents.close();
     await _todoChangesController.close();
     await _noticeSignalsController.close();
     await _errorController.close();

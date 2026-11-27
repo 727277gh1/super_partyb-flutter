@@ -4,6 +4,7 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 
 import 'goal_tasks_panel.dart';
+import 'group_turn_labels.dart';
 
 enum WorkOverviewSection { home, inbox, issues, works, files, more }
 
@@ -34,6 +35,8 @@ class WorkOverviewPage extends StatefulWidget {
     required this.onQuickCapture,
     this.fileSummaryOf,
     this.moreActions = const {},
+    this.turnSummaries,
+    this.onOpenTurn,
   });
 
   final List<ChatGroup> groups;
@@ -51,6 +54,8 @@ class WorkOverviewPage extends StatefulWidget {
   final VoidCallback onQuickCapture;
   final GroupFileSummary? Function(String groupId)? fileSummaryOf;
   final Map<String, VoidCallback> moreActions;
+  final Map<String, GroupTurnSummary>? turnSummaries;
+  final void Function(String groupId, String turnId)? onOpenTurn;
 
   @override
   State<WorkOverviewPage> createState() => _WorkOverviewPageState();
@@ -81,6 +86,14 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
     final issues = works
         .where((work) => work.summary.needsAttention && !work.group.isArchived)
         .toList();
+    final failedTurns = [
+      for (final work in current)
+        if (widget.turnSummaries?[work.group.id] case final summary?
+            when summary.isVerified)
+          if (summary.latestFinished case final turn?
+              when turn.status == GroupTurnStatus.failed)
+            (group: work.group, turnId: turn.id),
+    ];
     final confirmItems = widget.confirmations?.items ?? const [];
     final confirmation = confirmItems.firstOrNull;
     final confirmationGroup = widget.groups
@@ -243,7 +256,9 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
                               _OverviewRow(
                                 icon: Icons.error_outline,
                                 title: '失败与阻塞',
-                                detail: issues.isEmpty
+                                detail: failedTurns.isNotEmpty
+                                    ? '${failedTurns.first.group.title} · 最近一轮失败'
+                                    : issues.isEmpty
                                     ? _issuesStatus
                                     : '${issues.first.group.title} · ${issues.first.issueLabel}',
                                 onTap: () =>
@@ -298,8 +313,18 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
                             ],
                             if (_section == WorkOverviewSection.issues ||
                                 _section == WorkOverviewSection.inbox) ...[
-                              if (issues.isEmpty)
+                              if (issues.isEmpty && failedTurns.isEmpty)
                                 _OverviewNotice(_issuesStatus),
+                              for (final failure in failedTurns)
+                                _OverviewRow(
+                                  icon: Icons.error_outline,
+                                  title: failure.group.title,
+                                  detail: '最近一轮失败 · 查看对话',
+                                  onTap: () => widget.onOpenTurn?.call(
+                                    failure.group.id,
+                                    failure.turnId,
+                                  ),
+                                ),
                               for (final work in issues)
                                 _workRow(work, WorkDetailSection.tasks),
                             ],
@@ -342,7 +367,39 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
   String get _issuesStatus {
     if (widget.loading && widget.groups.isEmpty) return '正在读取工作';
     if (widget.loadFailed && widget.groups.isEmpty) return '异常状态暂无法核实';
+    if (widget.turnSummaries case final turns?) {
+      if (widget.groups.any(
+        (group) => !group.isArchived && turns[group.id]?.isVerified != true,
+      )) {
+        return '已核实范围内未发现失败或阻塞';
+      }
+    }
     return '已加载工作中未发现失败或阻塞';
+  }
+
+  String? _workProgress(_WorkSummary work) {
+    final turns = widget.turnSummaries;
+    final hasConfirmation =
+        (widget.confirmations?.byGroup[work.group.id] ?? 0) > 0;
+    final summary = turns?[work.group.id];
+    final label = hasConfirmation
+        ? '待你确认'
+        : turns == null
+        ? null
+        : groupTurnLabel(
+            summary,
+            archived: work.group.isArchived,
+            hasConfirmation: hasConfirmation,
+          );
+    final parts = [
+      ?label,
+      if (summary?.isVerified == true &&
+          summary?.latestFinished?.status == GroupTurnStatus.failed &&
+          label != '最近一轮失败')
+        '最近一轮失败',
+      ?work.progressLabel,
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
   }
 
   Widget _workRow(_WorkSummary work, WorkDetailSection section) => _OverviewRow(
@@ -353,7 +410,7 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
     },
     title: work.group.title,
     detail: switch (section) {
-      WorkDetailSection.overview => work.progressLabel,
+      WorkDetailSection.overview => _workProgress(work),
       WorkDetailSection.tasks => work.issueLabel,
       WorkDetailSection.files => switch (widget.fileSummaryOf?.call(
         work.group.id,
@@ -387,6 +444,8 @@ class WorkOverviewDetailPage extends StatefulWidget {
     this.confirmationsUnavailable = false,
     this.onOpenConfirmations,
     this.localFiles,
+    this.loadLatestTurn,
+    this.onOpenTurn,
   });
 
   final ChatGroup group;
@@ -400,6 +459,8 @@ class WorkOverviewDetailPage extends StatefulWidget {
   final bool confirmationsUnavailable;
   final VoidCallback? onOpenConfirmations;
   final GroupFileSummary? localFiles;
+  final Future<ChatTurn?> Function()? loadLatestTurn;
+  final ValueChanged<String>? onOpenTurn;
 
   @override
   State<WorkOverviewDetailPage> createState() => _WorkOverviewDetailPageState();
@@ -407,6 +468,15 @@ class WorkOverviewDetailPage extends StatefulWidget {
 
 class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
   late WorkDetailSection _section = widget.initialSection;
+  Future<ChatTurn?>? _latestTurn;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_section == WorkDetailSection.overview) {
+      _latestTurn = widget.loadLatestTurn?.call();
+    }
+  }
 
   @override
   void didUpdateWidget(WorkOverviewDetailPage oldWidget) {
@@ -415,8 +485,19 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
         oldWidget.initialSection != widget.initialSection ||
         oldWidget.taskId != widget.taskId) {
       _section = widget.initialSection;
+      if (oldWidget.group.id != widget.group.id) _latestTurn = null;
+      if (_section == WorkDetailSection.overview) {
+        _latestTurn ??= widget.loadLatestTurn?.call();
+      }
     }
   }
+
+  void _selectSection(WorkDetailSection section) => setState(() {
+    _section = section;
+    if (section == WorkDetailSection.overview) {
+      _latestTurn ??= widget.loadLatestTurn?.call();
+    }
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -455,7 +536,7 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
                         ChoiceChip(
                           label: Text(label),
                           selected: _section == section,
-                          onSelected: (_) => setState(() => _section = section),
+                          onSelected: (_) => _selectSection(section),
                         ),
                       TextButton(
                         onPressed: widget.onOpenConversation,
@@ -476,13 +557,19 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
                           Text(
                             snapshot.goal?.goalText ?? widget.group.goal ?? '',
                           ),
+                        if (_latestTurn case final latest?)
+                          _LatestWorkTurn(
+                            latest: latest,
+                            onOpenTurn: widget.onOpenTurn,
+                            onRetry: () => setState(
+                              () => _latestTurn = widget.loadLatestTurn?.call(),
+                            ),
+                          ),
                         _OverviewRow(
                           icon: Icons.flag_outlined,
                           title: '任务清单',
                           detail: work.progressLabel,
-                          onTap: () => setState(
-                            () => _section = WorkDetailSection.tasks,
-                          ),
+                          onTap: () => _selectSection(WorkDetailSection.tasks),
                         ),
                         if (widget.onOpenConfirmations case final open?)
                           _OverviewRow(
@@ -506,9 +593,7 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
                           detail: widget.localFiles == null
                               ? null
                               : '本地同步记录 · ${widget.localFiles!.fileCount} 个文件',
-                          onTap: () => setState(
-                            () => _section = WorkDetailSection.files,
-                          ),
+                          onTap: () => _selectSection(WorkDetailSection.files),
                         ),
                       ],
                     ),
@@ -532,6 +617,54 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
       ),
     );
   }
+}
+
+class _LatestWorkTurn extends StatelessWidget {
+  const _LatestWorkTurn({
+    required this.latest,
+    required this.onOpenTurn,
+    required this.onRetry,
+  });
+
+  final Future<ChatTurn?> latest;
+  final ValueChanged<String>? onOpenTurn;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<ChatTurn?>(
+    future: latest,
+    builder: (context, snapshot) {
+      final turn = snapshot.data;
+      final status = GroupTurnStatus.parse(turn?.status);
+      final label = switch (status) {
+        GroupTurnStatus.running => '执行中',
+        GroupTurnStatus.queued => '排队中',
+        GroupTurnStatus.pending => '待处理',
+        GroupTurnStatus.completed => '已完成',
+        GroupTurnStatus.failed => '失败',
+        GroupTurnStatus.cancelled => '已取消',
+        null when snapshot.connectionState != ConnectionState.done => '正在核实',
+        null when snapshot.hasError || turn != null => '状态未核实',
+        null => '暂无轮次',
+      };
+      return ListTile(
+        leading: const Icon(Icons.forum_outlined),
+        title: Text('最近一轮 · $label'),
+        onTap: switch (turn) {
+          final item? when item.id.isNotEmpty && onOpenTurn != null =>
+            () => onOpenTurn!(item.id),
+          _ => null,
+        },
+        trailing: snapshot.hasError
+            ? IconButton(
+                tooltip: '重试核实轮次',
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh),
+              )
+            : null,
+      );
+    },
+  );
 }
 
 class _WorkSummary {

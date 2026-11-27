@@ -609,17 +609,19 @@ class _ConversationsTab extends ConsumerWidget {
     // agent_id → 名称（服务端 group 列表不带 agent_name，见 `agentNamesProvider`）。
     // 未加载完/失败时给 null：页面回退显示 id，列表不因这条展示细节而阻断。
     final agentNames = ref.watch(agentNamesProvider).value;
-    final userId = showWorkOverview
-        ? ref.watch(currentUserIdProvider).value
-        : null;
+    final userId = ref.watch(currentUserIdProvider).value;
+    final controller = userId == null || userId.isEmpty
+        ? null
+        : ref.watch(chatStreamControllerProvider(userId));
     return KeyedSubtree.wrap(
       GroupListPage(
         api: api,
         isActive: isActive,
         showWorkOverview: showWorkOverview,
-        overviewGoalUpdates: userId == null || userId.isEmpty
-            ? null
-            : ref.watch(chatStreamControllerProvider(userId)).goalUpdates,
+        overviewGoalUpdates: showWorkOverview ? controller?.goalUpdates : null,
+        turnController: controller,
+        onOpenTurn: (groupId, turnId) =>
+            context.push(SpbRoutes.chat(groupId, turn: turnId)),
         onOpenWorkOverview: () => context.go(SpbRoutes.workOverview),
         onOpenConversationList: () => context.go(SpbRoutes.conversations),
         onOpenWorkDetail: (group, section, {task}) =>
@@ -3095,6 +3097,14 @@ class _WorkOverviewDetail extends ConsumerWidget {
               ).toString(),
             ),
             onOpenConversation: () => context.push(SpbRoutes.chat(groupId)),
+            loadLatestTurn: () async {
+              final turns = await ref
+                  .read(chatApiProvider)
+                  .listTurns(groupId, limit: 1);
+              return turns.firstOrNull;
+            },
+            onOpenTurn: (turnId) =>
+                context.push(SpbRoutes.chat(groupId, turn: turnId)),
             onReload: () => ref.refresh(provider.future).then<void>((_) {}),
             deliverablesBuilder: (context) => Consumer(
               builder: (context, ref, _) {
