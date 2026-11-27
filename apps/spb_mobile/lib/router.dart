@@ -410,6 +410,7 @@ List<RouteBase> buildMobileRoutes() {
           path: 'confirmations',
           builder: (context, state) => _PendingConfirmationsPage(
             confirmationId: state.uri.queryParameters['id'],
+            groupId: state.uri.queryParameters['group'],
           ),
         ),
         GoRoute(
@@ -705,9 +706,10 @@ class _ConversationsTab extends ConsumerWidget {
 
 /// 跨 group 待确认收件箱（移动端，语义同桌面端 `_PendingConfirmationsPage`）。
 class _PendingConfirmationsPage extends ConsumerStatefulWidget {
-  const _PendingConfirmationsPage({this.confirmationId});
+  const _PendingConfirmationsPage({this.confirmationId, this.groupId});
 
   final String? confirmationId;
+  final String? groupId;
 
   @override
   ConsumerState<_PendingConfirmationsPage> createState() =>
@@ -727,6 +729,7 @@ class _PendingConfirmationsPageState
     ref.listen(pendingConfirmationsProvider, (_, _) {});
     return PendingConfirmationsPage(
       initialConfirmationId: widget.confirmationId,
+      groupId: widget.groupId,
       queryLimit: ChatApi.kConfirmationsRequestLimit,
       fetch: () async {
         final pending = _initialFetch
@@ -734,7 +737,15 @@ class _PendingConfirmationsPageState
             : ref.refresh(pendingConfirmationsProvider.future);
         _initialFetch = false;
         final items = await pending;
-        final ids = items.map((item) => item.groupId).toSet();
+        final ids = items
+            .where(
+              (item) =>
+                  (widget.confirmationId == null ||
+                      item.id == widget.confirmationId) &&
+                  (widget.groupId == null || item.groupId == widget.groupId),
+            )
+            .map((item) => item.groupId)
+            .toSet();
         await Future.wait(
           ids.where((id) => id.isNotEmpty && !_titles.contains(id)).map((
             id,
@@ -3045,6 +3056,14 @@ class _WorkOverviewDetail extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final provider = _overviewWorkProvider(groupId);
+    final pending = ref.watch(pendingConfirmationsProvider);
+    final confirmations = pending.isLoading || pending.hasError
+        ? null
+        : PendingConfirmationSummary.fromItems(
+            pending.requireValue,
+            limit: ChatApi.kConfirmationsRequestLimit,
+          );
+    final localFiles = ref.watch(groupFileSummariesProvider).value?[groupId];
     return ref
         .watch(provider)
         .when(
@@ -3066,19 +3085,42 @@ class _WorkOverviewDetail extends ConsumerWidget {
             initialSection: section,
             goalId: goalId,
             taskId: taskId,
+            confirmations: confirmations,
+            confirmationsUnavailable: pending.hasError && !pending.isLoading,
+            localFiles: localFiles,
+            onOpenConfirmations: () => context.push(
+              Uri(
+                path: SpbRoutes.confirmations,
+                queryParameters: {'group': groupId},
+              ).toString(),
+            ),
             onOpenConversation: () => context.push(SpbRoutes.chat(groupId)),
             onReload: () => ref.refresh(provider.future).then<void>((_) {}),
             deliverablesBuilder: (context) => Consumer(
-              builder: (context, ref, _) => GroupDeliverablesPanel(
-                groupId: groupId,
-                title: '',
-                loadFiles: () => Future.microtask(
-                  () => ref.refresh(groupDeliverablesProvider(groupId).future),
-                ),
-                onDownload: (file) =>
-                    ref.read(downloadDeliverableProvider)(file),
-                onPreview: _AgentFilePreviewActions(ref, groupId).callbacks(),
-              ),
+              builder: (context, ref, _) {
+                final downloads = ref
+                    .watch(downloadedFilePathsProvider(groupId))
+                    .value;
+                return GroupDeliverablesPanel(
+                  groupId: groupId,
+                  showLocalSource: true,
+                  resolveLocalPath: (file) {
+                    final local = downloads?[file.id];
+                    return local != null &&
+                            downloadedFileMatchesVersion(local.file, file)
+                        ? local.path
+                        : null;
+                  },
+                  title: '',
+                  loadFiles: () => Future.microtask(
+                    () =>
+                        ref.refresh(groupDeliverablesProvider(groupId).future),
+                  ),
+                  onDownload: (file) =>
+                      ref.read(downloadDeliverableProvider)(file),
+                  onPreview: _AgentFilePreviewActions(ref, groupId).callbacks(),
+                );
+              },
             ),
           ),
         );

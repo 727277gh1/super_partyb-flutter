@@ -106,6 +106,29 @@ void main() {
     expect(find.text('没有待确认的事项'), findsOneWidget);
   });
 
+  testWidgets('确认详情只显示目标事项并提供所属轮次入口', (t) async {
+    (String, String)? opened;
+    await t.pumpWidget(
+      MaterialApp(
+        home: PendingConfirmationsPage(
+          initialConfirmationId: 'cf_2',
+          queryLimit: 50,
+          fetch: () async => [
+            _confirmation(reason: '另一条确认'),
+            _confirmation(id: 'cf_2', turnId: 'turn_2'),
+          ],
+          groupTitleOf: (_) => '对话一',
+          onOpenGroup: (group, turn) => opened = (group, turn),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('确认详情'), findsOneWidget);
+    expect(find.text('另一条确认'), findsNothing);
+    await t.tap(find.text('查看所属轮次'));
+    expect(opened, ('grp_1', 'turn_2'));
+  });
+
   testWidgets('过期状态词达到 AA 对比度（#127）', (t) async {
     // 「已过期」原先用 `scheme.outline`：那是 M3 的**边框**角色，12px 文字压在
     // 卡片上只有 4.27:1（浅色主题），卡在 WCAG AA 的 4.5 之下。

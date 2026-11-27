@@ -131,9 +131,16 @@ void main() {
     expect(find.text('1 项待确认'), findsOneWidget);
     expect(groupRequests, 1);
 
-    await tester.tap(find.text('1 项待确认'));
+    await tester.tap(find.text('查看全部待处理'));
     await tester.pumpAndSettle();
+    expect(find.text('待你处理'), findsOneWidget);
+    expect(find.text('失败与阻塞'), findsOneWidget);
+    expect(find.textContaining('检查签名'), findsOneWidget);
+    await tester.tap(find.text('是否继续发布？'));
+    await tester.pumpAndSettle();
+    expect(find.text('确认详情'), findsOneWidget);
     expect(find.text('是否继续发布？'), findsOneWidget);
+    expect(find.text('查看所属轮次'), findsOneWidget);
     expect(confirmationRequests, 1, reason: '首页和收件箱共用已完成的查询');
     await tester.tap(
       find.byKey(const ValueKey('pending-confirmation-approve')),
@@ -143,6 +150,22 @@ void main() {
     h.router.pop();
     await tester.pumpAndSettle();
     expect(find.text('暂无待确认事项'), findsOneWidget);
+    expect(find.text('待你处理'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('工作概览'), findsOneWidget);
+
+    final work = find.widgetWithText(ListTile, '发布版本').first;
+    await tester.ensureVisible(work);
+    await tester.tap(work);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(ListTile, '本工作待确认'));
+    await tester.pumpAndSettle();
+    expect(h.router.state.uri.queryParameters['group'], groupId);
+    h.router.pop();
+    await tester.pumpAndSettle();
+    h.router.pop();
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('失败与阻塞'));
     await tester.pumpAndSettle();
@@ -159,6 +182,7 @@ void main() {
       ),
     );
     expect(find.text('检查签名'), findsOneWidget);
+    expect(find.text('查看对话'), findsOneWidget);
     h.router.pop();
     await tester.pumpAndSettle();
     expect(find.text('异常任务'), findsOneWidget);
@@ -171,6 +195,7 @@ void main() {
     await tester.tap(find.text('发布版本'));
     await tester.pumpAndSettle();
     expect(find.text('check.txt'), findsOneWidget);
+    expect(find.text('工作区文件 · 本地副本未核实'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.visibility_outlined));
     await tester.pumpAndSettle();
     expect(find.text('签名检查结果'), findsOneWidget);

@@ -5,7 +5,7 @@ import 'package:spb_models/spb_models.dart';
 
 import 'goal_tasks_panel.dart';
 
-enum WorkOverviewSection { home, issues, works, files, more }
+enum WorkOverviewSection { home, inbox, issues, works, files, more }
 
 enum WorkDetailSection { overview, tasks, files }
 
@@ -75,6 +75,9 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
         ),
     ];
     final current = works.where((work) => !work.group.isArchived).toList();
+    final groupTitles = {
+      for (final group in widget.groups) group.id: group.title,
+    };
     final issues = works
         .where((work) => work.summary.needsAttention && !work.group.isArchived)
         .toList();
@@ -119,6 +122,7 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
           title: Text(
             switch (_section) {
               WorkOverviewSection.home => '工作概览',
+              WorkOverviewSection.inbox => '待你处理',
               WorkOverviewSection.issues => '异常任务',
               WorkOverviewSection.works => '当前工作',
               WorkOverviewSection.files => '交付物',
@@ -216,7 +220,12 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
                                   ),
                                 ],
                               ),
-                              const _SectionHeading('待你处理'),
+                              _SectionHeading(
+                                '待你处理',
+                                moreLabel: '查看全部待处理',
+                                onMore: () =>
+                                    _select(WorkOverviewSection.inbox),
+                              ),
                               _OverviewRow(
                                 icon: Icons.pending_actions_outlined,
                                 title: _confirmationLabel,
@@ -270,7 +279,25 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
                               for (final work in current)
                                 _workRow(work, WorkDetailSection.overview),
                             ],
-                            if (_section == WorkOverviewSection.issues) ...[
+                            if (_section == WorkOverviewSection.inbox) ...[
+                              _SectionHeading(
+                                _confirmationLabel,
+                                moreLabel: '打开确认列表',
+                                onMore: confirmItems.isEmpty
+                                    ? null
+                                    : () => widget.onOpenConfirmations(null),
+                              ),
+                              for (final item in confirmItems)
+                                _OverviewRow(
+                                  icon: Icons.pending_actions_outlined,
+                                  title: item.reason,
+                                  detail: groupTitles[item.groupId],
+                                  onTap: () => widget.onOpenConfirmations(item),
+                                ),
+                              const _SectionHeading('失败与阻塞'),
+                            ],
+                            if (_section == WorkOverviewSection.issues ||
+                                _section == WorkOverviewSection.inbox) ...[
                               if (issues.isEmpty)
                                 _OverviewNotice(_issuesStatus),
                               for (final work in issues)
@@ -356,6 +383,10 @@ class WorkOverviewDetailPage extends StatefulWidget {
     this.taskId,
     this.goalId,
     this.onReload,
+    this.confirmations,
+    this.confirmationsUnavailable = false,
+    this.onOpenConfirmations,
+    this.localFiles,
   });
 
   final ChatGroup group;
@@ -365,6 +396,10 @@ class WorkOverviewDetailPage extends StatefulWidget {
   final String? taskId;
   final String? goalId;
   final Future<void> Function()? onReload;
+  final PendingConfirmationSummary? confirmations;
+  final bool confirmationsUnavailable;
+  final VoidCallback? onOpenConfirmations;
+  final GroupFileSummary? localFiles;
 
   @override
   State<WorkOverviewDetailPage> createState() => _WorkOverviewDetailPageState();
@@ -389,6 +424,8 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
       widget.group.currentGoal ?? const {},
     );
     final work = _WorkSummary(widget.group, snapshot);
+    final confirmations = widget.confirmations;
+    final count = confirmations?.byGroup[widget.group.id] ?? 0;
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -447,9 +484,28 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
                             () => _section = WorkDetailSection.tasks,
                           ),
                         ),
+                        if (widget.onOpenConfirmations case final open?)
+                          _OverviewRow(
+                            icon: Icons.pending_actions_outlined,
+                            title: '本工作待确认',
+                            detail: switch (confirmations) {
+                              null when widget.confirmationsUnavailable =>
+                                '待确认状态暂无法核实',
+                              null => '正在读取待确认',
+                              _ when count == 0 && confirmations.isTruncated =>
+                                '当前查询内暂无匹配事项',
+                              _ when count == 0 => '暂无待确认事项',
+                              _ =>
+                                '${confirmations.isTruncated ? '至少 ' : ''}$count 项待确认',
+                            },
+                            onTap: open,
+                          ),
                         _OverviewRow(
                           icon: Icons.folder_outlined,
                           title: '查看工作文件',
+                          detail: widget.localFiles == null
+                              ? null
+                              : '本地同步记录 · ${widget.localFiles!.fileCount} 个文件',
                           onTap: () => setState(
                             () => _section = WorkDetailSection.files,
                           ),
@@ -459,6 +515,7 @@ class _WorkOverviewDetailPageState extends State<WorkOverviewDetailPage> {
                     WorkDetailSection.tasks => GoalTasksPanel(
                       snapshot: snapshot,
                       onReload: widget.onReload,
+                      onOpenProblemConversation: widget.onOpenConversation,
                       focusTaskId: widget.goalId == snapshot.goal?.id
                           ? widget.taskId
                           : null,
@@ -547,10 +604,11 @@ class _OverviewNotice extends StatelessWidget {
 }
 
 class _SectionHeading extends StatelessWidget {
-  const _SectionHeading(this.label, {this.onMore});
+  const _SectionHeading(this.label, {this.onMore, this.moreLabel = '查看全部'});
 
   final String label;
   final VoidCallback? onMore;
+  final String moreLabel;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -566,7 +624,7 @@ class _SectionHeading extends StatelessWidget {
         if (onMore != null)
           TextButton(
             onPressed: onMore,
-            child: Text(label == '交付物' ? '按工作浏览' : '查看全部'),
+            child: Text(label == '交付物' ? '按工作浏览' : moreLabel),
           ),
       ],
     ),

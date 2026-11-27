@@ -1505,6 +1505,14 @@ class _GroupListPageState extends State<GroupListPage> {
         ),
       );
     }
+    if (_filter != _GroupFilter.all) {
+      return Padding(
+        padding: SpbSpacing.pagePadding,
+        child: Center(
+          child: TextButton(onPressed: _loadMore, child: const Text('加载更多对话')),
+        ),
+      );
+    }
     return const SizedBox(height: SpbSpacing.xxl);
   }
 }

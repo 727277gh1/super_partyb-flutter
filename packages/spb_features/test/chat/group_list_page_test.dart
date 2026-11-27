@@ -103,6 +103,44 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
   }
 
+  testWidgets('筛选结果不足一屏时仍可加载下一页', (tester) async {
+    Map<String, dynamic> failedGroup(String id, String title) => groupJson(
+      id: id,
+      title: title,
+      extra: {
+        'current_goal': {
+          'progress': {'error_stopped': 1},
+        },
+      },
+    );
+
+    mockPage(
+      offset: 0,
+      limit: 2,
+      items: [
+        failedGroup('failed-1', '第一页失败对话'),
+        groupJson(id: 'active', title: '其他对话'),
+      ],
+    );
+    mockPage(offset: 2, limit: 2, items: [failedGroup('failed-2', '第二页失败对话')]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupListPage(api: api, pageSize: 2, onOpenWorkOverview: () {}),
+      ),
+    );
+    await settleIo(tester);
+    await tester.tap(find.byTooltip('筛选已加载的对话'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('任务失败'));
+    await tester.pumpAndSettle();
+    expect(find.text('第一页失败对话'), findsOneWidget);
+    expect(find.text('其他对话'), findsNothing);
+    await tester.tap(find.text('加载更多对话'));
+    await settleIo(tester);
+    expect(find.text('第二页失败对话'), findsOneWidget);
+    expect(find.text('加载更多对话'), findsNothing);
+  });
+
   Future<void> pumpPage(
     WidgetTester tester, {
     ThemeData? theme,

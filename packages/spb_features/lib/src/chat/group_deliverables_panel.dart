@@ -144,6 +144,7 @@ class GroupDeliverablesPanel extends StatefulWidget {
     this.onReveal,
     this.onPreview,
     this.resolveLocalPath,
+    this.showLocalSource = false,
     this.reloadToken,
     this.title = '交付物',
     this.emptyHint = '这个对话还没有交付物',
@@ -169,6 +170,7 @@ class GroupDeliverablesPanel extends StatefulWidget {
   /// 交付物同步索引查询（见类文档「两条本地路径来源」）。null = 不做同步查询
   /// （此时「打开 / 定位」仍只在手动下载后可用）。
   final ResolveLocalDeliverable? resolveLocalPath;
+  final bool showLocalSource;
 
   /// 刷新令牌：变化时强制重新拉取。
   ///
@@ -725,6 +727,12 @@ class _GroupDeliverablesPanelState extends State<GroupDeliverablesPanel> {
         maxLines: 1,
         style: theme.textTheme.bodyMedium,
       ),
+      subtitle: widget.showLocalSource
+          ? Text(
+              localPath != null ? '有本地副本' : '工作区文件 · 本地副本未核实',
+              style: SpbType.listMeta(theme.textTheme),
+            )
+          : null,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

@@ -122,6 +122,7 @@ class GoalTasksPanel extends StatefulWidget {
     this.noTasksHint = '还没有任务',
     this.reloadToken,
     this.focusTaskId,
+    this.onOpenProblemConversation,
   });
 
   /// 当前目标快照（含任务与进度）。由父层给出，面板不缓存副本。
@@ -163,6 +164,7 @@ class GoalTasksPanel extends StatefulWidget {
 
   /// 从异常任务进入只读清单时，优先显示对应任务。
   final String? focusTaskId;
+  final VoidCallback? onOpenProblemConversation;
 
   @override
   State<GoalTasksPanel> createState() => _GoalTasksPanelState();
@@ -653,6 +655,13 @@ class _GoalTasksPanelState extends State<GoalTasksPanel> {
               ],
             ),
           ),
+          if ((task.hasError || task.isBlocked) &&
+              widget.onOpenProblemConversation != null)
+            TextButton.icon(
+              onPressed: widget.onOpenProblemConversation,
+              icon: const Icon(Icons.forum_outlined),
+              label: const Text('查看对话'),
+            ),
           ?_actionsRow(task, index, total),
         ],
       ),

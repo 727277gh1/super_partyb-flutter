@@ -31,6 +31,7 @@ class PendingConfirmationsPage extends StatefulWidget {
     this.onOpenGroup,
     this.onResolve,
     this.initialConfirmationId,
+    this.groupId,
     this.queryLimit,
   });
 
@@ -41,6 +42,7 @@ class PendingConfirmationsPage extends StatefulWidget {
   /// 找不到时返回 null，卡片展示「未知对话」。
   final String? Function(String groupId) groupTitleOf;
   final String? initialConfirmationId;
+  final String? groupId;
   final int? queryLimit;
 
   /// 点击某条确认时跳转到对应对话（groupId, turnId）。
@@ -85,10 +87,13 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
       final visible = summary?.items ?? items;
       final selected = widget.initialConfirmationId;
       setState(() {
-        _items = [
-          ...visible.where((item) => item.id == selected),
-          ...visible.where((item) => item.id != selected),
-        ];
+        _items = visible
+            .where(
+              (item) =>
+                  (selected == null || item.id == selected) &&
+                  (widget.groupId == null || item.groupId == widget.groupId),
+            )
+            .toList();
         _isTruncated = summary?.isTruncated ?? false;
         _loading = false;
       });
@@ -139,7 +144,13 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
 
   @override
   Widget build(BuildContext context) {
-    const title = Text('待确认');
+    final title = Text(
+      widget.initialConfirmationId != null
+          ? '确认详情'
+          : widget.groupId != null
+          ? '本工作待确认'
+          : '待确认',
+    );
     final refreshBtn = IconButton(
       key: const ValueKey('pending-confirmations-refresh'),
       icon: const Icon(Icons.refresh),
@@ -195,6 +206,7 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
                 confirmation: items[i],
                 groupTitle: widget.groupTitleOf(items[i].groupId),
                 resolving: _resolving.contains(items[i].id),
+                showTurnAction: widget.initialConfirmationId != null,
                 onOpenGroup: widget.onOpenGroup == null
                     ? null
                     : () => widget.onOpenGroup!(
@@ -219,6 +231,7 @@ class _ConfirmationTile extends StatelessWidget {
     required this.resolving,
     this.onOpenGroup,
     this.onResolve,
+    this.showTurnAction = false,
   });
 
   final ChatConfirmation confirmation;
@@ -226,6 +239,7 @@ class _ConfirmationTile extends StatelessWidget {
   final bool resolving;
   final VoidCallback? onOpenGroup;
   final void Function(String action)? onResolve;
+  final bool showTurnAction;
 
   @override
   Widget build(BuildContext context) {
@@ -241,7 +255,7 @@ class _ConfirmationTile extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             // 对话标题（上下文）：点击跳回该对话。
-            if (onOpenGroup != null)
+            if (onOpenGroup != null && !showTurnAction)
               InkWell(
                 onTap: onOpenGroup,
                 child: Row(
@@ -292,6 +306,12 @@ class _ConfirmationTile extends StatelessWidget {
             const SizedBox(height: SpbSpacing.xs),
             // 过期时间提示（显著）。
             _expiryHint(context),
+            if (showTurnAction && onOpenGroup != null)
+              TextButton.icon(
+                onPressed: onOpenGroup,
+                icon: const Icon(Icons.forum_outlined),
+                label: const Text('查看所属轮次'),
+              ),
             const SizedBox(height: SpbSpacing.sm),
             // 解决按钮。
             if (onResolve != null)

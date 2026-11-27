@@ -362,6 +362,7 @@ List<RouteBase> buildDesktopRoutes() {
             state,
             _PendingConfirmationsPage(
               confirmationId: state.uri.queryParameters['id'],
+              groupId: state.uri.queryParameters['group'],
             ),
           ),
         ),
@@ -670,9 +671,10 @@ class _SearchPage extends ConsumerWidget {
 // 预拉取列表涉及的 group 标题（`getGroup`），拼一个 `groupId → title` 缓存供
 // `groupTitleOf` 同步查询。解决确认复用既有 `resolveConfirmation`（路径带 group_id）。
 class _PendingConfirmationsPage extends ConsumerStatefulWidget {
-  const _PendingConfirmationsPage({this.confirmationId});
+  const _PendingConfirmationsPage({this.confirmationId, this.groupId});
 
   final String? confirmationId;
+  final String? groupId;
 
   @override
   ConsumerState<_PendingConfirmationsPage> createState() =>
@@ -694,6 +696,7 @@ class _PendingConfirmationsPageState
     ref.listen(pendingConfirmationsProvider, (_, _) {});
     return PendingConfirmationsPage(
       initialConfirmationId: widget.confirmationId,
+      groupId: widget.groupId,
       queryLimit: ChatApi.kConfirmationsRequestLimit,
       fetch: () async {
         final pending = _initialFetch
@@ -701,7 +704,15 @@ class _PendingConfirmationsPageState
             : ref.refresh(pendingConfirmationsProvider.future);
         _initialFetch = false;
         final items = await pending;
-        final ids = items.map((item) => item.groupId).toSet();
+        final ids = items
+            .where(
+              (item) =>
+                  (widget.confirmationId == null ||
+                      item.id == widget.confirmationId) &&
+                  (widget.groupId == null || item.groupId == widget.groupId),
+            )
+            .map((item) => item.groupId)
+            .toSet();
         await Future.wait(
           ids.where((id) => id.isNotEmpty && !_titles.contains(id)).map((
             id,
@@ -3442,6 +3453,14 @@ class _WorkOverviewDetail extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final provider = _overviewWorkProvider(groupId);
+    final pending = ref.watch(pendingConfirmationsProvider);
+    final confirmations = pending.isLoading || pending.hasError
+        ? null
+        : PendingConfirmationSummary.fromItems(
+            pending.requireValue,
+            limit: ChatApi.kConfirmationsRequestLimit,
+          );
+    final localFiles = ref.watch(groupFileSummariesProvider).value?[groupId];
     return ref
         .watch(provider)
         .when(
@@ -3463,11 +3482,21 @@ class _WorkOverviewDetail extends ConsumerWidget {
             initialSection: section,
             goalId: goalId,
             taskId: taskId,
+            confirmations: confirmations,
+            confirmationsUnavailable: pending.hasError && !pending.isLoading,
+            localFiles: localFiles,
+            onOpenConfirmations: () => context.push(
+              Uri(
+                path: SpbRoutes.confirmations,
+                queryParameters: {'group': groupId},
+              ).toString(),
+            ),
             onOpenConversation: () => context.push(SpbRoutes.chat(groupId)),
             onReload: () => ref.refresh(provider.future).then<void>((_) {}),
             deliverablesBuilder: (context) => Consumer(
               builder: (context, ref, _) => GroupDeliverablesPanel(
                 groupId: groupId,
+                showLocalSource: true,
                 title: '',
                 loadFiles: () => Future.microtask(
                   () => ref.refresh(groupDeliverablesProvider(groupId).future),
