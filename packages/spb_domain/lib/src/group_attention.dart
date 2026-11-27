@@ -9,6 +9,7 @@ class PendingConfirmationSummary {
   }) : isTruncated = items.length >= limit {
     final at = now ?? DateTime.now();
     final seen = <String>{};
+    final valid = <ChatConfirmation>[];
     final counts = <String, int>{};
     for (final item in items) {
       if (!item.isPending ||
@@ -19,14 +20,17 @@ class PendingConfirmationSummary {
           !seen.add(item.id)) {
         continue;
       }
+      valid.add(item);
       counts.update(item.groupId, (n) => n + 1, ifAbsent: () => 1);
     }
+    this.items = List.unmodifiable(valid);
     byGroup = Map.unmodifiable(counts);
     total = counts.values.fold(0, (sum, n) => sum + n);
   }
 
   /// 服务端无 offset/cursor；满页只能证明这些条目存在，不能证明没有更多。
   final bool isTruncated;
+  late final List<ChatConfirmation> items;
   late final Map<String, int> byGroup;
   late final int total;
 }

@@ -25,6 +25,20 @@ class SpbRoutes {
   const SpbRoutes._();
 
   static const conversations = '/';
+  static const workOverview = '/?view=work';
+
+  static String overviewWork(
+    String groupId,
+    WorkDetailSection section, {
+    GoalTask? task,
+  }) => Uri(
+    pathSegments: ['', 'work-overview', groupId],
+    queryParameters: {
+      'section': section.name,
+      if (task != null) 'goal': task.goalId,
+      if (task != null) 'task': task.taskId,
+    },
+  ).toString();
   static const settings = '/settings';
 
   /// 无归属输入窗（带附件，走 `/me/quick-capture/enqueue`）。
@@ -134,13 +148,16 @@ class SpbRoutes {
 /// 桌面端与这一层结构相同（两栏布局，侧边栏只是布局而非导航栈）。
 GoRouter createMobileRouter({
   Listenable? refreshListenable,
-  String initialLocation = SpbRoutes.conversations,
+  String initialLocation = SpbRoutes.workOverview,
   bool externalQuickCapture = false,
 }) {
   return GoRouter(
     initialLocation: initialLocation,
     routes: buildMobileRoutes(),
-    redirect: buildAuthRedirect(externalQuickCapture: externalQuickCapture),
+    redirect: buildAuthRedirect(
+      externalQuickCapture: externalQuickCapture,
+      fallbackRoute: SpbRoutes.workOverview,
+    ),
     refreshListenable: refreshListenable,
   );
 }
@@ -154,6 +171,7 @@ GoRouter createMobileRouter({
 ///   会看到登录页闪一下），由 `refreshListenable` 在判定完成后重跑；
 /// - 未认证时带上 `from` 参数记住原目标，登录后可回跳。
 GoRouterRedirect buildAuthRedirect({
+  String fallbackRoute = SpbRoutes.conversations,
   AuthState Function()? authState,
   bool externalQuickCapture = false,
 }) {
@@ -213,7 +231,7 @@ GoRouterRedirect buildAuthRedirect({
         return '${SpbRoutes.login}?from=${Uri.encodeComponent(target)}';
       }
       return auth != null && auth.isAuthenticated
-          ? SpbRoutes.conversations
+          ? fallbackRoute
           : SpbRoutes.login;
     }
 
@@ -223,7 +241,7 @@ GoRouterRedirect buildAuthRedirect({
     // 回跳，与登录页同一套白名单校验）。
     if (auth.isLocked) {
       if (state.matchedLocation == SpbRoutes.lock) return null;
-      return _lockLocation(state.matchedLocation);
+      return _lockLocation(_targetLocation(state.uri));
     }
 
     // 停在锁屏页但已不需要锁（刚解锁 / 用户在锁屏页选了「改用登录」）：
@@ -231,7 +249,7 @@ GoRouterRedirect buildAuthRedirect({
     if (state.matchedLocation == SpbRoutes.lock) {
       if (!auth.isAuthenticated) return SpbRoutes.login;
       return _safeFrom(state.uri.queryParameters['from'], SpbRoutes.login) ??
-          SpbRoutes.conversations;
+          fallbackRoute;
     }
 
     return resolveAuthRedirect(
@@ -244,7 +262,7 @@ GoRouterRedirect buildAuthRedirect({
       targetLocation: _targetLocation(state.uri),
       fromRaw: state.uri.queryParameters['from'],
       loginRoute: SpbRoutes.login,
-      fallbackRoute: SpbRoutes.conversations,
+      fallbackRoute: fallbackRoute,
     );
   };
 }
@@ -369,6 +387,7 @@ List<RouteBase> buildMobileRoutes() {
           listenable: delegate,
           builder: (context, _) => _ConversationsTab(
             isActive: delegate.state.uri.path == SpbRoutes.conversations,
+            showWorkOverview: state.uri.queryParameters['view'] == 'work',
           ),
         );
       },
@@ -389,7 +408,17 @@ List<RouteBase> buildMobileRoutes() {
         ),
         GoRoute(
           path: 'confirmations',
-          builder: (context, state) => const _PendingConfirmationsPage(),
+          builder: (context, state) => _PendingConfirmationsPage(
+            confirmationId: state.uri.queryParameters['id'],
+          ),
+        ),
+        GoRoute(
+          path: 'work-overview',
+          redirect: (context, state) => SpbRoutes.workOverview,
+        ),
+        GoRoute(
+          path: 'work-overview/:groupId',
+          builder: (context, state) => _workOverviewDetail(state),
         ),
         GoRoute(
           path: 'my-turns',
@@ -553,9 +582,13 @@ class _SessionLockPage extends ConsumerWidget {
 /// 没有 `groupActionProvider` 那种多结果语义需要归一化。导航复用 `onOpenGroup`
 /// （见桌面端同一处的说明）。
 class _ConversationsTab extends ConsumerWidget {
-  const _ConversationsTab({required this.isActive});
+  const _ConversationsTab({
+    required this.isActive,
+    required this.showWorkOverview,
+  });
 
   final bool isActive;
+  final bool showWorkOverview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -575,76 +608,106 @@ class _ConversationsTab extends ConsumerWidget {
     // agent_id → 名称（服务端 group 列表不带 agent_name，见 `agentNamesProvider`）。
     // 未加载完/失败时给 null：页面回退显示 id，列表不因这条展示细节而阻断。
     final agentNames = ref.watch(agentNamesProvider).value;
-    return GroupListPage(
-      api: api,
-      isActive: isActive,
-      // group 变更实时增量更新（新建/删除/归档/改名）。
-      //
-      // 列表页自己无法收到事件：它不持有 SSE 连接（连接由对话页 `start()`
-      // 建立）。本 provider 用 `ensureConnected` 确保连接在，再转发变更流
-      // ——详见 provider 文档。
-      groupUpdates: ref.watch(groupUpdatesProvider),
-      onOpenGroup: (group) => context.go(SpbRoutes.chat(group.id)),
-      onGroupAction: ref.watch(groupActionProvider),
-      // 结项快照的两个客户端能力（与桌面端同构，实现差异在下面的方法里）。
-      onOpenSnapshotSite: _openSnapshotSite,
-      onSaveSnapshot: _saveSnapshotFile,
-      groupFileSummary: fileSummaries == null
-          ? null
-          : (groupId) => fileSummaries[groupId],
-      agentNameOf: agentNames == null ? null : (id) => agentNames[id],
-      onSearch: () => context.go(SpbRoutes.search),
-      onOpenConfirmations: () => context.go(SpbRoutes.confirmations),
-      pendingConfirmationCount: pendingSummary?.total ?? 0,
-      pendingConfirmations: pendingSummary,
-      pendingConfirmationsUnavailable:
-          pending != null && pending.hasError && !pending.isLoading,
-      onRefreshConfirmations: () =>
-          ref.invalidate(pendingConfirmationsProvider),
-      // 工作台（小程序 BFF）只有移动端接——它是为小程序/移动端做的投影层。
-      onOpenWorks: () => context.push(SpbRoutes.works),
-      // 习惯：两端都接（端点与页面都是共享的，见 `spb_features` 的 `HabitsPage`）。
-      onOpenHabits: () => context.push(SpbRoutes.habits),
-      // 记忆：与习惯并列（同属「对话的衍生视图」），两端都接。
-      onOpenMemories: () => context.push(SpbRoutes.memories),
-      // 全局设置：两端都接。
-      //
-      // 窄屏进 `≡` 菜单（`menu-group-list-settings`）、宽屏常驻图标
-      // （`group-list-settings`）——由 `GroupListPage` 按宽度分档。用 `push`
-      // 而不是 `go`：设置是整屏页，返回要回到列表原样（滚动位置不丢）。
-      onOpenSettings: () => context.push(SpbRoutes.settings),
-      // 对话列表缓存（issue #26 切片 A）。与桌面端同构，理由见桌面端 router 注释：
-      // userId 必须走本地优先的 `cachedUserIdProvider`，否则断网时拿不到 userId、
-      // 回落失效（而断网正是本功能要覆盖的场景）。
-      cache: ref.watch(groupCacheStoreProvider),
-      userId: ref.watch(cachedUserIdProvider).value,
-      // 无归属快速输入入口（带附件）。
-      //
-      // ## 为什么移动端需要它
-      //
-      // 此前 `/overlay` 与 `/quick-capture` 两条路由都注册了、页面与测试也在，
-      // 但**没有任何导航调用点**——用户碰不到（桌面端靠 Alt+Space 与托盘，
-      // 移动端没有快捷键也没有托盘）。移动端只能从列表页进入，故用 FAB。
-      //
-      // 后来 `/quick-capture` 那条被彻底删除（无导航点且功能是它的子集），
-      // 本 FAB 就是**唯一**入口。
-      //
-      // 用 `push` 而非 `go`：悬浮窗是临时页，`go` 会把它替换进列表所在的
-      // 分支栈，返回时列表的滚动位置会丢。
-      onOpenQuickCapture: () => context.push(SpbRoutes.overlay),
-      // 不需要 userId：身份来自网关注入的 `X-User-ID`，请求体里没有 user_id。
-      onCreateGroup: (title) => api.createGroup(title: title),
-      // 新建入口用 FAB（＋）：桌面端靠 AppBar 图标，移动端靠拇指可达的 FAB。
-      // 显式声明而不是让页面读平台（`flutter test` 的 defaultTargetPlatform
-      // 恒为 android，桌面用例会跑错分支，见 `GroupListPage.createInFab` 文档）。
-      createInFab: true,
+    final userId = showWorkOverview
+        ? ref.watch(currentUserIdProvider).value
+        : null;
+    return KeyedSubtree.wrap(
+      GroupListPage(
+        api: api,
+        isActive: isActive,
+        showWorkOverview: showWorkOverview,
+        overviewGoalUpdates: userId == null || userId.isEmpty
+            ? null
+            : ref.watch(chatStreamControllerProvider(userId)).goalUpdates,
+        onOpenWorkOverview: () => context.go(SpbRoutes.workOverview),
+        onOpenConversationList: () => context.go(SpbRoutes.conversations),
+        onOpenWorkDetail: (group, section, {task}) =>
+            context.push(SpbRoutes.overviewWork(group.id, section, task: task)),
+        onOpenOverviewConfirmations: (confirmation) => context.push(
+          confirmation == null
+              ? SpbRoutes.confirmations
+              : Uri(
+                  path: SpbRoutes.confirmations,
+                  queryParameters: {'id': confirmation.id},
+                ).toString(),
+        ),
+        // group 变更实时增量更新（新建/删除/归档/改名）。
+        //
+        // 列表页自己无法收到事件：它不持有 SSE 连接（连接由对话页 `start()`
+        // 建立）。本 provider 用 `ensureConnected` 确保连接在，再转发变更流
+        // ——详见 provider 文档。
+        groupUpdates: ref.watch(groupUpdatesProvider),
+        onOpenGroup: (group) => context.go(SpbRoutes.chat(group.id)),
+        onGroupAction: ref.watch(groupActionProvider),
+        // 结项快照的两个客户端能力（与桌面端同构，实现差异在下面的方法里）。
+        onOpenSnapshotSite: _openSnapshotSite,
+        onSaveSnapshot: _saveSnapshotFile,
+        groupFileSummary: fileSummaries == null
+            ? null
+            : (groupId) => fileSummaries[groupId],
+        agentNameOf: agentNames == null ? null : (id) => agentNames[id],
+        onSearch: () {
+          if (showWorkOverview) {
+            context.push(SpbRoutes.search);
+          } else {
+            context.go(SpbRoutes.search);
+          }
+        },
+        onOpenConfirmations: () => context.go(SpbRoutes.confirmations),
+        pendingConfirmationCount: pendingSummary?.total ?? 0,
+        pendingConfirmations: pendingSummary,
+        pendingConfirmationsUnavailable:
+            pending != null && pending.hasError && !pending.isLoading,
+        onRefreshConfirmations: () =>
+            ref.invalidate(pendingConfirmationsProvider),
+        // 工作台（小程序 BFF）只有移动端接——它是为小程序/移动端做的投影层。
+        onOpenWorks: () => context.push(SpbRoutes.works),
+        // 习惯：两端都接（端点与页面都是共享的，见 `spb_features` 的 `HabitsPage`）。
+        onOpenHabits: () => context.push(SpbRoutes.habits),
+        // 记忆：与习惯并列（同属「对话的衍生视图」），两端都接。
+        onOpenMemories: () => context.push(SpbRoutes.memories),
+        // 全局设置：两端都接。
+        //
+        // 窄屏进 `≡` 菜单（`menu-group-list-settings`）、宽屏常驻图标
+        // （`group-list-settings`）——由 `GroupListPage` 按宽度分档。用 `push`
+        // 而不是 `go`：设置是整屏页，返回要回到列表原样（滚动位置不丢）。
+        onOpenSettings: () => context.push(SpbRoutes.settings),
+        // 对话列表缓存（issue #26 切片 A）。与桌面端同构，理由见桌面端 router 注释：
+        // userId 必须走本地优先的 `cachedUserIdProvider`，否则断网时拿不到 userId、
+        // 回落失效（而断网正是本功能要覆盖的场景）。
+        cache: ref.watch(groupCacheStoreProvider),
+        userId: ref.watch(cachedUserIdProvider).value,
+        // 无归属快速输入入口（带附件）。
+        //
+        // ## 为什么移动端需要它
+        //
+        // 此前 `/overlay` 与 `/quick-capture` 两条路由都注册了、页面与测试也在，
+        // 但**没有任何导航调用点**——用户碰不到（桌面端靠 Alt+Space 与托盘，
+        // 移动端没有快捷键也没有托盘）。移动端只能从列表页进入，故用 FAB。
+        //
+        // 后来 `/quick-capture` 那条被彻底删除（无导航点且功能是它的子集），
+        // 本 FAB 就是**唯一**入口。
+        //
+        // 用 `push` 而非 `go`：悬浮窗是临时页，`go` 会把它替换进列表所在的
+        // 分支栈，返回时列表的滚动位置会丢。
+        onOpenQuickCapture: () => context.push(SpbRoutes.overlay),
+        // 不需要 userId：身份来自网关注入的 `X-User-ID`，请求体里没有 user_id。
+        onCreateGroup: (title) => api.createGroup(title: title),
+        // 新建入口用 FAB（＋）：桌面端靠 AppBar 图标，移动端靠拇指可达的 FAB。
+        // 显式声明而不是让页面读平台（`flutter test` 的 defaultTargetPlatform
+        // 恒为 android，桌面用例会跑错分支，见 `GroupListPage.createInFab` 文档）。
+        createInFab: true,
+      ),
+      ref.watch(sessionRevisionProvider),
     );
   }
 }
 
 /// 跨 group 待确认收件箱（移动端，语义同桌面端 `_PendingConfirmationsPage`）。
 class _PendingConfirmationsPage extends ConsumerStatefulWidget {
-  const _PendingConfirmationsPage();
+  const _PendingConfirmationsPage({this.confirmationId});
+
+  final String? confirmationId;
 
   @override
   ConsumerState<_PendingConfirmationsPage> createState() =>
@@ -656,38 +719,46 @@ class _PendingConfirmationsPageState
   /// groupId → title 缓存（有界，[GroupTitleCache]，docs/memory-audit.md G3）。
   /// 与桌面端同构：预取只查缺的，淘汰只导致下次重新拉取。
   final _titles = GroupTitleCache();
+  bool _initialFetch = true;
 
   @override
   Widget build(BuildContext context) {
     final api = ref.watch(chatApiProvider);
+    ref.listen(pendingConfirmationsProvider, (_, _) {});
     return PendingConfirmationsPage(
+      initialConfirmationId: widget.confirmationId,
+      queryLimit: ChatApi.kConfirmationsRequestLimit,
       fetch: () async {
-        final items = await api.listConfirmationsTyped(status: 'pending');
+        final pending = _initialFetch
+            ? ref.read(pendingConfirmationsProvider.future)
+            : ref.refresh(pendingConfirmationsProvider.future);
+        _initialFetch = false;
+        final items = await pending;
+        final ids = items.map((item) => item.groupId).toSet();
         await Future.wait(
-          items.map((c) async {
-            if (_titles.contains(c.groupId)) return;
+          ids.where((id) => id.isNotEmpty && !_titles.contains(id)).map((
+            id,
+          ) async {
             try {
-              final g = await api.getGroup(c.groupId);
-              _titles.remember(c.groupId, g.title);
-            } on Object catch (e) {
-              // 拉取失败不阻断列表渲染（卡片展示「未知对话」）。
+              final group = await api.getGroup(id);
+              _titles.remember(id, group.title);
+            } on SpbError catch (error) {
               SpbLog.debug('待确认卡片预取对话标题失败', {
-                'group_id': c.groupId,
-                'error': e.toString(),
+                'group_id': id,
+                'error': error.toString(),
               });
             }
           }),
         );
-        // 首页卡片与全局角标共用这份列表；刷新源数据，避免复用旧计数。
-        ref.invalidate(pendingConfirmationsProvider);
         return items;
       },
       groupTitleOf: (gid) => _titles.titleOf(gid),
       // 待确认事项属于**某一轮**：带锚点进去才能直接看到它上下文。
       onOpenGroup: (groupId, turnId) =>
-          context.go(SpbRoutes.chat(groupId, turn: turnId)),
+          context.push(SpbRoutes.chat(groupId, turn: turnId)),
       onResolve: (c, action) async {
         await api.resolveConfirmation(c.groupId, c.id, action: action);
+        if (mounted) ref.invalidate(pendingConfirmationsProvider);
       },
     );
   }
@@ -2741,7 +2812,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
           ref.read(chatStreamControllerProvider(userId)).reconnect(),
       onDownloadAgentFile: (file) => _downloadAgentFile(file, userId),
       // 图片类交付物在时间线内联显示缩略图（与桌面端同源，走 `UfsApi.thumbnail`）。
-      onLoadThumbnailAgentFile: (file) => _loadAgentFileThumbnail(file),
+      onLoadThumbnailAgentFile: _agentFilePreviewCallbacks().loadThumbnail,
       // 文件预览（text / image / external 三类）。
       //
       // 与桌面端的**关键差异**：移动端能接 `openExternal`，但不能接
@@ -2929,6 +3000,97 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     }
   }
 
+  AgentFilePreviewCallbacks _agentFilePreviewCallbacks() =>
+      _AgentFilePreviewActions(ref, widget.groupId).callbacks();
+
+  static String _optionToAction(String option) => switch (option) {
+    '继续' => 'approve',
+    '取消' => 'reject',
+    _ => option,
+  };
+}
+
+Widget _workOverviewDetail(GoRouterState state) {
+  final query = state.uri.queryParameters;
+  final section = WorkDetailSection.values
+      .where((section) => section.name == query['section'])
+      .firstOrNull;
+  return _WorkOverviewDetail(
+    groupId: state.pathParameters['groupId'] ?? '',
+    section: section ?? WorkDetailSection.overview,
+    goalId: query['goal'],
+    taskId: query['task'],
+  );
+}
+
+final _overviewWorkProvider = FutureProvider.autoDispose
+    .family<ChatGroup, String>((ref, groupId) {
+      ref.watch(sessionRevisionProvider);
+      return ref.watch(chatApiProvider).getGroup(groupId);
+    });
+
+class _WorkOverviewDetail extends ConsumerWidget {
+  const _WorkOverviewDetail({
+    required this.groupId,
+    required this.section,
+    this.goalId,
+    this.taskId,
+  });
+
+  final String groupId;
+  final WorkDetailSection section;
+  final String? goalId;
+  final String? taskId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = _overviewWorkProvider(groupId);
+    return ref
+        .watch(provider)
+        .when(
+          loading: () => Scaffold(
+            appBar: AppBar(title: const Text('工作详情')),
+            body: const Center(child: CircularProgressIndicator()),
+          ),
+          error: (_, _) => Scaffold(
+            appBar: AppBar(title: const Text('工作详情')),
+            body: Center(
+              child: TextButton(
+                onPressed: () => ref.invalidate(provider),
+                child: const Text('工作详情读取失败，重试'),
+              ),
+            ),
+          ),
+          data: (group) => WorkOverviewDetailPage(
+            group: group,
+            initialSection: section,
+            goalId: goalId,
+            taskId: taskId,
+            onOpenConversation: () => context.push(SpbRoutes.chat(groupId)),
+            onReload: () => ref.refresh(provider.future).then<void>((_) {}),
+            deliverablesBuilder: (context) => Consumer(
+              builder: (context, ref, _) => GroupDeliverablesPanel(
+                groupId: groupId,
+                title: '',
+                loadFiles: () => Future.microtask(
+                  () => ref.refresh(groupDeliverablesProvider(groupId).future),
+                ),
+                onDownload: (file) =>
+                    ref.read(downloadDeliverableProvider)(file),
+                onPreview: _AgentFilePreviewActions(ref, groupId).callbacks(),
+              ),
+            ),
+          ),
+        );
+  }
+}
+
+class _AgentFilePreviewActions {
+  const _AgentFilePreviewActions(this.ref, this.groupId);
+
+  final WidgetRef ref;
+  final String groupId;
+
   /// 预览能力打包（时间线卡片 / 交付物弹层**共用同一份**）。
   ///
   /// ## 为什么抽成方法
@@ -2941,17 +3103,16 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   ///
   /// 每次调用返回新对象：卡片/面板都不比较回调 identity（只按文件身份判
   /// 是否重拉），故不需要缓存。
-  AgentFilePreviewCallbacks _agentFilePreviewCallbacks() =>
-      AgentFilePreviewCallbacks(
-        loadBytes: _loadAgentFileBytes,
-        // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
-        // 复用卡片内联那条缩略图链路，不额外发明尺寸。
-        loadThumbnail: (file) => _loadAgentFileThumbnail(file),
-        openExternal: _openAgentFileExternal,
-        // map spec 的地点行：跳高德。移动端本就是「跳出去打开」的语义，
-        // 故这里与 `openExternal` 用同一个 `url_launcher` 入口。
-        openMapMarker: _openMapMarker,
-      );
+  AgentFilePreviewCallbacks callbacks() => AgentFilePreviewCallbacks(
+    loadBytes: _loadAgentFileBytes,
+    // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
+    // 复用卡片内联那条缩略图链路，不额外发明尺寸。
+    loadThumbnail: (file) => _loadAgentFileThumbnail(file),
+    openExternal: _openAgentFileExternal,
+    // map spec 的地点行：跳高德。移动端本就是「跳出去打开」的语义，
+    // 故这里与 `openExternal` 用同一个 `url_launcher` 入口。
+    openMapMarker: _openMapMarker,
+  );
 
   /// 拉取 agent 文件缩略图（仅图片类）。详见桌面端同名方法。
   Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {
@@ -2979,7 +3140,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   }
 
   Future<List<int>?> _readLocalAgentFile(AgentFileItem file) async {
-    final entry = agentFileDownloadEntry(file, widget.groupId);
+    final entry = agentFileDownloadEntry(file, groupId);
     final path = await _localAgentFilePath(file, entry);
     if (path == null) return null;
     final local = File(path);
@@ -2998,7 +3159,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
         final workspace = await stateStore.load(workspaceStateKey);
         final workspaceRel = resolveLocalDeliverablePath(
           workspace,
-          widget.groupId,
+          groupId,
           entry.path,
         );
         if (workspaceRel != null &&
@@ -3010,10 +3171,10 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
           if (await File(path).exists()) return path;
         }
 
-        final singleGroup = await stateStore.load(widget.groupId);
+        final singleGroup = await stateStore.load(groupId);
         final singleRel = resolveLocalDeliverablePath(
           singleGroup,
-          widget.groupId,
+          groupId,
           entry.path,
           layout: DeliverableSyncLayout.singleGroup,
         );
@@ -3029,9 +3190,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     } on Object catch (e) {
       SpbLog.debug('读取移动端同步副本失败，继续查下载记录', {'error': '$e'});
     }
-    return ref
-        .read(downloadedFileStoreProvider)
-        .localPath(widget.groupId, entry);
+    return ref.read(downloadedFileStoreProvider).localPath(groupId, entry);
   }
 
   /// 在高德地图打开一个地点（map spec 的地点行，issue #12）。
@@ -3129,12 +3288,6 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
   String _legacyAgentFilePreviewUrl(String fileId) =>
       '${SpbEndpoints.current.ufsBaseUrl}/preview.html'
       '?file_id=${Uri.encodeQueryComponent(fileId)}';
-
-  static String _optionToAction(String option) => switch (option) {
-    '继续' => 'approve',
-    '取消' => 'reject',
-    _ => option,
-  };
 }
 
 /// 悬浮输入窗页面。

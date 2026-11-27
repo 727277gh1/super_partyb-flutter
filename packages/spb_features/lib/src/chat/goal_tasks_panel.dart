@@ -121,6 +121,7 @@ class GoalTasksPanel extends StatefulWidget {
     this.emptyHint = '这个对话还没有目标',
     this.noTasksHint = '还没有任务',
     this.reloadToken,
+    this.focusTaskId,
   });
 
   /// 当前目标快照（含任务与进度）。由父层给出，面板不缓存副本。
@@ -159,6 +160,9 @@ class GoalTasksPanel extends StatefulWidget {
 
   /// 切换对话/目标时重置草稿（Flutter 会复用本 State）。
   final Object? reloadToken;
+
+  /// 从异常任务进入只读清单时，优先显示对应任务。
+  final String? focusTaskId;
 
   @override
   State<GoalTasksPanel> createState() => _GoalTasksPanelState();
@@ -378,7 +382,14 @@ class _GoalTasksPanelState extends State<GoalTasksPanel> {
       );
     }
 
-    final tasks = widget.snapshot.tasks;
+    final source = widget.snapshot.tasks;
+    final focus = widget.focusTaskId;
+    final tasks = focus == null
+        ? source
+        : [
+            ...source.where((task) => task.taskId == focus),
+            ...source.where((task) => task.taskId != focus),
+          ];
 
     return ListView(
       key: const ValueKey('goal-tasks-list'),
@@ -528,7 +539,11 @@ class _GoalTasksPanelState extends State<GoalTasksPanel> {
         borderRadius: SpbRadius.cardAll,
         // 边框承载状态色：一眼扫过就能看出哪条卡住了 / 出错了。
         // 完成态更淡（它是「已完成」，不需要再吸引注意）。
-        border: Border.all(color: tone.withValues(alpha: done ? 0.2 : 0.4)),
+        border: Border.all(
+          color: task.taskId == widget.focusTaskId
+              ? tone
+              : tone.withValues(alpha: done ? 0.2 : 0.4),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:spb_core/spb_core.dart';
 
 import 'package:spb_design/spb_design.dart';
+import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_ui/spb_ui.dart';
 
@@ -29,6 +30,8 @@ class PendingConfirmationsPage extends StatefulWidget {
     required this.groupTitleOf,
     this.onOpenGroup,
     this.onResolve,
+    this.initialConfirmationId,
+    this.queryLimit,
   });
 
   /// 拉取待确认列表。返回的是 pending 项（服务端已排除已过期）。
@@ -37,6 +40,8 @@ class PendingConfirmationsPage extends StatefulWidget {
   /// 给定 groupId 返回对话标题（用于在卡片上展示上下文）。
   /// 找不到时返回 null，卡片展示「未知对话」。
   final String? Function(String groupId) groupTitleOf;
+  final String? initialConfirmationId;
+  final int? queryLimit;
 
   /// 点击某条确认时跳转到对应对话（groupId, turnId）。
   final void Function(String groupId, String turnId)? onOpenGroup;
@@ -55,6 +60,7 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
   List<ChatConfirmation>? _items;
   Object? _error;
   bool _loading = true;
+  bool _isTruncated = false;
   // 正在解决的 confirmation id → 防重复点击。
   final _resolving = <String>{};
 
@@ -72,8 +78,18 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
     try {
       final items = await widget.fetch();
       if (!mounted) return;
+      final limit = widget.queryLimit;
+      final summary = limit == null
+          ? null
+          : PendingConfirmationSummary.fromItems(items, limit: limit);
+      final visible = summary?.items ?? items;
+      final selected = widget.initialConfirmationId;
       setState(() {
-        _items = items;
+        _items = [
+          ...visible.where((item) => item.id == selected),
+          ...visible.where((item) => item.id != selected),
+        ];
+        _isTruncated = summary?.isTruncated ?? false;
         _loading = false;
       });
     } on Object catch (e) {
@@ -89,6 +105,11 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
     if (_resolving.contains(c.id)) return;
     final cb = widget.onResolve;
     if (cb == null) return;
+    if (c.expiresAt case final expiresAt?
+        when !expiresAt.isAfter(DateTime.now())) {
+      await _load();
+      return;
+    }
     setState(() => _resolving.add(c.id));
     try {
       await cb(c, action);
@@ -148,9 +169,13 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
     }
     final items = _items ?? const <ChatConfirmation>[];
     if (items.isEmpty) {
-      return const EmptyState(
-        key: ValueKey('pending-confirmations-empty'),
-        message: '没有待确认的事项',
+      return EmptyState(
+        key: const ValueKey('pending-confirmations-empty'),
+        message: widget.initialConfirmationId != null
+            ? '这项确认当前不可用'
+            : _isTruncated
+            ? '当前查询窗口内暂无有效确认事项'
+            : '没有待确认的事项',
         icon: Icons.check_circle_outline,
       );
     }
@@ -158,20 +183,28 @@ class _PendingConfirmationsPageState extends State<PendingConfirmationsPage> {
       onRefresh: _load,
       child: ListView.separated(
         key: const ValueKey('pending-confirmations-list'),
-        itemCount: items.length,
+        itemCount: items.length + (_isTruncated ? 1 : 0),
         separatorBuilder: (_, _) => const Divider(height: 1),
-        itemBuilder: (context, i) => _ConfirmationTile(
-          key: ValueKey('pending-confirmation-${items[i].id}'),
-          confirmation: items[i],
-          groupTitle: widget.groupTitleOf(items[i].groupId),
-          resolving: _resolving.contains(items[i].id),
-          onOpenGroup: widget.onOpenGroup == null
-              ? null
-              : () => widget.onOpenGroup!(items[i].groupId, items[i].turnId),
-          onResolve: widget.onResolve == null
-              ? null
-              : (action) => _handleResolve(items[i], action),
-        ),
+        itemBuilder: (context, i) => i == items.length
+            ? const Padding(
+                padding: SpbSpacing.pagePadding,
+                child: Text('已达查询上限，可能还有更多待确认事项'),
+              )
+            : _ConfirmationTile(
+                key: ValueKey('pending-confirmation-${items[i].id}'),
+                confirmation: items[i],
+                groupTitle: widget.groupTitleOf(items[i].groupId),
+                resolving: _resolving.contains(items[i].id),
+                onOpenGroup: widget.onOpenGroup == null
+                    ? null
+                    : () => widget.onOpenGroup!(
+                        items[i].groupId,
+                        items[i].turnId,
+                      ),
+                onResolve: widget.onResolve == null
+                    ? null
+                    : (action) => _handleResolve(items[i], action),
+              ),
       ),
     );
   }

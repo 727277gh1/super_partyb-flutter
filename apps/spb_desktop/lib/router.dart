@@ -27,6 +27,20 @@ class SpbRoutes {
   const SpbRoutes._();
 
   static const home = '/';
+  static const workOverview = '/?view=work';
+
+  static String overviewWork(
+    String groupId,
+    WorkDetailSection section, {
+    GoalTask? task,
+  }) => Uri(
+    pathSegments: ['', 'work-overview', groupId],
+    queryParameters: {
+      'section': section.name,
+      if (task != null) 'goal': task.goalId,
+      if (task != null) 'task': task.taskId,
+    },
+  ).toString();
   static const settings = '/settings';
 
   /// 全局悬浮输入窗（带附件）。
@@ -120,9 +134,9 @@ class SpbRoutes {
 /// `/chat/:groupId` 让 URL 可分享、可深链，也让「返回上一个对话」有历史语义。
 GoRouter createDesktopRouter({Listenable? refreshListenable}) {
   return GoRouter(
-    initialLocation: SpbRoutes.home,
+    initialLocation: SpbRoutes.workOverview,
     routes: buildDesktopRoutes(),
-    redirect: buildAuthRedirect(),
+    redirect: buildAuthRedirect(fallbackRoute: SpbRoutes.workOverview),
     refreshListenable: refreshListenable,
   );
 }
@@ -144,7 +158,10 @@ GoRouter createDesktopRouter({Listenable? refreshListenable}) {
 ///
 /// [authState] 为 null 表示**未接入认证**（如未 override provider 的旧测试）：
 /// 此时一律放行，避免把「还没接认证」变成「所有人都进不去」。
-GoRouterRedirect buildAuthRedirect({AuthState Function()? authState}) {
+GoRouterRedirect buildAuthRedirect({
+  String fallbackRoute = SpbRoutes.home,
+  AuthState Function()? authState,
+}) {
   return (context, state) {
     final auth = authState?.call() ?? _authStateFromContext(context);
     if (auth == null || auth.status == AuthStatus.unknown) return null;
@@ -157,7 +174,7 @@ GoRouterRedirect buildAuthRedirect({AuthState Function()? authState}) {
       targetLocation: _targetLocation(state.uri),
       fromRaw: state.uri.queryParameters['from'],
       loginRoute: SpbRoutes.login,
-      fallbackRoute: SpbRoutes.home,
+      fallbackRoute: fallbackRoute,
     );
   };
 }
@@ -303,8 +320,10 @@ List<RouteBase> buildDesktopRoutes() {
           state,
           ListenableBuilder(
             listenable: delegate,
-            builder: (context, _) =>
-                _HomePage(isActive: delegate.state.uri.path == SpbRoutes.home),
+            builder: (context, _) => _HomePage(
+              isActive: delegate.state.uri.path == SpbRoutes.home,
+              showWorkOverview: state.uri.queryParameters['view'] == 'work',
+            ),
           ),
         );
       },
@@ -332,8 +351,21 @@ List<RouteBase> buildDesktopRoutes() {
         ),
         GoRoute(
           path: 'confirmations',
+          pageBuilder: (context, state) => desktopPage(
+            state,
+            _PendingConfirmationsPage(
+              confirmationId: state.uri.queryParameters['id'],
+            ),
+          ),
+        ),
+        GoRoute(
+          path: 'work-overview',
+          redirect: (context, state) => SpbRoutes.workOverview,
+        ),
+        GoRoute(
+          path: 'work-overview/:groupId',
           pageBuilder: (context, state) =>
-              desktopPage(state, const _PendingConfirmationsPage()),
+              desktopPage(state, _workOverviewDetail(state)),
         ),
         GoRoute(
           path: 'my-turns',
@@ -459,9 +491,10 @@ class _LoginPage extends ConsumerWidget {
 /// 一种结果：拿到 [ChatGroup] 或抛错。为它单建一个 provider 只会多一层
 /// 间接调用，不会带来任何翻译能力（错误文案由页面统一展示 `e.message`）。
 class _HomePage extends ConsumerWidget {
-  const _HomePage({required this.isActive});
+  const _HomePage({required this.isActive, required this.showWorkOverview});
 
   final bool isActive;
+  final bool showWorkOverview;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -484,83 +517,118 @@ class _HomePage extends ConsumerWidget {
     // agent_id → 名称（服务端 group 列表不带 agent_name，见 `agentNamesProvider`）。
     // 未加载完/失败时给 null：页面回退显示 id，列表不因这条展示细节而阻断。
     final agentNames = ref.watch(agentNamesProvider).value;
-    return GroupListPage(
-      api: api,
-      isActive: isActive,
-      // group 变更实时增量更新（新建/删除/归档/改名）。
-      //
-      // 列表页自己无法收到事件：它不持有 SSE 连接（连接由对话页 `start()`
-      // 建立）。本 provider 用 `ensureConnected` 确保连接在，再转发变更流
-      // ——详见 provider 文档。
-      //
-      groupUpdates: ref.watch(groupUpdatesProvider),
-      onOpenGroup: (group) => context.go(SpbRoutes.chat(group.id)),
-      onGroupAction: ref.watch(groupActionProvider),
-      // 结项快照的两个客户端能力：打开站点（浏览器）、保存下载字节。
-      //
-      // ## 为什么都在这里拼而不是页面里
-      //
-      // 页面（`spb_features`）不掌握「服务部署在哪」与「落盘到哪」——同
-      // `AgentFilePreviewCallbacks` 的取向：IO 与 URL 拼装留装配层。
-      onOpenSnapshotSite: _openSnapshotSite,
-      onSaveSnapshot: _saveSnapshotFile,
-      groupFileSummary: fileSummaries == null
-          ? null
-          : (groupId) => fileSummaries[groupId],
-      agentNameOf: agentNames == null ? null : (id) => agentNames[id],
-      onSearch: () => context.go(SpbRoutes.search),
-      onOpenConfirmations: () => context.go(SpbRoutes.confirmations),
-      // 工作台（小程序 BFF 投影层）。
-      //
-      // 桌面端与移动端接的是同一组端点（见 `providers.dart` 的说明），
-      // 故这里与移动端接线同构。用 `push` 而非 `go`：工作台是从列表**深入**
-      // 的一层，返回应回到对话列表并保留滚动位置。
-      onOpenWorks: () => context.push(SpbRoutes.works),
-      onOpenHabits: () => context.push(SpbRoutes.habits),
-      // 记忆：与习惯并列，同用 `push`（从列表深入一层，返回保留滚动位置）。
-      onOpenMemories: () => context.push(SpbRoutes.memories),
-      // 全局设置页（两个标签：通用 = 外观 / 通知 / 个人偏好 / 桌面集成 /
-      // 账号；交付物同步 = 目录 / 范围 / 过滤 / 自动同步 / 立即同步 / 回传）。
-      //
-      // ## 为什么必须在这里给入口
-      //
-      // 桌面端在托盘之外曾**没有**任何 UI 入口能到 `/settings`：托盘只有一项
-      // 直达同步标签的「交付物同步…」，列表 AppBar 没有设置图标。结果是外观、
-      // 个人偏好、本地清理等通用配置**在界面上不可达**。
-      // `WindowRole.settings → /settings` 的映射虽然存在，但生产代码里没有
-      // 任何地方调 `showWindow(WindowRole.settings)`（只有测试会）。
-      //
-      // 用 `go` 而非 `push`：`/settings` 是**同级**顶层页面（对话列表 ↔ 设置），
-      // 不是从列表「深入」的一层（`onOpenWorks` / `onOpenHabits` 才是深入）。
-      onOpenSettings: () => context.go(SpbRoutes.settings),
-      pendingConfirmationCount: pendingSummary?.total ?? 0,
-      pendingConfirmations: pendingSummary,
-      pendingConfirmationsUnavailable:
-          pending != null && pending.hasError && !pending.isLoading,
-      onRefreshConfirmations: () =>
-          ref.invalidate(pendingConfirmationsProvider),
-      // 对话列表缓存（issue #26 切片 A）：断网冷启动时回落展示已缓存的列表，
-      // 而不是白屏。
-      //
-      // ## 为什么 userId 用 `cachedUserIdProvider`（本地优先）而不是
-      // `currentUserIdProvider`
-      //
-      // 后者内部是 `chatApi.me()`——一次**网络请求**。断网时它必然失败，userId
-      // 拿不到，缓存就无法定位自己的行 → 回落失效（而那正是本功能要覆盖的场景）。
-      // `cachedUserIdProvider` 先读本地持久化副本，离线也能命中。
-      //
-      // 首次启动（本地无值）且断网时它返回 null，此时 `cache`/`userId` 不同时
-      // 有效，页面静默不启用缓存——无行可查，也没有更优解。
-      cache: ref.watch(groupCacheStoreProvider),
-      userId: ref.watch(cachedUserIdProvider).value,
-      // 不需要 userId：`POST /chat/groups` 的身份来自网关注入的 `X-User-ID`
-      // （服务端 `chatHandlers.userID` 优先取该头），`ChatApi.createGroup` 的
-      // 请求体里根本没有 user_id 字段。
-      //
-      // 导航不在这个闭包里做：页面创建成功后会调 `onOpenGroup`（上方已接
-      // `context.go`）——「刚建的对话」与「点击某个对话」是同一个意图，
-      // 共用一条导航路径，避免两处 `context.go` 指向同一目标。
-      onCreateGroup: (title) => api.createGroup(title: title),
+    final userId = showWorkOverview
+        ? ref.watch(currentUserIdProvider).value
+        : null;
+    return KeyedSubtree.wrap(
+      GroupListPage(
+        api: api,
+        isActive: isActive,
+        showWorkOverview: showWorkOverview,
+        overviewGoalUpdates: userId == null || userId.isEmpty
+            ? null
+            : ref.watch(chatStreamControllerProvider(userId)).goalUpdates,
+        onOpenWorkOverview: () => context.go(SpbRoutes.workOverview),
+        onOpenConversationList: () => context.go(SpbRoutes.home),
+        onOpenWorkDetail: (group, section, {task}) =>
+            context.push(SpbRoutes.overviewWork(group.id, section, task: task)),
+        onOpenOverviewConfirmations: (confirmation) => context.push(
+          confirmation == null
+              ? SpbRoutes.confirmations
+              : Uri(
+                  path: SpbRoutes.confirmations,
+                  queryParameters: {'id': confirmation.id},
+                ).toString(),
+        ),
+        // group 变更实时增量更新（新建/删除/归档/改名）。
+        //
+        // 列表页自己无法收到事件：它不持有 SSE 连接（连接由对话页 `start()`
+        // 建立）。本 provider 用 `ensureConnected` 确保连接在，再转发变更流
+        // ——详见 provider 文档。
+        //
+        groupUpdates: ref.watch(groupUpdatesProvider),
+        onOpenGroup: (group) => context.go(SpbRoutes.chat(group.id)),
+        onGroupAction: ref.watch(groupActionProvider),
+        // 结项快照的两个客户端能力：打开站点（浏览器）、保存下载字节。
+        //
+        // ## 为什么都在这里拼而不是页面里
+        //
+        // 页面（`spb_features`）不掌握「服务部署在哪」与「落盘到哪」——同
+        // `AgentFilePreviewCallbacks` 的取向：IO 与 URL 拼装留装配层。
+        onOpenSnapshotSite: _openSnapshotSite,
+        onSaveSnapshot: _saveSnapshotFile,
+        groupFileSummary: fileSummaries == null
+            ? null
+            : (groupId) => fileSummaries[groupId],
+        agentNameOf: agentNames == null ? null : (id) => agentNames[id],
+        onSearch: () {
+          if (showWorkOverview) {
+            context.push(SpbRoutes.search);
+          } else {
+            context.go(SpbRoutes.search);
+          }
+        },
+        onOpenConfirmations: () => context.go(SpbRoutes.confirmations),
+        // 工作台（小程序 BFF 投影层）。
+        //
+        // 桌面端与移动端接的是同一组端点（见 `providers.dart` 的说明），
+        // 故这里与移动端接线同构。用 `push` 而非 `go`：工作台是从列表**深入**
+        // 的一层，返回应回到对话列表并保留滚动位置。
+        onOpenWorks: () => context.push(SpbRoutes.works),
+        onOpenHabits: () => context.push(SpbRoutes.habits),
+        // 记忆：与习惯并列，同用 `push`（从列表深入一层，返回保留滚动位置）。
+        onOpenMemories: () => context.push(SpbRoutes.memories),
+        onOpenQuickCapture: () => context.push(SpbRoutes.overlay),
+        // 全局设置页（两个标签：通用 = 外观 / 通知 / 个人偏好 / 桌面集成 /
+        // 账号；交付物同步 = 目录 / 范围 / 过滤 / 自动同步 / 立即同步 / 回传）。
+        //
+        // ## 为什么必须在这里给入口
+        //
+        // 桌面端在托盘之外曾**没有**任何 UI 入口能到 `/settings`：托盘只有一项
+        // 直达同步标签的「交付物同步…」，列表 AppBar 没有设置图标。结果是外观、
+        // 个人偏好、本地清理等通用配置**在界面上不可达**。
+        // `WindowRole.settings → /settings` 的映射虽然存在，但生产代码里没有
+        // 任何地方调 `showWindow(WindowRole.settings)`（只有测试会）。
+        //
+        // 用 `go` 而非 `push`：`/settings` 是**同级**顶层页面（对话列表 ↔ 设置），
+        // 不是从列表「深入」的一层（`onOpenWorks` / `onOpenHabits` 才是深入）。
+        onOpenSettings: () {
+          if (showWorkOverview) {
+            context.push(SpbRoutes.settings);
+          } else {
+            context.go(SpbRoutes.settings);
+          }
+        },
+        pendingConfirmationCount: pendingSummary?.total ?? 0,
+        pendingConfirmations: pendingSummary,
+        pendingConfirmationsUnavailable:
+            pending != null && pending.hasError && !pending.isLoading,
+        onRefreshConfirmations: () =>
+            ref.invalidate(pendingConfirmationsProvider),
+        // 对话列表缓存（issue #26 切片 A）：断网冷启动时回落展示已缓存的列表，
+        // 而不是白屏。
+        //
+        // ## 为什么 userId 用 `cachedUserIdProvider`（本地优先）而不是
+        // `currentUserIdProvider`
+        //
+        // 后者内部是 `chatApi.me()`——一次**网络请求**。断网时它必然失败，userId
+        // 拿不到，缓存就无法定位自己的行 → 回落失效（而那正是本功能要覆盖的场景）。
+        // `cachedUserIdProvider` 先读本地持久化副本，离线也能命中。
+        //
+        // 首次启动（本地无值）且断网时它返回 null，此时 `cache`/`userId` 不同时
+        // 有效，页面静默不启用缓存——无行可查，也没有更优解。
+        cache: ref.watch(groupCacheStoreProvider),
+        userId: ref.watch(cachedUserIdProvider).value,
+        // 不需要 userId：`POST /chat/groups` 的身份来自网关注入的 `X-User-ID`
+        // （服务端 `chatHandlers.userID` 优先取该头），`ChatApi.createGroup` 的
+        // 请求体里根本没有 user_id 字段。
+        //
+        // 导航不在这个闭包里做：页面创建成功后会调 `onOpenGroup`（上方已接
+        // `context.go`）——「刚建的对话」与「点击某个对话」是同一个意图，
+        // 共用一条导航路径，避免两处 `context.go` 指向同一目标。
+        onCreateGroup: (title) => api.createGroup(title: title),
+      ),
+      ref.watch(sessionRevisionProvider),
     );
   }
 }
@@ -591,7 +659,9 @@ class _SearchPage extends ConsumerWidget {
 // 预拉取列表涉及的 group 标题（`getGroup`），拼一个 `groupId → title` 缓存供
 // `groupTitleOf` 同步查询。解决确认复用既有 `resolveConfirmation`（路径带 group_id）。
 class _PendingConfirmationsPage extends ConsumerStatefulWidget {
-  const _PendingConfirmationsPage();
+  const _PendingConfirmationsPage({this.confirmationId});
+
+  final String? confirmationId;
 
   @override
   ConsumerState<_PendingConfirmationsPage> createState() =>
@@ -605,42 +675,46 @@ class _PendingConfirmationsPageState
   /// 预取循环只查缺的、不重复查（[GroupTitleCache.contains]）；淘汰只导致
   /// 下次预取重新拉取一次标题，无行为风险。
   final _titles = GroupTitleCache();
+  bool _initialFetch = true;
 
   @override
   Widget build(BuildContext context) {
     final api = ref.watch(chatApiProvider);
+    ref.listen(pendingConfirmationsProvider, (_, _) {});
     return PendingConfirmationsPage(
+      initialConfirmationId: widget.confirmationId,
+      queryLimit: ChatApi.kConfirmationsRequestLimit,
       fetch: () async {
-        final items = await api.listConfirmationsTyped(status: 'pending');
-        // 预取涉及的 group 标题（缺失则静默，卡片展示「未知对话」）。
+        final pending = _initialFetch
+            ? ref.read(pendingConfirmationsProvider.future)
+            : ref.refresh(pendingConfirmationsProvider.future);
+        _initialFetch = false;
+        final items = await pending;
+        final ids = items.map((item) => item.groupId).toSet();
         await Future.wait(
-          items.map((c) async {
-            if (_titles.contains(c.groupId)) return;
+          ids.where((id) => id.isNotEmpty && !_titles.contains(id)).map((
+            id,
+          ) async {
             try {
-              final g = await api.getGroup(c.groupId);
-              _titles.remember(c.groupId, g.title);
-            } on Object catch (e) {
-              // 拉取失败不阻断列表渲染（卡片展示「未知对话」）。
-              //
-              // 记 debug（issue #45）：「未知对话」这个占位与「对话真叫这个
-              // 名字」无法区分，且用户会以为数据丢了。
+              final group = await api.getGroup(id);
+              _titles.remember(id, group.title);
+            } on SpbError catch (error) {
               SpbLog.debug('待确认卡片预取对话标题失败', {
-                'group_id': c.groupId,
-                'error': e.toString(),
+                'group_id': id,
+                'error': error.toString(),
               });
             }
           }),
         );
-        // 首页卡片与全局角标共用这份列表；刷新源数据，避免复用旧计数。
-        ref.invalidate(pendingConfirmationsProvider);
         return items;
       },
       groupTitleOf: (gid) => _titles.titleOf(gid),
       // 待确认事项属于**某一轮**：带锚点进去才能直接看到它上下文。
       onOpenGroup: (groupId, turnId) =>
-          context.go(SpbRoutes.chat(groupId, turn: turnId)),
+          context.push(SpbRoutes.chat(groupId, turn: turnId)),
       onResolve: (c, action) async {
         await api.resolveConfirmation(c.groupId, c.id, action: action);
+        if (mounted) ref.invalidate(pendingConfirmationsProvider);
       },
     );
   }
@@ -1978,7 +2052,7 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
       //
       // 失败/501 由 `UfsApi.thumbnail` 归一为 null，卡片侧再退化为图标；
       // 这里不再包一层 try/catch（抛出的都是真异常，卡片自己会接住并记日志）。
-      onLoadThumbnailAgentFile: (file) => _loadAgentFileThumbnail(file),
+      onLoadThumbnailAgentFile: _agentFilePreviewCallbacks().loadThumbnail,
       // 打开 / 定位**本地副本**。桌面端注入真实平台能力（`xdg-open` / `open`
       // / `explorer`，见 `bootstrap.dart` 的 `PlatformDesktopCapabilities`）。
       //
@@ -2924,7 +2998,10 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     final id = file.ufsFileId;
     if (id == null || id.isEmpty || file.isDeleted) return null;
     final entry = agentFileDownloadEntry(file, widget.groupId);
-    final synced = await _syncedAgentFilePath(file, entry);
+    final synced = await _AgentFilePreviewActions(
+      ref,
+      widget.groupId,
+    )._syncedAgentFilePath(file, entry);
     if (synced != null) return synced;
     final existing = await ref
         .read(downloadedFileStoreProvider)
@@ -2934,263 +3011,8 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     return path.isEmpty ? null : path;
   }
 
-  Future<String?> _syncedAgentFilePath(
-    AgentFileItem file,
-    UfsFileEntry entry,
-  ) async {
-    final index = await ref.read(
-      deliverableLocalIndexProvider(widget.groupId).future,
-    );
-    if (!index.hasRoot) return null;
-    final workspaceRel = resolveLocalDeliverablePath(
-      index.workspace,
-      widget.groupId,
-      entry.path,
-    );
-    if (workspaceRel != null &&
-        syncedFileMatchesAgentRevision(
-          index.workspace.files[workspaceRel]!,
-          file,
-        )) {
-      final path = p.join(index.localRoot!, workspaceRel);
-      if (await File(path).exists()) return path;
-    }
-    final singleRel = resolveLocalDeliverablePath(
-      index.singleGroup,
-      widget.groupId,
-      entry.path,
-      layout: DeliverableSyncLayout.singleGroup,
-    );
-    if (singleRel == null ||
-        !syncedFileMatchesAgentRevision(
-          index.singleGroup.files[singleRel]!,
-          file,
-        )) {
-      return null;
-    }
-    final path = p.join(index.localRoot!, singleRel);
-    return await File(path).exists() ? path : null;
-  }
-
-  /// 预览能力打包（时间线卡片 / 交付物侧栏**共用同一份**）。
-  ///
-  /// 两个入口（`ConversationPage.onPreviewAgentFile` 与
-  /// `GroupDeliverablesPanel.onPreview`）必须给出**同一套**能力：取字节、
-  /// 缩略图占位、外部通道、地图跳转。各自内联一份构造的后果不是编译错误，
-  /// 而是「时间线里能预览、交付物侧栏里点预览没反应」这类只在真机上才
-  /// 能看出的差异。
-  ///
-  /// 每次调用返回新对象：卡片/面板都不比较回调 identity（只按文件身份判
-  /// 是否重拉），故不需要缓存。
   AgentFilePreviewCallbacks _agentFilePreviewCallbacks() =>
-      AgentFilePreviewCallbacks(
-        loadBytes: _loadAgentFileBytes,
-        // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
-        // 复用卡片内联那条缩略图链路，不额外发明尺寸。
-        loadThumbnail: (file) => _loadAgentFileThumbnail(file),
-        openExternal: _openAgentFileExternal,
-        // map spec 的地点行：跳高德（`uri.amap.com`，第三方链接）。
-        // 与 `openExternal` 分开：后者拼的是**本服务**的 UFS 预览页，
-        // 前者是外部地图服务（见 `OpenMapMarker` 的文档）。
-        openMapMarker: _openMapMarker,
-      );
-
-  /// 拉取 agent 文件缩略图（仅图片类）。
-  //
-  // 返回 null 表示「无缩略图可渲染」，卡片退化为图标。两种来源：
-  // - 文件不可用（无 id / 已删除）—— 与 `_downloadAgentFile` 同一套前置判据；
-  // - 服务端未启用缩略图能力（501）或返回 304 —— 由 `UfsApi.thumbnail` 归一。
-  Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {
-    final fileId = file.ufsFileId;
-    if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
-    return ref.read(ufsApiProvider).thumbnail(fileId);
-  }
-
-  /// 预览先读已下载的副本；本地不可读时再请求远端，不为预览额外落盘。
-  Future<List<int>?> _loadAgentFileBytes(AgentFileItem file) async {
-    final fileId = file.ufsFileId;
-    if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
-    final local = await _readLocalAgentFile(file);
-    if (local != null) return local;
-    return _loadInlinePreviewFromUfs(fileId);
-  }
-
-  Future<List<int>?> _loadInlinePreviewFromUfs(String fileId) async {
-    final res = await ref.read(ufsApiProvider).downloadStream(fileId);
-    if (res.notModified) return null;
-    final builder = BytesBuilder(copy: false);
-    var size = 0;
-    await for (final chunk in res.bytes) {
-      if (size + chunk.length > kMaxInlinePreviewBytes) return null;
-      size += chunk.length;
-      builder.add(chunk);
-    }
-    return builder.takeBytes();
-  }
-
-  Future<List<int>?> _readLocalAgentFile(AgentFileItem file) async {
-    final entry = agentFileDownloadEntry(file, widget.groupId);
-    final path = await _localAgentFilePath(file, entry);
-    if (path == null) return null;
-    final local = File(path);
-    if (await local.length() > kMaxInlinePreviewBytes) return null;
-    return local.readAsBytes();
-  }
-
-  Future<String?> _localAgentFilePath(
-    AgentFileItem file,
-    UfsFileEntry entry,
-  ) async {
-    try {
-      final synced = await _syncedAgentFilePath(file, entry);
-      if (synced != null) return synced;
-    } on Object catch (e) {
-      SpbLog.debug('读取同步副本路径失败', {'error': '$e'});
-    }
-    return ref
-        .read(downloadedFileStoreProvider)
-        .localPath(widget.groupId, entry);
-  }
-
-  /// 在系统浏览器中打开该文件的预览面（external 类的唯一出路）。
-  ///
-  /// ## 三条物理通道（与小程序 `preview_mode` 同判据）
-  ///
-  /// `external` 不是一个面：判型在领域层（[resolveExternalPreviewChannel]，
-  /// 镜像 `super_partyb/apps/go-api/internal/server/miniapp_artifacts.go` 的
-  /// `previewMode()`），本方法只负责「按通道建 URL 再 open」：
-  ///
-  /// - **htmlSession**（html/xhtml/svg）→ `POST /api/files/{id}/preview-sessions`
-  ///   换一次性 ticket：浏览器壳页兑换一次即得 host-only session cookie
-  ///   （`Path=/preview/s/{id}/`），不再要求浏览器里的网关登录。
-  /// - **mediaAccess**（图片/音视频/PDF）→ `POST /api/files/{id}/media-access`
-  ///   铸短期 HMAC URL（`/ufs/media/s/…`，UFS 自验签、网关已放行）——浏览器与
-  ///   系统播放器带不了 `Authorization`，这条是它们唯一的匿名入口。
-  /// - **legacyPreviewPage**（Office/压缩包/未知）→ 旧预览页，需要浏览器侧的
-  ///   网关登录会话（见 `docs/api-contract.md` §5.2）。
-  ///
-  /// ## 为什么失败就回落而不是报错
-  ///
-  /// 每条通道都可能「本部署没开 / 这把文件不适用」：预览会话对非 HTML 回
-  /// **415**，媒体签名对 Office 回 **415**、对 service 上下文回 **403**。
-  /// 这些是「这条链不适用」而不是失败，回落旧预览页会给出服务端的原始结论。
-  //
-  // ## URL 拼接为什么在这里而不在页面
-  //
-  // 页面只收集意图（「预览这个文件」），它不掌握 UFS 基地址，也不该知道
-  // 预览页的路由形状（`/preview.html?file_id=…`）。把拼接留在装配层，
-  // 将来换部署/换路由只改这一处。ticket / media URL **不在此拼接**——由服务端
-  // 按 `PREVIEW_PUBLIC_BASE_URL` / `UFS_MEDIA_PUBLIC_BASE_URL` 生成。
-  //
-  // ## 为什么用 `SpbEndpoints.current.ufsBaseUrl` 而不是某个 provider
-  //
-  // 基地址由启动探测决定（`--dart-define=SPB_UFS_BASE_URL` 是编译期默认值，
-  // 探测可达时会被升级到 IPv6 源站域名，见 `spb_core` 的 `endpoints.dart`），
-  // 但它在整个会话内**不变**，故直接读静态持有者即可，不必为它建一个 provider。
-  Future<bool> _openAgentFileExternal(AgentFileItem file) async {
-    final fileId = file.ufsFileId;
-    if (fileId == null || fileId.isEmpty || file.isDeleted) return false;
-    try {
-      final channel = resolveExternalPreviewChannel(
-        mimeType: file.mimeType,
-        fileName: file.relativePath.isEmpty ? file.fileName : file.relativePath,
-      );
-      // HTML/SVG 是主动内容，继续使用隔离的预览域；其它外部类型优先打开本地副本。
-      if (channel != ExternalPreviewChannel.htmlSession) {
-        final entry = agentFileDownloadEntry(file, widget.groupId);
-        final path = await _localAgentFilePath(file, entry);
-        if (path != null &&
-            await ref.read(desktopCapabilitiesProvider).openFile(path)) {
-          return true;
-        }
-      }
-      final url = await _agentFilePreviewUrl(file, fileId);
-      await openInBrowser(url);
-      return true;
-    } on Object catch (e) {
-      SpbLog.warn('打开 UFS 预览页失败', {'error': '$e'});
-      return false;
-    }
-  }
-
-  /// 解析预览入口地址：按通道建，失败回落旧预览页。
-  ///
-  /// 各通道的凭证都**短期**（ticket 2m / 媒体签名 30m），故每次点击现取，
-  /// 绝不缓存——缓存只会把「过期」变成用户可见的失败。
-  Future<String> _agentFilePreviewUrl(AgentFileItem file, String fileId) async {
-    final channel = resolveExternalPreviewChannel(
-      mimeType: file.mimeType,
-      fileName: file.relativePath.isEmpty ? file.fileName : file.relativePath,
-    );
-    try {
-      final url = switch (channel) {
-        ExternalPreviewChannel.htmlSession =>
-          (await ref.read(ufsApiProvider).createPreviewSession(fileId)).url,
-        ExternalPreviewChannel.mediaAccess => (await createPreviewMediaAccess(
-          ref.read(ufsApiProvider),
-          fileId: fileId,
-          mimeType: file.mimeType,
-          fileName: file.relativePath.isEmpty
-              ? file.fileName
-              : file.relativePath,
-          sizeBytes: file.sizeBytes,
-        )).url,
-        ExternalPreviewChannel.legacyPreviewPage => _legacyAgentFilePreviewUrl(
-          fileId,
-        ),
-      };
-      // 服务端下发的 host 是**部署知识**（`UFS_PREVIEW_PUBLIC_BASE_URL` /
-      // `UFS_MEDIA_PUBLIC_BASE_URL`），客户端不拼也不掌握备用域名。开页前探
-      // 一次 TCP：不通就回落旧预览页（它挂在已被启动探测选中的 `ufsBaseUrl`
-      // 上）。不探的话，用户只会在浏览器里看到一张死页面，而客户端拿到的
-      // `openInBrowser` 返回值仍是 true。
-      if (channel != ExternalPreviewChannel.legacyPreviewPage &&
-          !await probeUrl(Uri.parse(url))) {
-        SpbLog.info('预览域不可达，回落到旧预览页', {
-          'file_id': fileId,
-          'channel': channel.name,
-          'host': Uri.parse(url).host,
-        });
-        return _legacyAgentFilePreviewUrl(fileId);
-      }
-      return url;
-    } on Object catch (e) {
-      // 415（本通道不适用于该类型）/403/5xx/网络都走这里：回落一次旧预览页。
-      SpbLog.info('预览通道不可用，回落到旧预览页', {
-        'file_id': fileId,
-        'channel': channel.name,
-        'error': '$e',
-      });
-      return _legacyAgentFilePreviewUrl(fileId);
-    }
-  }
-
-  /// 旧预览页：需要浏览器侧的网关登录会话（见 `docs/api-contract.md` §5.2）。
-  String _legacyAgentFilePreviewUrl(String fileId) =>
-      '${SpbEndpoints.current.ufsBaseUrl}/preview.html'
-      '?file_id=${Uri.encodeQueryComponent(fileId)}';
-
-  /// 在系统浏览器中打开高德地图的 marker 链接（map spec 地点行）。
-  ///
-  /// ## 为什么走 `openInBrowser` 而不引入 `url_launcher`
-  ///
-  /// 桌面端的 `openInBrowser` 已经三平台分派（`spb_platform` 的
-  /// `spawnSystemOpen`），与 OIDC 登录、Markdown 链接、UFS 预览页共用同一条
-  /// 路径。为这一个场景再引一个插件会多一份平台实现与一份依赖。
-  ///
-  /// ## URL 拼接为什么在这里
-  ///
-  /// 同 `_openAgentFileExternal`：页面只收集「用户点了这个地点」这个意图，
-  /// 它不该知道高德的 URI 形状（`uri.amap.com/marker?position=…`）。
-  Future<bool> _openMapMarker(MapMarker marker) async {
-    try {
-      await openInBrowser(amapMarkerUrl(marker));
-      return true;
-    } on Object catch (e) {
-      SpbLog.warn('打开高德地图失败', {'error': '$e'});
-      return false;
-    }
-  }
+      _AgentFilePreviewActions(ref, widget.groupId).callbacks();
 
   /// 选项文案映射为服务端 action。
   ///
@@ -3446,9 +3268,355 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
         // 本就通过 Provider 可达，且 `isOverlayModeActive` 是唯一真相，
         // 重复调用安全（未进入时是空操作）。
         _exitOverlayWindow(ref);
-        if (context.mounted) context.go(SpbRoutes.home);
+        if (context.mounted) {
+          if (context.canPop()) {
+            context.pop();
+          } else {
+            context.go(SpbRoutes.workOverview);
+          }
+        }
       },
     );
+  }
+}
+
+Widget _workOverviewDetail(GoRouterState state) {
+  final query = state.uri.queryParameters;
+  final section = WorkDetailSection.values
+      .where((section) => section.name == query['section'])
+      .firstOrNull;
+  return _WorkOverviewDetail(
+    groupId: state.pathParameters['groupId'] ?? '',
+    section: section ?? WorkDetailSection.overview,
+    goalId: query['goal'],
+    taskId: query['task'],
+  );
+}
+
+final _overviewWorkProvider = FutureProvider.autoDispose
+    .family<ChatGroup, String>((ref, groupId) {
+      ref.watch(sessionRevisionProvider);
+      return ref.watch(chatApiProvider).getGroup(groupId);
+    });
+
+class _WorkOverviewDetail extends ConsumerWidget {
+  const _WorkOverviewDetail({
+    required this.groupId,
+    required this.section,
+    this.goalId,
+    this.taskId,
+  });
+
+  final String groupId;
+  final WorkDetailSection section;
+  final String? goalId;
+  final String? taskId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final provider = _overviewWorkProvider(groupId);
+    return ref
+        .watch(provider)
+        .when(
+          loading: () => Scaffold(
+            appBar: AppBar(title: const Text('工作详情')),
+            body: const Center(child: CircularProgressIndicator()),
+          ),
+          error: (_, _) => Scaffold(
+            appBar: AppBar(title: const Text('工作详情')),
+            body: Center(
+              child: TextButton(
+                onPressed: () => ref.invalidate(provider),
+                child: const Text('工作详情读取失败，重试'),
+              ),
+            ),
+          ),
+          data: (group) => WorkOverviewDetailPage(
+            group: group,
+            initialSection: section,
+            goalId: goalId,
+            taskId: taskId,
+            onOpenConversation: () => context.push(SpbRoutes.chat(groupId)),
+            onReload: () => ref.refresh(provider.future).then<void>((_) {}),
+            deliverablesBuilder: (context) => Consumer(
+              builder: (context, ref, _) => GroupDeliverablesPanel(
+                groupId: groupId,
+                title: '',
+                loadFiles: () => Future.microtask(
+                  () => ref.refresh(groupDeliverablesProvider(groupId).future),
+                ),
+                onDownload: (file) =>
+                    ref.read(downloadDeliverableProvider)(file),
+                onOpen: (path) => ref.read(openDeliverableProvider)(path),
+                onReveal: (path) => ref.read(revealDeliverableProvider)(path),
+                resolveLocalPath: ref.watch(
+                  resolveLocalDeliverableProvider(groupId),
+                ),
+                onPreview: _AgentFilePreviewActions(ref, groupId).callbacks(),
+              ),
+            ),
+          ),
+        );
+  }
+}
+
+class _AgentFilePreviewActions {
+  const _AgentFilePreviewActions(this.ref, this.groupId);
+
+  final WidgetRef ref;
+  final String groupId;
+
+  Future<String?> _syncedAgentFilePath(
+    AgentFileItem file,
+    UfsFileEntry entry,
+  ) async {
+    final index = await ref.read(deliverableLocalIndexProvider(groupId).future);
+    if (!index.hasRoot) return null;
+    final workspaceRel = resolveLocalDeliverablePath(
+      index.workspace,
+      groupId,
+      entry.path,
+    );
+    if (workspaceRel != null &&
+        syncedFileMatchesAgentRevision(
+          index.workspace.files[workspaceRel]!,
+          file,
+        )) {
+      final path = p.join(index.localRoot!, workspaceRel);
+      if (await File(path).exists()) return path;
+    }
+    final singleRel = resolveLocalDeliverablePath(
+      index.singleGroup,
+      groupId,
+      entry.path,
+      layout: DeliverableSyncLayout.singleGroup,
+    );
+    if (singleRel == null ||
+        !syncedFileMatchesAgentRevision(
+          index.singleGroup.files[singleRel]!,
+          file,
+        )) {
+      return null;
+    }
+    final path = p.join(index.localRoot!, singleRel);
+    return await File(path).exists() ? path : null;
+  }
+
+  /// 预览能力打包（时间线卡片 / 交付物侧栏**共用同一份**）。
+  ///
+  /// 两个入口（`ConversationPage.onPreviewAgentFile` 与
+  /// `GroupDeliverablesPanel.onPreview`）必须给出**同一套**能力：取字节、
+  /// 缩略图占位、外部通道、地图跳转。各自内联一份构造的后果不是编译错误，
+  /// 而是「时间线里能预览、交付物侧栏里点预览没反应」这类只在真机上才
+  /// 能看出的差异。
+  ///
+  /// 每次调用返回新对象：卡片/面板都不比较回调 identity（只按文件身份判
+  /// 是否重拉），故不需要缓存。
+  AgentFilePreviewCallbacks callbacks() => AgentFilePreviewCallbacks(
+    loadBytes: _loadAgentFileBytes,
+    // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
+    // 复用卡片内联那条缩略图链路，不额外发明尺寸。
+    loadThumbnail: (file) => _loadAgentFileThumbnail(file),
+    openExternal: _openAgentFileExternal,
+    // map spec 的地点行：跳高德（`uri.amap.com`，第三方链接）。
+    // 与 `openExternal` 分开：后者拼的是**本服务**的 UFS 预览页，
+    // 前者是外部地图服务（见 `OpenMapMarker` 的文档）。
+    openMapMarker: _openMapMarker,
+  );
+
+  /// 拉取 agent 文件缩略图（仅图片类）。
+  //
+  // 返回 null 表示「无缩略图可渲染」，卡片退化为图标。两种来源：
+  // - 文件不可用（无 id / 已删除）—— 与 `_downloadAgentFile` 同一套前置判据；
+  // - 服务端未启用缩略图能力（501）或返回 304 —— 由 `UfsApi.thumbnail` 归一。
+  Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {
+    final fileId = file.ufsFileId;
+    if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+    return ref.read(ufsApiProvider).thumbnail(fileId);
+  }
+
+  /// 预览先读已下载的副本；本地不可读时再请求远端，不为预览额外落盘。
+  Future<List<int>?> _loadAgentFileBytes(AgentFileItem file) async {
+    final fileId = file.ufsFileId;
+    if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+    final local = await _readLocalAgentFile(file);
+    if (local != null) return local;
+    return _loadInlinePreviewFromUfs(fileId);
+  }
+
+  Future<List<int>?> _loadInlinePreviewFromUfs(String fileId) async {
+    final res = await ref.read(ufsApiProvider).downloadStream(fileId);
+    if (res.notModified) return null;
+    final builder = BytesBuilder(copy: false);
+    var size = 0;
+    await for (final chunk in res.bytes) {
+      if (size + chunk.length > kMaxInlinePreviewBytes) return null;
+      size += chunk.length;
+      builder.add(chunk);
+    }
+    return builder.takeBytes();
+  }
+
+  Future<List<int>?> _readLocalAgentFile(AgentFileItem file) async {
+    final entry = agentFileDownloadEntry(file, groupId);
+    final path = await _localAgentFilePath(file, entry);
+    if (path == null) return null;
+    final local = File(path);
+    if (await local.length() > kMaxInlinePreviewBytes) return null;
+    return local.readAsBytes();
+  }
+
+  Future<String?> _localAgentFilePath(
+    AgentFileItem file,
+    UfsFileEntry entry,
+  ) async {
+    try {
+      final synced = await _syncedAgentFilePath(file, entry);
+      if (synced != null) return synced;
+    } on Object catch (e) {
+      SpbLog.debug('读取同步副本路径失败', {'error': '$e'});
+    }
+    return ref.read(downloadedFileStoreProvider).localPath(groupId, entry);
+  }
+
+  /// 在系统浏览器中打开该文件的预览面（external 类的唯一出路）。
+  ///
+  /// ## 三条物理通道（与小程序 `preview_mode` 同判据）
+  ///
+  /// `external` 不是一个面：判型在领域层（[resolveExternalPreviewChannel]，
+  /// 镜像 `super_partyb/apps/go-api/internal/server/miniapp_artifacts.go` 的
+  /// `previewMode()`），本方法只负责「按通道建 URL 再 open」：
+  ///
+  /// - **htmlSession**（html/xhtml/svg）→ `POST /api/files/{id}/preview-sessions`
+  ///   换一次性 ticket：浏览器壳页兑换一次即得 host-only session cookie
+  ///   （`Path=/preview/s/{id}/`），不再要求浏览器里的网关登录。
+  /// - **mediaAccess**（图片/音视频/PDF）→ `POST /api/files/{id}/media-access`
+  ///   铸短期 HMAC URL（`/ufs/media/s/…`，UFS 自验签、网关已放行）——浏览器与
+  ///   系统播放器带不了 `Authorization`，这条是它们唯一的匿名入口。
+  /// - **legacyPreviewPage**（Office/压缩包/未知）→ 旧预览页，需要浏览器侧的
+  ///   网关登录会话（见 `docs/api-contract.md` §5.2）。
+  ///
+  /// ## 为什么失败就回落而不是报错
+  ///
+  /// 每条通道都可能「本部署没开 / 这把文件不适用」：预览会话对非 HTML 回
+  /// **415**，媒体签名对 Office 回 **415**、对 service 上下文回 **403**。
+  /// 这些是「这条链不适用」而不是失败，回落旧预览页会给出服务端的原始结论。
+  //
+  // ## URL 拼接为什么在这里而不在页面
+  //
+  // 页面只收集意图（「预览这个文件」），它不掌握 UFS 基地址，也不该知道
+  // 预览页的路由形状（`/preview.html?file_id=…`）。把拼接留在装配层，
+  // 将来换部署/换路由只改这一处。ticket / media URL **不在此拼接**——由服务端
+  // 按 `PREVIEW_PUBLIC_BASE_URL` / `UFS_MEDIA_PUBLIC_BASE_URL` 生成。
+  //
+  // ## 为什么用 `SpbEndpoints.current.ufsBaseUrl` 而不是某个 provider
+  //
+  // 基地址由启动探测决定（`--dart-define=SPB_UFS_BASE_URL` 是编译期默认值，
+  // 探测可达时会被升级到 IPv6 源站域名，见 `spb_core` 的 `endpoints.dart`），
+  // 但它在整个会话内**不变**，故直接读静态持有者即可，不必为它建一个 provider。
+  Future<bool> _openAgentFileExternal(AgentFileItem file) async {
+    final fileId = file.ufsFileId;
+    if (fileId == null || fileId.isEmpty || file.isDeleted) return false;
+    try {
+      final channel = resolveExternalPreviewChannel(
+        mimeType: file.mimeType,
+        fileName: file.relativePath.isEmpty ? file.fileName : file.relativePath,
+      );
+      // HTML/SVG 是主动内容，继续使用隔离的预览域；其它外部类型优先打开本地副本。
+      if (channel != ExternalPreviewChannel.htmlSession) {
+        final entry = agentFileDownloadEntry(file, groupId);
+        final path = await _localAgentFilePath(file, entry);
+        if (path != null &&
+            await ref.read(desktopCapabilitiesProvider).openFile(path)) {
+          return true;
+        }
+      }
+      final url = await _agentFilePreviewUrl(file, fileId);
+      await openInBrowser(url);
+      return true;
+    } on Object catch (e) {
+      SpbLog.warn('打开 UFS 预览页失败', {'error': '$e'});
+      return false;
+    }
+  }
+
+  /// 解析预览入口地址：按通道建，失败回落旧预览页。
+  ///
+  /// 各通道的凭证都**短期**（ticket 2m / 媒体签名 30m），故每次点击现取，
+  /// 绝不缓存——缓存只会把「过期」变成用户可见的失败。
+  Future<String> _agentFilePreviewUrl(AgentFileItem file, String fileId) async {
+    final channel = resolveExternalPreviewChannel(
+      mimeType: file.mimeType,
+      fileName: file.relativePath.isEmpty ? file.fileName : file.relativePath,
+    );
+    try {
+      final url = switch (channel) {
+        ExternalPreviewChannel.htmlSession =>
+          (await ref.read(ufsApiProvider).createPreviewSession(fileId)).url,
+        ExternalPreviewChannel.mediaAccess => (await createPreviewMediaAccess(
+          ref.read(ufsApiProvider),
+          fileId: fileId,
+          mimeType: file.mimeType,
+          fileName: file.relativePath.isEmpty
+              ? file.fileName
+              : file.relativePath,
+          sizeBytes: file.sizeBytes,
+        )).url,
+        ExternalPreviewChannel.legacyPreviewPage => _legacyAgentFilePreviewUrl(
+          fileId,
+        ),
+      };
+      // 服务端下发的 host 是**部署知识**（`UFS_PREVIEW_PUBLIC_BASE_URL` /
+      // `UFS_MEDIA_PUBLIC_BASE_URL`），客户端不拼也不掌握备用域名。开页前探
+      // 一次 TCP：不通就回落旧预览页（它挂在已被启动探测选中的 `ufsBaseUrl`
+      // 上）。不探的话，用户只会在浏览器里看到一张死页面，而客户端拿到的
+      // `openInBrowser` 返回值仍是 true。
+      if (channel != ExternalPreviewChannel.legacyPreviewPage &&
+          !await probeUrl(Uri.parse(url))) {
+        SpbLog.info('预览域不可达，回落到旧预览页', {
+          'file_id': fileId,
+          'channel': channel.name,
+          'host': Uri.parse(url).host,
+        });
+        return _legacyAgentFilePreviewUrl(fileId);
+      }
+      return url;
+    } on Object catch (e) {
+      // 415（本通道不适用于该类型）/403/5xx/网络都走这里：回落一次旧预览页。
+      SpbLog.info('预览通道不可用，回落到旧预览页', {
+        'file_id': fileId,
+        'channel': channel.name,
+        'error': '$e',
+      });
+      return _legacyAgentFilePreviewUrl(fileId);
+    }
+  }
+
+  /// 旧预览页：需要浏览器侧的网关登录会话（见 `docs/api-contract.md` §5.2）。
+  String _legacyAgentFilePreviewUrl(String fileId) =>
+      '${SpbEndpoints.current.ufsBaseUrl}/preview.html'
+      '?file_id=${Uri.encodeQueryComponent(fileId)}';
+
+  /// 在系统浏览器中打开高德地图的 marker 链接（map spec 地点行）。
+  ///
+  /// ## 为什么走 `openInBrowser` 而不引入 `url_launcher`
+  ///
+  /// 桌面端的 `openInBrowser` 已经三平台分派（`spb_platform` 的
+  /// `spawnSystemOpen`），与 OIDC 登录、Markdown 链接、UFS 预览页共用同一条
+  /// 路径。为这一个场景再引一个插件会多一份平台实现与一份依赖。
+  ///
+  /// ## URL 拼接为什么在这里
+  ///
+  /// 同 `_openAgentFileExternal`：页面只收集「用户点了这个地点」这个意图，
+  /// 它不该知道高德的 URI 形状（`uri.amap.com/marker?position=…`）。
+  Future<bool> _openMapMarker(MapMarker marker) async {
+    try {
+      await openInBrowser(amapMarkerUrl(marker));
+      return true;
+    } on Object catch (e) {
+      SpbLog.warn('打开高德地图失败', {'error': '$e'});
+      return false;
+    }
   }
 }
 

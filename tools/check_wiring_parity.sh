@@ -92,11 +92,9 @@ TARGETS = [
             # 栏之后，两端都从列表 AppBar 进设置（窄屏进 `≡` 菜单、宽屏常驻
             # 图标）。漏接线的表现是「一端根本没有设置入口」，故不登记豁免。
             #
-            # 无归属快速输入（带附件）：移动端从 `≡` 菜单进（FAB 已让给
-            # 「新建对话」）；桌面端走 Alt+Space 悬浮窗（§6.5），列表页不需要
-            # 这个入口。
+            # 两端的工作概览都需要快速输入入口。
             # `createInFab` 是移动端独有的入口载体声明（FAB ＋ vs 桌面 AppBar ＋）。
-            'mobile': {'onOpenQuickCapture', 'createInFab'},
+            'mobile': {'createInFab'},
             # 桌面端当前没有单端参数（保留空集：打印摘要时两端都要有键）。
             'desktop': set(),
         },

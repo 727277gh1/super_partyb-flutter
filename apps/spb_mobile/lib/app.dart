@@ -45,7 +45,7 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp> {
       createMobileRouter(
         refreshListenable: ref.read(authRefreshListenableProvider),
         initialLocation: ref.read(externalQuickCaptureProvider) == null
-            ? SpbRoutes.conversations
+            ? SpbRoutes.workOverview
             : SpbRoutes.overlay,
         externalQuickCapture: ref.read(externalQuickCaptureProvider) != null,
       );

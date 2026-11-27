@@ -267,7 +267,9 @@ router，且 `WindowRole.settings` 的映射也在本类里（`_navigateToRole`�
 
 ### 6.115 移动端去掉底部标签栏：首页入口按频率分档（2026-11）
 
-**结论**：移动端不再是「对话 / 设置」两个底部标签，**首页就是对话列表**；
+工作概览上线后的起始页与路由见 [§6.120](#6120-两端工作概览首页)。本节记录对话列表的导航决策。
+
+**结论**：移动端移除「对话 / 设置」两个底部标签，对话列表使用单导航栈；
 目标存在两种载体（新建 / 待确认 / 搜索常驻，其余进 `≡` 菜单），而不是一间
 「设置标签」加一间「对话标签」。
 
@@ -345,3 +347,12 @@ router，且 `WindowRole.settings` 的映射也在本类里（`_navigateToRole`�
 | `apps/spb_mobile/test/router_list_test.dart` | 无 `NavigationBar`、FAB ＋ 建新对话、`≡` 菜单进快速输入/设置、`push` 设置后返回回来源页 |
 | `apps/spb_mobile/test/router_settings_test.dart` | 习惯 / 记忆入口都挂在首页栈下（`NavigationBar` findsNothing） |
 | `packages/spb_features/test/chat/group_list_page_test.dart` | 窄屏分档（新建不在 AppBar、五项都在菜单）+ `createInFab: false` 的桌面载体反向用例 |
+
+### 6.120 两端工作概览首页
+
+普通启动进入 `/?view=work`，`/` 提供对话列表。两种视图共用同一个列表实例、分页窗口和离线缓存。小程序 BFF 工作台从「更多」进入，快速对话复用原有无归属输入。移动端继续使用单栈，桌面宽屏并排呈现当前工作和交付物。
+
+- 待确认复用 `GET /chat/confirmations`。以有效条目计算摘要，满页显示下限。确认成功后刷新摘要，通过 `groupId + turnId` 打开所属轮次。
+- 异常任务与进度来自已加载 `ChatGroup.currentGoal`，可复用现有 SSE 目标快照。异常按工作聚合，使用 `goalId + taskId` 定位。任务详情可进入所属对话。
+- 首页仅访问本地同步记录。远端文件按工作打开清单时才加载，复用现有 UFS 预览。
+- 对话筛选作用于已加载窗口。待确认查询失败时提示状态未核实。

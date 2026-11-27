@@ -12,6 +12,7 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 
 import 'group_management.dart';
+import 'work_overview_page.dart';
 
 /// 新建对话时使用的**默认占位标题**。
 ///
@@ -22,6 +23,16 @@ import 'group_management.dart';
 /// 兜底文案，而这里是我们主动发的值——两端（本页与 webapp）展示的都是用户
 /// 主动看到的那个词，保持一致即可。
 const String defaultGroupTitle = '新对话';
+
+enum _GroupFilter {
+  all('全部'),
+  confirmation('待确认'),
+  failed('任务失败'),
+  blocked('任务阻塞');
+
+  const _GroupFilter(this.label);
+  final String label;
+}
 
 /// 卡片之间（横向与纵向）的间距。
 ///
@@ -100,9 +111,21 @@ class GroupListPage extends StatefulWidget {
     this.groupFileSummary,
     this.agentNameOf,
     this.pageSize = 30,
+    this.showWorkOverview = false,
+    this.onOpenWorkOverview,
+    this.onOpenConversationList,
+    this.onOpenWorkDetail,
+    this.onOpenOverviewConfirmations,
+    this.overviewGoalUpdates,
   });
 
   final ChatApi api;
+  final bool showWorkOverview;
+  final VoidCallback? onOpenWorkOverview;
+  final VoidCallback? onOpenConversationList;
+  final OpenWorkDetail? onOpenWorkDetail;
+  final ValueChanged<ChatConfirmation?>? onOpenOverviewConfirmations;
+  final Stream<GoalUpdate>? overviewGoalUpdates;
 
   /// 路由可见性由宿主判断；子路由/tab 保留本页时，回来要重新取快照。
   final bool isActive;
@@ -346,6 +369,7 @@ class GroupListPage extends StatefulWidget {
 class _GroupListPageState extends State<GroupListPage> {
   final _scrollController = ScrollController();
   final _groups = <ChatGroup>[];
+  _GroupFilter _filter = _GroupFilter.all;
 
   /// 已见过的 id，用于 offset 分页去重（见类文档）。
   final _seenIds = <String>{};
@@ -391,19 +415,26 @@ class _GroupListPageState extends State<GroupListPage> {
 
   /// [GroupListPage.groupUpdates] 的订阅。
   StreamSubscription<GroupUpdate>? _groupUpdatesSub;
+  StreamSubscription<GoalUpdate>? _goalUpdatesSub;
 
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
     _subscribeGroupUpdates();
+    _goalUpdatesSub = widget.overviewGoalUpdates?.listen(_onOverviewGoalUpdate);
     if (widget.isActive) _loadMore();
   }
 
   @override
   void didUpdateWidget(GroupListPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!oldWidget.isActive && widget.isActive) {
+    final resumeOverview =
+        widget.showWorkOverview &&
+        _groups.isNotEmpty &&
+        !_fromCache &&
+        _error == null;
+    if (!oldWidget.isActive && widget.isActive && !resumeOverview) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !widget.isActive) return;
         // 宿主重新监听待确认 provider 时已经启动查询，避免再失效一次。
@@ -415,13 +446,29 @@ class _GroupListPageState extends State<GroupListPage> {
       _groupUpdatesSub = null;
       _subscribeGroupUpdates();
     }
+    if (oldWidget.overviewGoalUpdates != widget.overviewGoalUpdates) {
+      unawaited(_goalUpdatesSub?.cancel());
+      _goalUpdatesSub = widget.overviewGoalUpdates?.listen(
+        _onOverviewGoalUpdate,
+      );
+    }
   }
 
   @override
   void dispose() {
     _groupUpdatesSub?.cancel();
+    _goalUpdatesSub?.cancel();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _onOverviewGoalUpdate(GoalUpdate update) {
+    final snapshot = update.snapshot;
+    if (!mounted || snapshot == null) return;
+    final index = _groups.indexWhere((group) => group.id == update.groupId);
+    if (index < 0) return;
+    setState(() => _groups[index] = _groups[index].withCurrentGoal(snapshot));
+    unawaited(_saveCache());
   }
 
   void _subscribeGroupUpdates() {
@@ -1083,8 +1130,47 @@ class _GroupListPageState extends State<GroupListPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.showWorkOverview &&
+        widget.onOpenWorkDetail != null &&
+        widget.onOpenConversationList != null &&
+        widget.onOpenOverviewConfirmations != null &&
+        widget.onOpenQuickCapture != null) {
+      return WorkOverviewPage(
+        groups: _groups,
+        loading: _loading,
+        hasMore: _hasMore,
+        fromCache: _fromCache,
+        loadFailed: _error != null,
+        confirmations: widget.pendingConfirmations,
+        confirmationsUnavailable: widget.pendingConfirmationsUnavailable,
+        onRefresh: _refresh,
+        onLoadMore: _loadMore,
+        onOpenWork: widget.onOpenWorkDetail!,
+        onOpenConversations: widget.onOpenConversationList!,
+        onOpenConfirmations: widget.onOpenOverviewConfirmations!,
+        onQuickCapture: widget.onOpenQuickCapture!,
+        fileSummaryOf: widget.groupFileSummary,
+        moreActions: {
+          if (widget.onSearch case final action?) '搜索对话': action,
+          if (widget.onOpenWorks case final action?) '小程序工作台': action,
+          if (widget.onOpenHabits case final action?) '习惯': action,
+          if (widget.onOpenMemories case final action?) '记忆': action,
+          if (widget.onOpenSettings case final action?) '设置': action,
+        },
+      );
+    }
     return Scaffold(
-      appBar: AppBar(title: const Text('对话'), actions: _appBarActions(context)),
+      appBar: AppBar(
+        title: const Text('对话'),
+        leading: widget.onOpenWorkOverview == null
+            ? null
+            : IconButton(
+                tooltip: '工作概览',
+                icon: const Icon(Icons.dashboard_outlined),
+                onPressed: widget.onOpenWorkOverview,
+              ),
+        actions: _appBarActions(context),
+      ),
       body: RefreshIndicator(
         onRefresh: _refresh,
         child: Column(
@@ -1096,6 +1182,42 @@ class _GroupListPageState extends State<GroupListPage> {
             // 滚到中间就看不见「这是缓存」了）。
             if (_fromCache)
               _CacheNotice(fetchedAt: _cacheFetchedAt, onRetry: _refresh),
+            if (widget.onOpenWorkOverview != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: SpbSpacing.lg,
+                  ),
+                  child: PopupMenuButton<_GroupFilter>(
+                    tooltip: '筛选已加载的对话',
+                    initialValue: _filter,
+                    onSelected: (filter) {
+                      if (_scrollController.hasClients) {
+                        _scrollController.jumpTo(0);
+                      }
+                      setState(() => _filter = filter);
+                    },
+                    itemBuilder: (context) => [
+                      for (final filter in _GroupFilter.values)
+                        PopupMenuItem(value: filter, child: Text(filter.label)),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: SpbSpacing.md,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.filter_list),
+                          const SizedBox(width: SpbSpacing.sm),
+                          Text(_filter.label),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (widget.pendingConfirmationsUnavailable)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.md),
@@ -1162,6 +1284,29 @@ class _GroupListPageState extends State<GroupListPage> {
       );
     }
 
+    final groups = _filter == _GroupFilter.all
+        ? _groups
+        : _groups.where(_matchesFilter).toList();
+    if (_filter != _GroupFilter.all && groups.isEmpty) {
+      final checking =
+          _filter == _GroupFilter.confirmation &&
+          widget.pendingConfirmations == null;
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: SpbSpacing.pagePadding,
+        children: [
+          Text(checking ? '待确认状态尚未核实' : '已加载的对话中暂无匹配项'),
+          if (_hasMore)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: _loading ? null : _loadMore,
+                child: Text(_error == null ? '加载更多对话' : '重试加载'),
+              ),
+            ),
+        ],
+      );
+    }
     return ScrollConfiguration(
       // 桌面端鼠标拖拽（同 conversation_page.dart）。
       behavior: ScrollConfiguration.of(context).copyWith(
@@ -1185,10 +1330,10 @@ class _GroupListPageState extends State<GroupListPage> {
               controller: _scrollController,
               physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.fromLTRB(gutter, SpbSpacing.sm, gutter, 0),
-              itemCount: _groups.length + 1,
-              itemBuilder: (context, index) => index == _groups.length
+              itemCount: groups.length + 1,
+              itemBuilder: (context, index) => index == groups.length
                   ? _buildFooter()
-                  : _cardAt(index, width),
+                  : _cardAt(groups, index, width),
             );
           }
           final columns = _columnsFor(constraints.maxWidth - _pageGutter * 2);
@@ -1199,7 +1344,7 @@ class _GroupListPageState extends State<GroupListPage> {
               columns;
           // 视觉行数（向上取整）：最后一行的空位由 [_cardAt] 返回空盒占位，
           // 否则最后一行会左对齐堆在第一名上、宽度与上面几行对不齐。
-          final rows = (_groups.length / columns).ceil();
+          final rows = (groups.length / columns).ceil();
           return ListView.builder(
             controller: _scrollController,
             // RefreshIndicator 需要列表始终可滚动才能下拉（内容不足一屏时）。
@@ -1226,7 +1371,7 @@ class _GroupListPageState extends State<GroupListPage> {
               if (columns == 1) {
                 return Padding(
                   padding: const EdgeInsets.only(bottom: _cardGap),
-                  child: _cardAt(index, cardWidth),
+                  child: _cardAt(groups, index, cardWidth),
                 );
               }
               return Padding(
@@ -1242,7 +1387,11 @@ class _GroupListPageState extends State<GroupListPage> {
                     children: [
                       for (var i = 0; i < columns; i++)
                         Expanded(
-                          child: _cardAt(index * columns + i, cardWidth),
+                          child: _cardAt(
+                            groups,
+                            index * columns + i,
+                            cardWidth,
+                          ),
                         ),
                     ],
                   ),
@@ -1253,6 +1402,19 @@ class _GroupListPageState extends State<GroupListPage> {
         },
       ),
     );
+  }
+
+  bool _matchesFilter(ChatGroup group) {
+    if (_filter == _GroupFilter.confirmation) {
+      return widget.pendingConfirmations?.byGroup.containsKey(group.id) ??
+          false;
+    }
+    final summary = GroupGoalSummary(
+      GoalSnapshot.fromJson(group.currentGoal ?? const {}),
+    );
+    return _filter == _GroupFilter.failed
+        ? summary.errorCount > 0
+        : summary.blockedCount > 0;
   }
 
   /// 移动端按可用宽度算卡片列数；桌面端独立使用限宽单列。
@@ -1273,9 +1435,9 @@ class _GroupListPageState extends State<GroupListPage> {
   }
 
   /// 第 [index] 张卡片；超出已加载条目时返回空盒（占住该行剩下的列宽）。
-  Widget _cardAt(int index, double cardWidth) {
-    if (index >= _groups.length) return const SizedBox.shrink();
-    final group = _groups[index];
+  Widget _cardAt(List<ChatGroup> groups, int index, double cardWidth) {
+    if (index >= groups.length) return const SizedBox.shrink();
+    final group = groups[index];
     return _GroupTile(
       key: ValueKey(group.id),
       group: group,
