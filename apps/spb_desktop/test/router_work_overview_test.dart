@@ -44,7 +44,10 @@ void main() {
       },
     };
     final ufs = FakeUfsApi()
-      ..entries = [ufsFile(groupId, 'reports/check.txt', id: 'file_overview')]
+      ..entries = [
+        ufsFile(groupId, 'reports/check.txt', id: 'file_overview'),
+        ufsFile(groupId, 'reports/notes.txt', id: 'file_notes'),
+      ]
       ..bytes = utf8.encode('签名检查结果');
     var groupRequests = 0;
     var confirmationRequests = 0;
@@ -144,9 +147,19 @@ void main() {
     await tester.tap(find.text('发布版本'));
     await tester.pumpAndSettle();
     expect(find.text('check.txt'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.visibility_outlined));
+    tester.view.physicalSize = const Size(900, 850);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.visibility_outlined).first);
     await tester.pumpAndSettle();
     expect(find.text('签名检查结果'), findsOneWidget);
+    expect(find.byKey(const ValueKey('preview-file-switcher')), findsNothing);
+    tester.view.physicalSize = const Size(1200, 850);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('preview-file-switcher')), findsOneWidget);
+    await tester.tap(find.text('reports/notes.txt'));
+    await tester.pumpAndSettle();
+    expect(find.text('notes.txt'), findsOneWidget);
+    expect(ufs.downloadCalls, ['file_overview', 'file_notes']);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('check.txt'), findsOneWidget);
@@ -157,6 +170,15 @@ void main() {
 
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    expect(find.text('小程序工作台'), findsOneWidget);
+    expect(find.text('习惯'), findsOneWidget);
+    expect(find.text('记忆'), findsOneWidget);
+    expect(find.text('设置'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('工作概览'), findsOneWidget);
     h.router.go(SpbRoutes.home);
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('筛选已加载的对话'));
@@ -170,5 +192,65 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('发布版本'), findsOneWidget);
     expect(groupRequests, 1, reason: '筛选和切换共用已加载窗口');
+  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+
+  testWidgets('桌面会话侧栏复用对话列表并保持返回路径', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 850);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const groups = [
+      {'id': 'g1', 'title': '发布版本', 'status': 'active'},
+      {'id': 'g2', 'title': '处理反馈', 'status': 'active'},
+    ];
+    var requests = 0;
+    final h = await pumpApp(
+      tester,
+      mockGroups: false,
+      beforePump: (adapter) {
+        adapter.onGet(
+          '/chat/groups',
+          (server) => server.replyCallback(200, (_) {
+            requests++;
+            return {'items': groups};
+          }),
+          queryParameters: {'limit': 30, 'offset': 0},
+        );
+        for (final group in groups) {
+          final id = group['id'];
+          adapter.onGet(
+            '/chat/groups/$id',
+            (server) => server.reply(200, group),
+          );
+          adapter.onGet(
+            '/chat/groups/$id/timeline',
+            (server) => server.reply(200, {'items': <Object>[]}),
+            queryParameters: {'limit': 200},
+          );
+        }
+      },
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('发布版本'));
+    await tester.pumpAndSettle();
+    expect(h.router.state.uri.path, SpbRoutes.chat('g1'));
+
+    final secondConversation = find.byKey(
+      const ValueKey('switch-conversation-g2'),
+    );
+    expect(secondConversation, findsOneWidget);
+    expect(requests, 1);
+    await tester.tap(secondConversation);
+    await tester.pumpAndSettle();
+    expect(h.router.state.uri.path, SpbRoutes.chat('g2'));
+    expect(tester.widget<ListTile>(secondConversation).selected, isTrue);
+    expect(requests, 1);
+
+    tester.view.physicalSize = const Size(900, 850);
+    await tester.pumpAndSettle();
+    expect(secondConversation, findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(h.router.state.uri.path, SpbRoutes.home);
   });
 }

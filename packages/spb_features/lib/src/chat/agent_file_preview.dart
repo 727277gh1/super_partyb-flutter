@@ -176,6 +176,7 @@ Future<void> showAgentFilePreview({
   required BuildContext context,
   required AgentFileItem file,
   AgentFilePreviewCallbacks? onPreview,
+  List<AgentFileItem> siblings = const [],
 }) {
   if (onPreview == null || !onPreview.hasAny) return Future<void>.value();
   // 压在 root Navigator 上：不塞进任何分支的导航栈（移动端的
@@ -183,7 +184,11 @@ Future<void> showAgentFilePreview({
   // 返回 / 关闭同源）。
   return Navigator.of(context, rootNavigator: true).push<void>(
     MaterialPageRoute<void>(
-      builder: (_) => _AgentFilePreviewPage(file: file, onPreview: onPreview),
+      builder: (_) => _AgentFilePreviewPage(
+        file: file,
+        onPreview: onPreview,
+        siblings: siblings,
+      ),
       settings: const RouteSettings(name: 'agent-file-preview'),
     ),
   );
@@ -275,10 +280,15 @@ class AgentFilePreviewHostGuard extends StatelessWidget {
 }
 
 class _AgentFilePreviewPage extends StatefulWidget {
-  const _AgentFilePreviewPage({required this.file, required this.onPreview});
+  const _AgentFilePreviewPage({
+    required this.file,
+    required this.onPreview,
+    required this.siblings,
+  });
 
   final AgentFileItem file;
   final AgentFilePreviewCallbacks onPreview;
+  final List<AgentFileItem> siblings;
 
   @override
   State<_AgentFilePreviewPage> createState() => _AgentFilePreviewPageState();
@@ -297,7 +307,17 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
   /// external 跳转进行中（防重复点）。
   bool _openingExternal = false;
 
-  AgentFileItem get f => widget.file;
+  late AgentFileItem f = widget.file;
+
+  void _selectFile(AgentFileItem file) {
+    if (f.id == file.id || _openingExternal) return;
+    setState(() {
+      f = file;
+      _thumbBytes = null;
+      _loading = null;
+      _startLoading();
+    });
+  }
 
   /// 类型判定（纯函数，同步可得）。
   FilePreviewKind get _kind {
@@ -347,6 +367,7 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
 
   /// 发起取数。external 分支不取数（直接给跳转入口）。
   void _startLoading() {
+    final file = f;
     final kind = _kind;
     if (kind == FilePreviewKind.external) return;
 
@@ -355,13 +376,18 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
     final thumbLoader = widget.onPreview.loadThumbnail;
     if (kind == FilePreviewKind.image && thumbLoader != null) {
       // 不 await：小图只是占位，绝不能让它的成败拖住或影响原图这条主链。
-      thumbLoader(f).then(
+      thumbLoader(file).then(
         (bytes) {
-          if (!mounted || bytes == null || bytes.isEmpty) return;
+          if (!mounted ||
+              !identical(f, file) ||
+              bytes == null ||
+              bytes.isEmpty) {
+            return;
+          }
           setState(() => _thumbBytes = Uint8List.fromList(bytes));
         },
         onError: (Object e) {
-          SpbLog.debug('预览占位小图取不到', {'file': f.fileName, 'error': '$e'});
+          SpbLog.debug('预览占位小图取不到', {'file': file.fileName, 'error': '$e'});
         },
       );
     }
@@ -375,10 +401,10 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
     }
 
     _loading = Future<_PreviewPayload>(() async {
-      final bytes = await loader(f);
+      final bytes = await loader(file);
       if (bytes == null ||
           (bytes.isEmpty &&
-              !(kind == FilePreviewKind.text && f.sizeBytes == 0))) {
+              !(kind == FilePreviewKind.text && file.sizeBytes == 0))) {
         throw const _PreviewUnavailable('未能取到文件内容');
       }
       switch (kind) {
@@ -403,8 +429,10 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
               // 渲染器选择在**取数时**定一次（而非每帧判定）：文件名/mime 不变，
               // 重复判定只是浪费。
               isMarkdown: isMarkdownTextPreview(
-                mimeType: f.mimeType,
-                fileName: f.relativePath.isEmpty ? f.fileName : f.relativePath,
+                mimeType: file.mimeType,
+                fileName: file.relativePath.isEmpty
+                    ? file.fileName
+                    : file.relativePath,
               ),
             ),
           };
@@ -469,19 +497,62 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
           ),
         ],
       ),
-      body: Center(
-        child: ConstrainedBox(
-          // 宽屏（桌面最大化窗口）不把内容拉成一行 2000px：保持可读行宽；
-          // 窄屏时该上限自然不生效。
-          constraints: const BoxConstraints(maxWidth: 980),
-          child: SizedBox(
-            width: double.infinity,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [Expanded(child: _body(kind))],
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final preview = Center(
+            child: ConstrainedBox(
+              // 宽屏（桌面最大化窗口）不把内容拉成一行 2000px：保持可读行宽；
+              // 窄屏时该上限自然不生效。
+              constraints: const BoxConstraints(maxWidth: 980),
+              child: SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: KeyedSubtree(
+                        key: ValueKey(f.id),
+                        child: _body(kind),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-        ),
+          );
+          if (!SpbTheme.isDesktopTheme(theme) ||
+              constraints.maxWidth < SpbBreakpoints.medium ||
+              widget.siblings.length < 2) {
+            return preview;
+          }
+          return Row(
+            children: [
+              SizedBox(
+                width: SpbBreakpoints.medium / 4,
+                child: ListView.builder(
+                  key: const ValueKey('preview-file-switcher'),
+                  itemCount: widget.siblings.length,
+                  itemBuilder: (context, index) {
+                    final file = widget.siblings[index];
+                    return ListTile(
+                      selected: file.id == f.id,
+                      title: Text(
+                        file.relativePath.isEmpty
+                            ? file.fileName
+                            : file.relativePath,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: _openingExternal ? null : () => _selectFile(file),
+                    );
+                  },
+                ),
+              ),
+              const VerticalDivider(width: 1),
+              Expanded(child: preview),
+            ],
+          );
+        },
       ),
     );
   }

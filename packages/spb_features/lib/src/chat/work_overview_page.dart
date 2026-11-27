@@ -5,7 +5,7 @@ import 'package:spb_models/spb_models.dart';
 
 import 'goal_tasks_panel.dart';
 
-enum WorkOverviewSection { home, issues, works, files }
+enum WorkOverviewSection { home, issues, works, files, more }
 
 enum WorkDetailSection { overview, tasks, files }
 
@@ -122,6 +122,7 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
               WorkOverviewSection.issues => '异常任务',
               WorkOverviewSection.works => '当前工作',
               WorkOverviewSection.files => '交付物',
+              WorkOverviewSection.more => '更多',
             },
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -139,149 +140,164 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
                 icon: const Icon(Icons.forum_outlined),
                 label: const Text('对话'),
               ),
-            IconButton(
-              tooltip: '刷新',
-              onPressed: widget.loading ? null : widget.onRefresh,
-              icon: const Icon(Icons.refresh),
-            ),
+            if (_section != WorkOverviewSection.more)
+              IconButton(
+                tooltip: '刷新',
+                onPressed: widget.loading ? null : widget.onRefresh,
+                icon: const Icon(Icons.refresh),
+              ),
             if (home && widget.moreActions.isNotEmpty)
-              PopupMenuButton<VoidCallback>(
+              IconButton(
                 tooltip: '更多',
-                onSelected: (action) => action(),
-                itemBuilder: (context) => [
-                  for (final action in widget.moreActions.entries)
-                    PopupMenuItem(value: action.value, child: Text(action.key)),
-                ],
+                icon: const Icon(Icons.more_horiz),
+                onPressed: () => _select(WorkOverviewSection.more),
               ),
           ],
         ),
         body: SafeArea(
           top: false,
-          child: RefreshIndicator(
-            onRefresh: widget.onRefresh,
-            child: CustomScrollView(
-              key: PageStorageKey(_section),
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                SliverPadding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: ((width - SpbBreakpoints.medium) / 2).clamp(
-                      SpbSpacing.lg,
-                      double.infinity,
-                    ),
-                    vertical: SpbSpacing.lg,
-                  ),
-                  sliver: SliverList.list(
-                    children: [
-                      if (home) ...[
-                        Wrap(
-                          spacing: SpbSpacing.sm,
-                          runSpacing: SpbSpacing.xs,
+          child: _section == WorkOverviewSection.more
+              ? ListView(
+                  padding: SpbSpacing.pagePadding,
+                  children: [
+                    for (final action in widget.moreActions.entries)
+                      ListTile(
+                        title: Text(action.key),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: action.value,
+                      ),
+                  ],
+                )
+              : RefreshIndicator(
+                  onRefresh: widget.onRefresh,
+                  child: CustomScrollView(
+                    key: PageStorageKey(_section),
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      SliverPadding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: ((width - SpbBreakpoints.medium) / 2)
+                              .clamp(SpbSpacing.lg, double.infinity),
+                          vertical: SpbSpacing.lg,
+                        ),
+                        sliver: SliverList.list(
                           children: [
-                            FilledButton.tonalIcon(
-                              onPressed: widget.onQuickCapture,
-                              icon: const Icon(Icons.add_comment_outlined),
-                              label: const Text('快速对话'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () => widget.onOpenConfirmations(null),
-                              icon: const Icon(Icons.pending_actions_outlined),
-                              label: const Text('待确认'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () =>
-                                  _select(WorkOverviewSection.works),
-                              icon: const Icon(Icons.flag_outlined),
-                              label: const Text('当前工作'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () =>
-                                  _select(WorkOverviewSection.files),
-                              icon: const Icon(Icons.folder_outlined),
-                              label: const Text('交付物'),
-                            ),
+                            if (home) ...[
+                              Wrap(
+                                spacing: SpbSpacing.sm,
+                                runSpacing: SpbSpacing.xs,
+                                children: [
+                                  FilledButton.tonalIcon(
+                                    onPressed: widget.onQuickCapture,
+                                    icon: const Icon(
+                                      Icons.add_comment_outlined,
+                                    ),
+                                    label: const Text('快速对话'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        widget.onOpenConfirmations(null),
+                                    icon: const Icon(
+                                      Icons.pending_actions_outlined,
+                                    ),
+                                    label: const Text('待确认'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        _select(WorkOverviewSection.works),
+                                    icon: const Icon(Icons.flag_outlined),
+                                    label: const Text('当前工作'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () =>
+                                        _select(WorkOverviewSection.files),
+                                    icon: const Icon(Icons.folder_outlined),
+                                    label: const Text('交付物'),
+                                  ),
+                                ],
+                              ),
+                              const _SectionHeading('待你处理'),
+                              _OverviewRow(
+                                icon: Icons.pending_actions_outlined,
+                                title: _confirmationLabel,
+                                detail: confirmation == null
+                                    ? null
+                                    : [
+                                        if (confirmationGroup != null)
+                                          confirmationGroup.title,
+                                        confirmation.reason,
+                                      ].join(' · '),
+                                onTap: () => widget.onOpenConfirmations(
+                                  confirmItems.firstOrNull,
+                                ),
+                              ),
+                              _OverviewRow(
+                                icon: Icons.error_outline,
+                                title: '失败与阻塞',
+                                detail: issues.isEmpty
+                                    ? _issuesStatus
+                                    : '${issues.first.group.title} · ${issues.first.issueLabel}',
+                                onTap: () =>
+                                    _select(WorkOverviewSection.issues),
+                              ),
+                            ],
+                            if (widget.fromCache)
+                              const _OverviewNotice('离线 · 显示已缓存的工作'),
+                            if (widget.loadFailed)
+                              const _OverviewNotice('工作列表读取失败，可刷新重试'),
+                            if (widget.loading) const LinearProgressIndicator(),
+                            if (home)
+                              if (width >= SpbBreakpoints.medium)
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(child: currentPreview),
+                                    const SizedBox(width: SpbSpacing.xl),
+                                    Expanded(child: filePreview),
+                                  ],
+                                )
+                              else ...[
+                                currentPreview,
+                                filePreview,
+                              ],
+                            if (_section == WorkOverviewSection.works) ...[
+                              if (current.isEmpty &&
+                                  !widget.loading &&
+                                  !widget.loadFailed)
+                                _OverviewNotice(
+                                  widget.hasMore ? '已加载范围内暂无当前工作' : '暂无当前工作',
+                                ),
+                              for (final work in current)
+                                _workRow(work, WorkDetailSection.overview),
+                            ],
+                            if (_section == WorkOverviewSection.issues) ...[
+                              if (issues.isEmpty)
+                                _OverviewNotice(_issuesStatus),
+                              for (final work in issues)
+                                _workRow(work, WorkDetailSection.tasks),
+                            ],
+                            if (_section == WorkOverviewSection.files) ...[
+                              if (works.isEmpty &&
+                                  !widget.loading &&
+                                  !widget.loadFailed)
+                                const _OverviewNotice('暂无可浏览的工作'),
+                              for (final work in works)
+                                _workRow(work, WorkDetailSection.files),
+                            ],
+                            if (!home && widget.hasMore && !widget.loading)
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton(
+                                  onPressed: widget.onLoadMore,
+                                  child: const Text('加载更多工作'),
+                                ),
+                              ),
                           ],
                         ),
-                        const _SectionHeading('待你处理'),
-                        _OverviewRow(
-                          icon: Icons.pending_actions_outlined,
-                          title: _confirmationLabel,
-                          detail: confirmation == null
-                              ? null
-                              : [
-                                  if (confirmationGroup != null)
-                                    confirmationGroup.title,
-                                  confirmation.reason,
-                                ].join(' · '),
-                          onTap: () => widget.onOpenConfirmations(
-                            confirmItems.firstOrNull,
-                          ),
-                        ),
-                        _OverviewRow(
-                          icon: Icons.error_outline,
-                          title: '失败与阻塞',
-                          detail: issues.isEmpty
-                              ? _issuesStatus
-                              : '${issues.first.group.title} · ${issues.first.issueLabel}',
-                          onTap: () => _select(WorkOverviewSection.issues),
-                        ),
-                      ],
-                      if (widget.fromCache)
-                        const _OverviewNotice('离线 · 显示已缓存的工作'),
-                      if (widget.loadFailed)
-                        const _OverviewNotice('工作列表读取失败，可刷新重试'),
-                      if (widget.loading) const LinearProgressIndicator(),
-                      if (home)
-                        if (width >= SpbBreakpoints.medium)
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(child: currentPreview),
-                              const SizedBox(width: SpbSpacing.xl),
-                              Expanded(child: filePreview),
-                            ],
-                          )
-                        else ...[
-                          currentPreview,
-                          filePreview,
-                        ],
-                      if (_section == WorkOverviewSection.works) ...[
-                        if (current.isEmpty &&
-                            !widget.loading &&
-                            !widget.loadFailed)
-                          _OverviewNotice(
-                            widget.hasMore ? '已加载范围内暂无当前工作' : '暂无当前工作',
-                          ),
-                        for (final work in current)
-                          _workRow(work, WorkDetailSection.overview),
-                      ],
-                      if (_section == WorkOverviewSection.issues) ...[
-                        if (issues.isEmpty) _OverviewNotice(_issuesStatus),
-                        for (final work in issues)
-                          _workRow(work, WorkDetailSection.tasks),
-                      ],
-                      if (_section == WorkOverviewSection.files) ...[
-                        if (works.isEmpty &&
-                            !widget.loading &&
-                            !widget.loadFailed)
-                          const _OverviewNotice('暂无可浏览的工作'),
-                        for (final work in works)
-                          _workRow(work, WorkDetailSection.files),
-                      ],
-                      if (!home && widget.hasMore && !widget.loading)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton(
-                            onPressed: widget.onLoadMore,
-                            child: const Text('加载更多工作'),
-                          ),
-                        ),
+                      ),
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
         ),
       ),
     );

@@ -89,6 +89,7 @@ class GroupListPage extends StatefulWidget {
     required this.api,
     this.isActive = true,
     this.onOpenGroup,
+    this.onOpenGroupWithList,
     this.onGroupAction,
     this.onSearch,
     this.onOpenWorks,
@@ -145,6 +146,8 @@ class GroupListPage extends StatefulWidget {
 
   /// 点击某个对话时的回调。
   final void Function(ChatGroup group)? onOpenGroup;
+  final void Function(ChatGroup group, List<ChatGroup> loaded)?
+  onOpenGroupWithList;
 
   /// 新建对话：入参是标题，返回值是服务端创建的**权威** [ChatGroup]。
   ///
@@ -816,7 +819,15 @@ class _GroupListPageState extends State<GroupListPage> {
     unawaited(_saveCache());
 
     // 导航交给调用方（页面不碰路由）。
-    widget.onOpenGroup?.call(created);
+    _openGroup(created);
+  }
+
+  void _openGroup(ChatGroup group) {
+    if (widget.onOpenGroupWithList case final open?) {
+      open(group, List.unmodifiable(_groups));
+    } else {
+      widget.onOpenGroup?.call(group);
+    }
   }
 
   /// 收集意图并交给调用方，然后按权威结果更新本地列表。
@@ -1442,9 +1453,9 @@ class _GroupListPageState extends State<GroupListPage> {
       key: ValueKey(group.id),
       group: group,
       compact: cardWidth - SpbSpacing.md * 2 < 400,
-      onTap: widget.onOpenGroup == null
+      onTap: widget.onOpenGroup == null && widget.onOpenGroupWithList == null
           ? null
-          : () => widget.onOpenGroup!(group),
+          : () => _openGroup(group),
       // 动作进行中时禁用菜单，避免重复提交（见 _busyGroupId）。
       actionsEnabled: _busyGroupId == null,
       onAction: widget.onGroupAction == null

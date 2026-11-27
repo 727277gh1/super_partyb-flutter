@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
+import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -332,13 +333,19 @@ List<RouteBase> buildDesktopRoutes() {
           path: 'chat/:groupId',
           pageBuilder: (context, state) {
             final groupId = state.pathParameters['groupId'] ?? '';
+            final extra = state.extra;
             return desktopPage(
               state,
-              _ChatPage(
+              _DesktopConversationLayout(
                 groupId: groupId,
-                // 深链锚点：只认合法值（非法值当没传，不能把任意串拼进键比较）。
-                anchorTurnId: normalizeTurnAnchor(
-                  state.uri.queryParameters[kTurnAnchorParam],
+                initialGroups: extra is _ConversationSwitcherSnapshot
+                    ? extra
+                    : null,
+                child: _ChatPage(
+                  groupId: groupId,
+                  anchorTurnId: normalizeTurnAnchor(
+                    state.uri.queryParameters[kTurnAnchorParam],
+                  ),
                 ),
               ),
             );
@@ -548,6 +555,10 @@ class _HomePage extends ConsumerWidget {
         //
         groupUpdates: ref.watch(groupUpdatesProvider),
         onOpenGroup: (group) => context.go(SpbRoutes.chat(group.id)),
+        onOpenGroupWithList: (group, loaded) => context.go(
+          SpbRoutes.chat(group.id),
+          extra: (groups: loaded, revision: ref.read(sessionRevisionProvider)),
+        ),
         onGroupAction: ref.watch(groupActionProvider),
         // 结项快照的两个客户端能力：打开站点（浏览器）、保存下载字节。
         //
@@ -948,6 +959,122 @@ class _HabitsPageState extends ConsumerState<_HabitsPage> {
           .then((_) {}),
       unresolveSuggestion: api.unresolveSuggestion,
       loadInsights: (days) => api.habitInsights(days: days),
+    );
+  }
+}
+
+typedef _ConversationSwitcherSnapshot = ({
+  List<ChatGroup> groups,
+  int revision,
+});
+
+final _conversationSwitcherGroupsProvider =
+    FutureProvider.autoDispose<List<ChatGroup>>((ref) {
+      ref.watch(sessionRevisionProvider);
+      return ref.watch(chatApiProvider).listGroups(limit: 30);
+    });
+
+class _DesktopConversationLayout extends StatelessWidget {
+  const _DesktopConversationLayout({
+    required this.groupId,
+    required this.initialGroups,
+    required this.child,
+  });
+
+  final String groupId;
+  final _ConversationSwitcherSnapshot? initialGroups;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Row(
+      children: [
+        if (constraints.maxWidth >= SpbBreakpoints.medium) ...[
+          SizedBox(
+            width: SpbBreakpoints.medium / 5,
+            child: _ConversationSwitcher(
+              groupId: groupId,
+              initialGroups: initialGroups,
+            ),
+          ),
+          const VerticalDivider(width: 1),
+        ],
+        Expanded(
+          key: const ValueKey('desktop-conversation-body'),
+          child: child,
+        ),
+      ],
+    ),
+  );
+}
+
+class _ConversationSwitcher extends ConsumerWidget {
+  const _ConversationSwitcher({
+    required this.groupId,
+    required this.initialGroups,
+  });
+
+  final String groupId;
+  final _ConversationSwitcherSnapshot? initialGroups;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final snapshot = initialGroups;
+    final revision = ref.watch(sessionRevisionProvider);
+    final groups = snapshot != null && snapshot.revision == revision
+        ? AsyncData(snapshot.groups)
+        : ref.watch(_conversationSwitcherGroupsProvider);
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              title: const Text('对话'),
+              trailing: IconButton(
+                tooltip: '打开对话列表',
+                icon: const Icon(Icons.list_alt_outlined),
+                onPressed: () => context.go(SpbRoutes.home),
+              ),
+            ),
+            Expanded(
+              child: groups.when(
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (_, _) => Center(
+                  child: TextButton(
+                    onPressed: () =>
+                        ref.invalidate(_conversationSwitcherGroupsProvider),
+                    child: const Text('重试加载对话'),
+                  ),
+                ),
+                data: (items) => ListView.builder(
+                  key: const ValueKey('desktop-conversation-switcher'),
+                  itemCount: items.length,
+                  itemBuilder: (context, index) {
+                    final item = items[index];
+                    return ListTile(
+                      key: ValueKey('switch-conversation-${item.id}'),
+                      selected: item.id == groupId,
+                      title: Text(
+                        item.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: item.id == groupId
+                          ? null
+                          : () => context.pushReplacement(
+                              SpbRoutes.chat(item.id),
+                              extra: (groups: items, revision: revision),
+                            ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

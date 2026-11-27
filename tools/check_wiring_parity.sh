@@ -95,8 +95,8 @@ TARGETS = [
             # 两端的工作概览都需要快速输入入口。
             # `createInFab` 是移动端独有的入口载体声明（FAB ＋ vs 桌面 AppBar ＋）。
             'mobile': {'createInFab'},
-            # 桌面端当前没有单端参数（保留空集：打印摘要时两端都要有键）。
-            'desktop': set(),
+            # 桌面会话切换栏复用已加载的列表。
+            'desktop': {'onOpenGroupWithList'},
         },
     },
     {

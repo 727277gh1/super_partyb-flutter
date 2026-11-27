@@ -359,11 +359,28 @@ class _GroupDeliverablesPanelState extends State<GroupDeliverablesPanel> {
   /// 不包 `try/catch`：预览没有「返回 bool 表示是否发起成功」的语义，失败
   /// 都发生在页面内部（取数失败 / 跳转失败），由它自己呈现。
   void _preview(ArtifactFileNode node) {
+    final supportsFileSwitcher = SpbTheme.isDesktopPlatform(context);
     showAgentFilePreview(
       context: context,
       file: _agentFileItemOf(node),
       onPreview: widget.onPreview,
+      siblings: supportsFileSwitcher
+          ? _previewFiles(_tree).toList(growable: false)
+          : const [],
     );
+  }
+
+  Iterable<AgentFileItem> _previewFiles(List<ArtifactNode> nodes) sync* {
+    for (final node in nodes) {
+      switch (node) {
+        case ArtifactDirectoryNode(:final children):
+          yield* _previewFiles(children);
+        case ArtifactFileNode() when _canPreview(node):
+          yield _agentFileItemOf(node);
+        case ArtifactFileNode():
+          break;
+      }
+    }
   }
 
   /// 把 UFS 条目映射成预览页认的 [AgentFileItem]。
