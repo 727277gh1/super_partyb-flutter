@@ -33,3 +33,4 @@ export 'src/hint_line.dart';
 export 'src/highlighted_text.dart';
 export 'src/section_title.dart';
 export 'src/spb_logo.dart';
+export 'src/vertical_list_focus.dart';

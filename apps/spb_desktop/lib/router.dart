@@ -15,6 +15,7 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
+import 'package:spb_ui/spb_ui.dart';
 
 import 'providers.dart';
 
@@ -1061,27 +1062,39 @@ class _ConversationSwitcher extends ConsumerWidget {
                     child: const Text('重试加载对话'),
                   ),
                 ),
-                data: (items) => ListView.builder(
-                  key: const ValueKey('desktop-conversation-switcher'),
-                  itemCount: items.length,
-                  itemBuilder: (context, index) {
-                    final item = items[index];
-                    return ListTile(
-                      key: ValueKey('switch-conversation-${item.id}'),
-                      selected: item.id == groupId,
-                      title: Text(
-                        item.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: item.id == groupId
-                          ? null
-                          : () => context.pushReplacement(
-                              SpbRoutes.chat(item.id),
-                              extra: (groups: items, revision: revision),
-                            ),
-                    );
-                  },
+                data: (items) => SpbVerticalListFocus(
+                  child: ListView.builder(
+                    key: const ValueKey('desktop-conversation-switcher'),
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+                      final selected = item.id == groupId;
+                      return SpbVerticalListFocus.item(
+                        context,
+                        key: ValueKey(('conversation-row', item.id)),
+                        index: index,
+                        builder: (focusNode) => ListTile(
+                          key: ValueKey('switch-conversation-${item.id}'),
+                          focusNode: focusNode,
+                          selected: selected,
+                          title: Text(
+                            item.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: selected && focusNode == null
+                              ? null
+                              : () {
+                                  if (selected) return;
+                                  context.pushReplacement(
+                                    SpbRoutes.chat(item.id),
+                                    extra: (groups: items, revision: revision),
+                                  );
+                                },
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

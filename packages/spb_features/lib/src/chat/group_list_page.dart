@@ -1456,14 +1456,23 @@ class _GroupListPageState extends State<GroupListPage> {
                 ? (constraints.maxWidth - _desktopListMaxWidth) / 2
                 : _pageGutter;
             final width = constraints.maxWidth - gutter * 2;
-            return ListView.builder(
-              controller: _scrollController,
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.fromLTRB(gutter, SpbSpacing.sm, gutter, 0),
-              itemCount: groups.length + 1,
-              itemBuilder: (context, index) => index == groups.length
-                  ? _buildFooter()
-                  : _cardAt(groups, index, width),
+            return SpbVerticalListFocus(
+              child: ListView.builder(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: EdgeInsets.fromLTRB(gutter, SpbSpacing.sm, gutter, 0),
+                itemCount: groups.length + 1,
+                itemBuilder: (context, index) {
+                  if (index == groups.length) return _buildFooter();
+                  return SpbVerticalListFocus.item(
+                    context,
+                    key: ValueKey(('group-row', groups[index].id)),
+                    index: index,
+                    builder: (focusNode) =>
+                        _cardAt(groups, index, width, focusNode: focusNode),
+                  );
+                },
+              ),
             );
           }
           final columns = _columnsFor(constraints.maxWidth - _pageGutter * 2);
@@ -1571,7 +1580,12 @@ class _GroupListPageState extends State<GroupListPage> {
   }
 
   /// 第 [index] 张卡片；超出已加载条目时返回空盒（占住该行剩下的列宽）。
-  Widget _cardAt(List<ChatGroup> groups, int index, double cardWidth) {
+  Widget _cardAt(
+    List<ChatGroup> groups,
+    int index,
+    double cardWidth, {
+    FocusNode? focusNode,
+  }) {
     if (index >= groups.length) return const SizedBox.shrink();
     final group = groups[index];
     final turnSummary = _turns[group.id];
@@ -1581,6 +1595,7 @@ class _GroupListPageState extends State<GroupListPage> {
       key: ValueKey(group.id),
       group: group,
       compact: cardWidth - SpbSpacing.md * 2 < 400,
+      focusNode: focusNode,
       onTap: widget.onOpenGroup == null && widget.onOpenGroupWithList == null
           ? null
           : () => _openGroup(group),
@@ -1792,6 +1807,7 @@ class _GroupTile extends StatelessWidget {
     super.key,
     required this.group,
     required this.compact,
+    this.focusNode,
     this.onTap,
     this.onAction,
     this.actionsEnabled = true,
@@ -1810,6 +1826,7 @@ class _GroupTile extends StatelessWidget {
   final VoidCallback? onOpenFailedTurn;
   final ChatGroup group;
   final bool compact;
+  final FocusNode? focusNode;
   final VoidCallback? onTap;
 
   /// 为 null 表示不提供管理入口（只读用法）。
@@ -2314,7 +2331,7 @@ class _GroupTile extends StatelessWidget {
               borderRadius: SpbRadius.cardAll,
               side: BorderSide(color: scheme.outlineVariant),
             ),
-      child: InkWell(onTap: onTap, child: content),
+      child: InkWell(focusNode: focusNode, onTap: onTap, child: content),
     );
 
     if (onAction == null || !actionsEnabled) {

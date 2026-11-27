@@ -9,6 +9,7 @@ import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_platform/spb_platform.dart';
+import 'package:spb_ui/spb_ui.dart';
 
 import 'map_spec_card.dart';
 import 'spec_ui_card.dart';
@@ -529,23 +530,32 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
             children: [
               SizedBox(
                 width: SpbBreakpoints.medium / 4,
-                child: ListView.builder(
-                  key: const ValueKey('preview-file-switcher'),
-                  itemCount: widget.siblings.length,
-                  itemBuilder: (context, index) {
-                    final file = widget.siblings[index];
-                    return ListTile(
-                      selected: file.id == f.id,
-                      title: Text(
-                        file.relativePath.isEmpty
-                            ? file.fileName
-                            : file.relativePath,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      onTap: _openingExternal ? null : () => _selectFile(file),
-                    );
-                  },
+                child: SpbVerticalListFocus(
+                  child: ListView.builder(
+                    key: const ValueKey('preview-file-switcher'),
+                    itemCount: widget.siblings.length,
+                    itemBuilder: (context, index) {
+                      final file = widget.siblings[index];
+                      return SpbVerticalListFocus.item(
+                        context,
+                        index: index,
+                        builder: (focusNode) => ListTile(
+                          focusNode: focusNode,
+                          selected: file.id == f.id,
+                          title: Text(
+                            file.relativePath.isEmpty
+                                ? file.fileName
+                                : file.relativePath,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: _openingExternal
+                              ? null
+                              : () => _selectFile(file),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
               const VerticalDivider(width: 1),

@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_features/spb_features.dart';
 
@@ -8,8 +11,21 @@ import 'package:spb_desktop/router.dart';
 
 import 'support/desktop_harness.dart';
 
+const _overviewPlatforms = TargetPlatformVariant({
+  TargetPlatform.linux,
+  TargetPlatform.windows,
+});
+
+Future<void> _pressBackShortcut(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   testWidgets('从工作概览进入确认、异常任务和交付物预览', (tester) async {
+    final isWindows = defaultTargetPlatform == TargetPlatform.windows;
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1200, 850);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -156,12 +172,26 @@ void main() {
     tester.view.physicalSize = const Size(1200, 850);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('preview-file-switcher')), findsOneWidget);
-    await tester.tap(find.text('reports/notes.txt'));
+    if (isWindows) {
+      final firstFile = find.widgetWithText(ListTile, 'reports/check.txt');
+      tester.widget<ListTile>(firstFile).focusNode!.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(tester.widget<ListTile>(firstFile).selected, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    } else {
+      await tester.tap(find.text('reports/notes.txt'));
+    }
     await tester.pumpAndSettle();
     expect(find.text('notes.txt'), findsOneWidget);
     expect(ufs.downloadCalls, ['file_overview', 'file_notes']);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    if (isWindows) {
+      await _pressBackShortcut(tester);
+    } else {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
     expect(find.text('check.txt'), findsOneWidget);
     h.router.pop();
     await tester.pumpAndSettle();
@@ -176,8 +206,13 @@ void main() {
     expect(find.text('习惯'), findsOneWidget);
     expect(find.text('记忆'), findsOneWidget);
     expect(find.text('设置'), findsOneWidget);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    if (isWindows) {
+      await _pressBackShortcut(tester);
+      await _pressBackShortcut(tester);
+    } else {
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
     expect(find.text('工作概览'), findsOneWidget);
     h.router.go(SpbRoutes.home);
     await tester.pumpAndSettle();
@@ -192,7 +227,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('发布版本'), findsOneWidget);
     expect(groupRequests, 1, reason: '筛选和切换共用已加载窗口');
-  }, variant: const TargetPlatformVariant({TargetPlatform.linux}));
+  }, variant: _overviewPlatforms);
 
   testWidgets('桌面会话侧栏复用对话列表并保持返回路径', (tester) async {
     tester.view.devicePixelRatio = 1;
@@ -253,4 +288,116 @@ void main() {
     await tester.pumpAndSettle();
     expect(h.router.state.uri.path, SpbRoutes.home);
   });
+
+  testWidgets('Windows 对话列表键盘滚动、打开、切换和返回', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 650);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final groups = [
+      for (var index = 1; index <= 16; index++)
+        {'id': 'g$index', 'title': '测试对话 $index', 'status': 'active'},
+    ];
+    final h = await pumpApp(
+      tester,
+      mockGroups: false,
+      beforePump: (adapter) {
+        adapter.onGet(
+          '/chat/groups',
+          (server) => server.reply(200, {'items': groups}),
+          queryParameters: {'limit': 30, 'offset': 0},
+        );
+        for (final group in groups.skip(13)) {
+          final id = group['id'];
+          adapter.onGet(
+            '/chat/groups/$id',
+            (server) => server.reply(200, group),
+          );
+          adapter.onGet(
+            '/chat/groups/$id/timeline',
+            (server) => server.reply(200, {'items': <Object>[]}),
+            queryParameters: {'limit': 200},
+          );
+        }
+      },
+    );
+    await tester.pumpAndSettle();
+
+    Finder row(int index) => find.ancestor(
+      of: find.text('测试对话 $index'),
+      matching: find.byType(InkWell),
+    );
+    FocusNode rowFocus(int index) =>
+        tester.widget<InkWell>(row(index)).focusNode!;
+
+    expect(row(15).hitTestable(), findsNothing);
+    for (var tab = 0; tab < 20 && !rowFocus(1).hasPrimaryFocus; tab++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(rowFocus(1).hasPrimaryFocus, isTrue);
+    for (var index = 2; index <= 16; index++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(rowFocus(index).hasPrimaryFocus, isTrue);
+    }
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(rowFocus(15).hasPrimaryFocus, isTrue);
+    expect(row(15).hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(h.router.state.uri.path, SpbRoutes.chat('g15'));
+
+    final switcher = find.byKey(
+      const ValueKey('desktop-conversation-switcher'),
+    );
+    final previous = find.byKey(const ValueKey('switch-conversation-g14'));
+    await tester.drag(switcher, const Offset(0, -700));
+    await tester.pumpAndSettle();
+    tester.widget<ListTile>(previous).focusNode!.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(h.router.state.uri.path, SpbRoutes.chat('g16'));
+
+    final field = find.descendant(
+      of: find.byType(MessageComposer),
+      matching: find.byType(EditableText),
+    );
+    await tester.enterText(field, '草稿');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pump();
+    expect(
+      tester.widget<EditableText>(field).controller.selection.baseOffset,
+      1,
+    );
+    await _pressBackShortcut(tester);
+    expect(
+      tester.widget<EditableText>(field).controller.selection.baseOffset,
+      0,
+    );
+    expect(h.router.state.uri.path, SpbRoutes.chat('g16'));
+
+    unawaited(
+      showDialog<void>(
+        context: tester.element(field),
+        builder: (_) => const AlertDialog(title: Text('测试弹窗')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _pressBackShortcut(tester);
+    expect(find.text('测试弹窗'), findsNothing);
+    expect(h.router.state.uri.path, SpbRoutes.chat('g16'));
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    await _pressBackShortcut(tester);
+    expect(h.router.state.uri.path, SpbRoutes.home);
+    await _pressBackShortcut(tester);
+    expect(h.router.state.uri.path, SpbRoutes.home);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
 }

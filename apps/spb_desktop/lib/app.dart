@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -12,6 +14,10 @@ import 'desktop_integration.dart';
 import 'providers.dart';
 import 'router.dart';
 import 'tray_tooltip.dart';
+
+class _NavigateBackIntent extends Intent {
+  const _NavigateBackIntent();
+}
 
 /// 应用根组件。
 ///
@@ -321,9 +327,20 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
     // 应用级常驻，切离对话页也持续接收所有通知类型。
     final notices = ref.watch(noticeCenterProvider);
     final focused = ref.watch(windowFocusedProvider);
+    final isWindows = defaultTargetPlatform == TargetPlatform.windows;
     return MaterialApp.router(
       title: 'Super PartyB',
       debugShowCheckedModeBanner: false,
+      shortcuts: isWindows
+          ? {
+              ...WidgetsApp.defaultShortcuts,
+              const SingleActivator(
+                LogicalKeyboardKey.arrowLeft,
+                alt: true,
+                includeRepeats: false,
+              ): const _NavigateBackIntent(),
+            }
+          : null,
       theme: SpbTheme.light(),
       darkTheme: SpbTheme.dark(),
       // 用户选择的主题模式（跟随系统 / 浅色 / 深色），持久化在
@@ -358,6 +375,20 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
           onOpen: _router.go,
           child: child,
         );
+        if (isWindows) {
+          child = Actions(
+            actions: {
+              _NavigateBackIntent: CallbackAction<_NavigateBackIntent>(
+                onInvoke: (_) {
+                  // 走系统返回的路由处理，让弹窗和 PopScope 先处理返回。
+                  unawaited(_router.routerDelegate.popRoute());
+                  return null;
+                },
+              ),
+            },
+            child: child,
+          );
+        }
         if (!ref.watch(remoteSessionProvider)) return child;
         final media = MediaQuery.maybeOf(context);
         if (media == null || media.disableAnimations) return child;
