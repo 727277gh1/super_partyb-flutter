@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:record/record.dart';
+import 'package:spb_core/spb_core.dart';
 
 /// 本地录音文件。音频只保存在临时目录，停止录音后由 recorder 读取并删除。
 class VoiceRecording {
@@ -60,7 +61,11 @@ class RecordVoiceRecorder implements VoiceRecorder {
       );
       _temporaryDirectory = directory;
       _recordingPath = path;
-    } catch (_) {
+    } catch (error, stackTrace) {
+      SpbLog.warn('启动录音失败，清理临时目录', {
+        'error': '$error',
+        'stack': '$stackTrace',
+      });
       await directory.delete(recursive: true);
       rethrow;
     }

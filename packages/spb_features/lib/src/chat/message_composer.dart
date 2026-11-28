@@ -216,7 +216,11 @@ class _MessageComposerState extends State<MessageComposer> {
           _voiceError = '请允许麦克风权限后再试';
         });
       }
-    } catch (_) {
+    } catch (error, stackTrace) {
+      SpbLog.warn('开始语音录音失败', {
+        'error': '$error',
+        'stack': '$stackTrace',
+      });
       if (mounted) {
         setState(() {
           _startingVoice = false;
@@ -253,7 +257,11 @@ class _MessageComposerState extends State<MessageComposer> {
         text: updated,
         selection: TextSelection.collapsed(offset: updated.length),
       );
-    } catch (_) {
+    } catch (error, stackTrace) {
+      SpbLog.warn('语音转写失败', {
+        'error': '$error',
+        'stack': '$stackTrace',
+      });
       if (mounted) setState(() => _voiceError = '语音转文字失败，请检查网络后重试');
     } finally {
       if (mounted) setState(() => _transcribingVoice = false);
@@ -269,7 +277,11 @@ class _MessageComposerState extends State<MessageComposer> {
     });
     try {
       await widget.voiceRecorder?.cancel();
-    } catch (_) {
+    } catch (error, stackTrace) {
+      SpbLog.warn('取消语音录音失败', {
+        'error': '$error',
+        'stack': '$stackTrace',
+      });
       if (mounted) setState(() => _voiceError = '取消录音失败');
     }
   }
