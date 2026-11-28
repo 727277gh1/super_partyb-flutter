@@ -994,6 +994,8 @@ major PR，CI 都红，PR 已关闭并 `@dependabot ignore this major version`�
 
 ## 7. Linux 桌面端系统依赖（**分发必读**）
 
+语音输入的 Linux 录音实现还需要系统提供 `parecord`、`pactl` 和 `ffmpeg`（Ubuntu/Debian：`sudo apt install pulseaudio-utils ffmpeg`）。这些是运行时命令，`bundle_linux_deps.sh` 只打包动态库，不会把它们复制进应用；缺少时语音录音不可用，聊天和其他功能不受影响。
+
 
 ### 编译期依赖
 

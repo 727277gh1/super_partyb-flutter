@@ -2695,6 +2695,17 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
 
     return ConversationPage(
       controller: controller,
+      voiceRecorder: ref.watch(voiceRecorderProvider),
+      onTranscribeAudio: (recording) async {
+        final result = await ref
+            .read(speechApiProvider)
+            .transcribe(
+              audio: recording.bytes,
+              filename: recording.filename,
+              contentType: recording.contentType,
+            );
+        return result.text;
+      },
       loadVisualization: api.visualizationRevision,
       onVisualizationForeground: controller.setVisualizationForeground,
       title: _appBarTitle,

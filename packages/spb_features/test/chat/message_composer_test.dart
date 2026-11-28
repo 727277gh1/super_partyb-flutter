@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_features/spb_features.dart';
+import 'package:spb_platform/spb_platform.dart';
 
 /// `MessageComposer` 的「清空上下文」入口测试。
 ///
@@ -24,6 +26,8 @@ void main() {
   Future<void> pumpComposer(
     WidgetTester tester, {
     Future<void> Function()? onNewSession,
+    VoiceRecorder? voiceRecorder,
+    Future<String> Function(VoiceRecording recording)? onTranscribeAudio,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -31,7 +35,12 @@ void main() {
           body: Column(
             children: [
               const Spacer(),
-              MessageComposer(onSubmit: (_) {}, onNewSession: onNewSession),
+              MessageComposer(
+                onSubmit: (_) {},
+                onNewSession: onNewSession,
+                voiceRecorder: voiceRecorder,
+                onTranscribeAudio: onTranscribeAudio,
+              ),
             ],
           ),
         ),
@@ -39,6 +48,65 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  group('语音输入', () {
+    testWidgets('录音停止后转写并追加到输入草稿', (tester) async {
+      final recorder = _FakeVoiceRecorder();
+      var transcriptionCalls = 0;
+      await pumpComposer(
+        tester,
+        voiceRecorder: recorder,
+        onTranscribeAudio: (recording) async {
+          transcriptionCalls++;
+          expect(recording.filename, 'voice.wav');
+          return '识别出的内容';
+        },
+      );
+
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pump();
+      expect(recorder.startCalls, 1);
+      expect(find.textContaining('录音中'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pumpAndSettle();
+
+      expect(recorder.stopCalls, 1);
+      expect(transcriptionCalls, 1);
+      expect(find.byType(TextField), findsOneWidget);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        '识别出的内容',
+      );
+    });
+
+    testWidgets('取消录音不调用转写', (tester) async {
+      final recorder = _FakeVoiceRecorder();
+      var transcriptionCalls = 0;
+      await pumpComposer(
+        tester,
+        voiceRecorder: recorder,
+        onTranscribeAudio: (_) async {
+          transcriptionCalls++;
+          return '不应出现';
+        },
+      );
+
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('composer-voice-cancel')));
+      await tester.pumpAndSettle();
+
+      expect(recorder.cancelCalls, 1);
+      expect(transcriptionCalls, 0);
+      expect(find.textContaining('录音中'), findsNothing);
+    });
+
+    testWidgets('没有转写回调时不显示麦克风入口', (tester) async {
+      await pumpComposer(tester, voiceRecorder: _FakeVoiceRecorder());
+      expect(find.byKey(const ValueKey('composer-voice')), findsNothing);
+    });
+  });
 
   group('清空上下文', () {
     testWidgets('未接线时不显示入口', (tester) async {
@@ -116,4 +184,33 @@ void main() {
       expect(after.onPressed, isNotNull, reason: '完成后必须复位，否则永久禁用');
     });
   });
+}
+
+class _FakeVoiceRecorder implements VoiceRecorder {
+  int startCalls = 0;
+  int stopCalls = 0;
+  int cancelCalls = 0;
+
+  @override
+  Future<void> start() async {
+    startCalls++;
+  }
+
+  @override
+  Future<VoiceRecording> stop() async {
+    stopCalls++;
+    return VoiceRecording(
+      bytes: Uint8List.fromList([1, 2, 3]),
+      filename: 'voice.wav',
+      contentType: 'audio/wav',
+    );
+  }
+
+  @override
+  Future<void> cancel() async {
+    cancelCalls++;
+  }
+
+  @override
+  Future<void> dispose() async {}
 }

@@ -111,6 +111,8 @@
 	-->
 	<key>NSCameraUsageDescription</key>
 	<string>扫描登录二维码，把本次登录授权给发起登录的设备。相机画面只在本机解码，不会上传或保存。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>将你主动录制的语音转成文字并填入消息输入框。</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

@@ -31,6 +31,8 @@
     -->
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
+    <!-- 语音输入仅在用户主动点击麦克风后录音，音频不会留在应用数据目录。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="spb_mobile"
         android:name="${applicationName}"

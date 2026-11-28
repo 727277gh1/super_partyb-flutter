@@ -407,6 +407,18 @@ final chatApiProvider = Provider<ChatApi>((ref) {
   return ChatApi(ref.watch(dioProvider));
 });
 
+/// 语音转写 API 与普通业务请求共用登录态与 endpoint 健康检查。
+final speechApiProvider = Provider<SpeechApi>((ref) {
+  return SpeechApi(ref.watch(dioProvider));
+});
+
+/// 录音器只在 app 装配层创建；录音插件实例由 `spb_platform` 封装。
+final voiceRecorderProvider = Provider<VoiceRecorder>((ref) {
+  final recorder = RecordVoiceRecorder();
+  ref.onDispose(() => unawaited(recorder.dispose()));
+  return recorder;
+});
+
 /// 目标 / 任务 API 客户端（与 [chatApiProvider] 共用同一个 [dioProvider]）。
 ///
 /// 单独一个 provider 而不是塞进 [chatApiProvider]：`GoalApi` 的 12 个端点

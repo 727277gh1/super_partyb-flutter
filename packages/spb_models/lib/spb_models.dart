@@ -62,4 +62,5 @@ export 'src/pagination.dart';
 export 'src/ufs_file_entry.dart';
 export 'src/user_preferences.dart';
 export 'src/visualization.dart';
+export 'src/speech_transcription.dart';
 export 'src/workspace_sync_review.dart';

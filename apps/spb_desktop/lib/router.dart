@@ -2054,6 +2054,17 @@ class _ChatPageState extends ConsumerState<_ChatPage> {
     // （spb_mobile）不传 actions 也不包 Row，保持原样（见 AGENTS.md §6.4）。
     final conversation = ConversationPage(
       controller: controller,
+      voiceRecorder: ref.watch(voiceRecorderProvider),
+      onTranscribeAudio: (recording) async {
+        final result = await ref
+            .read(speechApiProvider)
+            .transcribe(
+              audio: recording.bytes,
+              filename: recording.filename,
+              contentType: recording.contentType,
+            );
+        return result.text;
+      },
       loadVisualization: api.visualizationRevision,
       onVisualizationForeground: controller.setVisualizationForeground,
       title: _appBarTitle,

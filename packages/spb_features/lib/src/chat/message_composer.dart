@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -62,10 +64,18 @@ class MessageComposer extends StatefulWidget {
     this.onFlushWithStrategy,
     this.onNewSession,
     this.onSendAttachments,
+    this.voiceRecorder,
+    this.onTranscribeAudio,
   });
 
   final Future<void> Function(ChatAttachmentSubmission submission)?
   onSendAttachments;
+
+  /// 麦克风录音能力。为空时不显示语音输入入口。
+  final VoiceRecorder? voiceRecorder;
+
+  /// 将录音发给服务端转写，返回文本后回填到草稿。
+  final Future<String> Function(VoiceRecording recording)? onTranscribeAudio;
 
   /// 提交回调。参数是去除首尾空白后的文本。
   ///
@@ -148,6 +158,127 @@ class _MessageComposerState extends State<MessageComposer> {
   bool _sendingFiles = false;
   bool _pickingFiles = false;
   String? _attachmentError;
+  bool _startingVoice = false;
+  bool _recordingVoice = false;
+  bool _transcribingVoice = false;
+  int _voiceElapsedSeconds = 0;
+  String? _voiceError;
+  Timer? _voiceTimer;
+
+  static const _maxVoiceDuration = Duration(minutes: 5);
+
+  bool get _canUseVoiceInput =>
+      widget.voiceRecorder != null && widget.onTranscribeAudio != null;
+
+  Future<void> _toggleVoiceInput() async {
+    if (!_canUseVoiceInput || _startingVoice || _transcribingVoice) return;
+    if (_recordingVoice) {
+      await _finishVoiceInput();
+    } else {
+      await _startVoiceInput();
+    }
+  }
+
+  Future<void> _startVoiceInput() async {
+    final recorder = widget.voiceRecorder;
+    if (recorder == null) return;
+    setState(() {
+      _startingVoice = true;
+      _voiceError = null;
+      _voiceElapsedSeconds = 0;
+    });
+    try {
+      await recorder.start();
+      if (!mounted) {
+        await recorder.cancel();
+        return;
+      }
+      setState(() {
+        _startingVoice = false;
+        _recordingVoice = true;
+      });
+      _voiceTimer?.cancel();
+      _voiceTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!mounted) {
+          timer.cancel();
+          return;
+        }
+        setState(() => _voiceElapsedSeconds++);
+        if (_voiceElapsedSeconds >= _maxVoiceDuration.inSeconds) {
+          timer.cancel();
+          unawaited(_finishVoiceInput());
+        }
+      });
+    } on VoicePermissionDeniedException {
+      if (mounted) {
+        setState(() {
+          _startingVoice = false;
+          _voiceError = '请允许麦克风权限后再试';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _startingVoice = false;
+          _voiceError = '无法开始录音，请检查麦克风权限';
+        });
+      }
+    }
+  }
+
+  Future<void> _finishVoiceInput() async {
+    if (!_recordingVoice || _transcribingVoice) return;
+    final recorder = widget.voiceRecorder;
+    final transcribe = widget.onTranscribeAudio;
+    if (recorder == null || transcribe == null) return;
+    _voiceTimer?.cancel();
+    setState(() {
+      _recordingVoice = false;
+      _transcribingVoice = true;
+      _voiceError = null;
+    });
+    try {
+      final recording = await recorder.stop();
+      if (!mounted) return;
+      final text = (await transcribe(recording)).trim();
+      if (!mounted) return;
+      if (text.isEmpty) {
+        setState(() => _voiceError = '没有识别到语音，请重试');
+        return;
+      }
+      final current = _controller.text;
+      final separator = current.isEmpty || current.endsWith('\n') ? '' : '\n';
+      final updated = '$current$separator$text';
+      _controller.value = TextEditingValue(
+        text: updated,
+        selection: TextSelection.collapsed(offset: updated.length),
+      );
+    } catch (_) {
+      if (mounted) setState(() => _voiceError = '语音转文字失败，请检查网络后重试');
+    } finally {
+      if (mounted) setState(() => _transcribingVoice = false);
+    }
+  }
+
+  Future<void> _cancelVoiceInput() async {
+    if (!_recordingVoice) return;
+    _voiceTimer?.cancel();
+    setState(() {
+      _recordingVoice = false;
+      _voiceError = null;
+    });
+    try {
+      await widget.voiceRecorder?.cancel();
+    } catch (_) {
+      if (mounted) setState(() => _voiceError = '取消录音失败');
+    }
+  }
+
+  String get _voiceElapsedLabel {
+    final minutes = (_voiceElapsedSeconds ~/ 60).toString().padLeft(2, '0');
+    final seconds = (_voiceElapsedSeconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
+  }
 
   Future<void> _pickFiles() async {
     if (_sendingFiles || _pickingFiles) return;
@@ -253,6 +384,8 @@ class _MessageComposerState extends State<MessageComposer> {
 
   @override
   void dispose() {
+    _voiceTimer?.cancel();
+    if (_recordingVoice) unawaited(widget.voiceRecorder?.cancel());
     _controller
       ..removeListener(_onTextChanged)
       ..dispose();
@@ -268,6 +401,8 @@ class _MessageComposerState extends State<MessageComposer> {
       widget.enabled &&
       !_sendingFiles &&
       !_pickingFiles &&
+      !_recordingVoice &&
+      !_transcribingVoice &&
       widget.onSubmit != null &&
       (_controller.text.trim().isNotEmpty || _files.isNotEmpty);
 
@@ -507,6 +642,46 @@ class _MessageComposerState extends State<MessageComposer> {
               _attachmentError!,
               style: textTheme.bodySmall?.copyWith(color: scheme.error),
             ),
+          if (_recordingVoice || _transcribingVoice)
+            Padding(
+              padding: const EdgeInsets.only(bottom: SpbSpacing.xs),
+              child: Row(
+                children: [
+                  Icon(
+                    _recordingVoice ? Icons.mic : Icons.graphic_eq,
+                    size: SpbSpacing.md,
+                    color: _recordingVoice ? scheme.error : scheme.primary,
+                  ),
+                  const SizedBox(width: SpbSpacing.xs),
+                  Expanded(
+                    child: Text(
+                      _recordingVoice
+                          ? '录音中 $_voiceElapsedLabel · 点停止后转文字'
+                          : '正在识别语音…',
+                      style: textTheme.bodySmall?.copyWith(
+                        color: _recordingVoice ? scheme.error : scheme.primary,
+                      ),
+                    ),
+                  ),
+                  if (_recordingVoice)
+                    IconButton(
+                      key: const ValueKey('composer-voice-cancel'),
+                      tooltip: '取消录音',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: _cancelVoiceInput,
+                      icon: const Icon(Icons.close, size: SpbSpacing.md),
+                    ),
+                ],
+              ),
+            ),
+          if (_voiceError != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: SpbSpacing.xs),
+              child: Text(
+                _voiceError!,
+                style: textTheme.bodySmall?.copyWith(color: scheme.error),
+              ),
+            ),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -563,6 +738,37 @@ class _MessageComposerState extends State<MessageComposer> {
                 ),
               ),
               const SizedBox(width: SpbSpacing.sm),
+              if (_canUseVoiceInput) ...[
+                IconButton(
+                  key: const ValueKey('composer-voice'),
+                  onPressed:
+                      _startingVoice ||
+                          _transcribingVoice ||
+                          _sendingFiles ||
+                          !widget.enabled
+                      ? null
+                      : _toggleVoiceInput,
+                  tooltip: _startingVoice
+                      ? '正在准备录音'
+                      : _transcribingVoice
+                      ? '正在识别语音'
+                      : _recordingVoice
+                      ? '停止录音并转文字'
+                      : '语音输入',
+                  color: _recordingVoice ? scheme.error : null,
+                  icon: _startingVoice || _transcribingVoice
+                      ? const SizedBox(
+                          width: SpbSpacing.lg,
+                          height: SpbSpacing.lg,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          _recordingVoice ? Icons.stop_circle : Icons.mic,
+                          size: SpbSpacing.lg,
+                        ),
+                ),
+                const SizedBox(width: SpbSpacing.xs),
+              ],
               // 「立即发送」入口（仅接线时出现）。
               //
               // 用 tooltip 说明它与「发送」的区别：两个按钮相邻且图标都是发送类，

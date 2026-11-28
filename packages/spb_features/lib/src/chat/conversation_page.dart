@@ -14,6 +14,7 @@ import 'package:spb_design/spb_design.dart';
 import 'package:spb_ui/spb_ui.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
+import 'package:spb_platform/spb_platform.dart';
 
 import 'agent_file_batch_card.dart';
 import 'agent_file_card.dart';
@@ -104,6 +105,8 @@ class ConversationPage extends StatefulWidget {
     this.onSelectAgent,
     this.onSend,
     this.onSendAttachments,
+    this.voiceRecorder,
+    this.onTranscribeAudio,
     this.onRetryTurn,
     this.enableSearch = false,
     this.overflowItems,
@@ -262,6 +265,12 @@ class ConversationPage extends StatefulWidget {
   final Future<void> Function(String text)? onSend;
   final Future<void> Function(ChatAttachmentSubmission submission)?
   onSendAttachments;
+
+  /// 麦克风录音能力；由 app 装配层按平台注入。
+  final VoiceRecorder? voiceRecorder;
+
+  /// 服务端转写回调。页面不直接持有 API client。
+  final Future<String> Function(VoiceRecording recording)? onTranscribeAudio;
 
   /// 重发一个**已失败**的 turn（用原输入重新投递一轮）。
   ///
@@ -3141,6 +3150,8 @@ class _ConversationPageState extends State<ConversationPage>
             key: ValueKey(widget.historyKey),
             onSubmit: _handleSubmit,
             onSendAttachments: widget.onSendAttachments,
+            voiceRecorder: widget.voiceRecorder,
+            onTranscribeAudio: widget.onTranscribeAudio,
             onFlush: widget.onFlush,
             onFlushWithStrategy: widget.onFlushWithStrategy,
             onNewSession: widget.onNewSession,

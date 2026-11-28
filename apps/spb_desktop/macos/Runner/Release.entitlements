@@ -4,6 +4,8 @@
 <dict>
 	<key>com.apple.security.app-sandbox</key>
 	<true/>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
 	<!--
 	  出站网络。沙箱下**不开这项就无法发起任何网络请求**，表现为登录、
 	  SSE、全部 API 调用一起失败——而 debug 构建（用

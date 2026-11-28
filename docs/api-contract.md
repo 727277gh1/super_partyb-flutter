@@ -260,6 +260,16 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 > 只约束 API Key 分支，登录态（网关注入 `X-User-ID`）不受限，故它属**用户面**。
 > 判据与契约坑见 [§6.116](design-decisions/runtime-and-ops.md)。
 
+### 5.2.1 语音输入转写
+
+移动端与桌面端由本地麦克风录制完整 WAV，用户停止录音后上传；PartyB 服务端从 Cloudflare 凭证仓库解析 `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`，调用 Workers AI `@cf/openai/whisper-large-v3-turbo`。音频不落 PartyB 数据库或 UFS，服务端仅返回文本供客户端回填草稿，用户仍需主动发送。
+
+| 方法 | 路径 | 请求 | 成功响应 |
+|---|---|---|---|
+| POST | `/api/speech/transcriptions` | `multipart/form-data`，文件字段 `audio`；最大 12 MiB，支持 WAV/AAC/FLAC/MP4/MP3/OGG/WebM | `{"text":"识别出的文本"}` |
+
+该路由要求登录态，并按个人凭证优先、共享凭证回退解析 Cloudflare 配置；客户端不接触 Cloudflare Token。缺少配置返回 503，上游失败返回 502，非法音频返回 400。客户端首版录音最多 5 分钟，完整音频单次转写，不按字节切割。
+
 ### 5.3 响应格式
 
 Go API 返回**裸 JSON**（如 `{items: [...]}`），**不是** Python 时代的 `{success, data, error}` 包装。
