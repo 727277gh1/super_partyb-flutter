@@ -239,6 +239,11 @@ List<Override> buildProductionOverrides({
     ),
     // 本地通知（issue #21）。漏了这一行 = 通知功能整条静默失效。
     notificationSinkProvider.overrideWithValue(LocalNotificationSink()),
+    voiceRecorderProvider.overrideWith((ref) {
+      final recorder = RecordVoiceRecorder();
+      ref.onDispose(() => unawaited(recorder.dispose()));
+      return recorder;
+    }),
   ];
 }
 
@@ -432,11 +437,11 @@ final speechApiProvider = Provider<SpeechApi>((ref) {
 });
 
 /// 录音器只在 app 装配层创建；录音插件实例由 `spb_platform` 封装。
-final voiceRecorderProvider = Provider<VoiceRecorder>((ref) {
-  final recorder = RecordVoiceRecorder();
-  ref.onDispose(() => unawaited(recorder.dispose()));
-  return recorder;
-});
+///
+/// 默认不创建插件实例：Flutter widget test 没有原生录音 channel，惰性创建
+/// 也会在页面装配阶段触发 `MissingPluginException`。生产由
+/// [buildProductionOverrides] 注入真实录音器。
+final voiceRecorderProvider = Provider<VoiceRecorder?>((ref) => null);
 
 /// 目标 / 任务 API 客户端（与 [chatApiProvider] 共用同一个 [dioProvider]）。
 ///
