@@ -218,10 +218,7 @@ class _MessageComposerState extends State<MessageComposer> {
         await _showVoicePermissionHelp();
       }
     } catch (error, stackTrace) {
-      SpbLog.warn('开始语音录音失败', {
-        'error': '$error',
-        'stack': '$stackTrace',
-      });
+      SpbLog.warn('开始语音录音失败', {'error': '$error', 'stack': '$stackTrace'});
       if (mounted) {
         setState(() {
           _startingVoice = false;
@@ -285,15 +282,55 @@ class _MessageComposerState extends State<MessageComposer> {
         selection: TextSelection.collapsed(offset: updated.length),
       );
     } catch (error, stackTrace) {
-      SpbLog.warn('语音转写失败', {
-        'error': '$error',
-        'stack': '$stackTrace',
-      });
-      if (mounted) setState(() => _voiceError = '语音转文字失败，请检查网络后重试');
+      SpbLog.warn('语音转写失败', {'error': '$error', 'stack': '$stackTrace'});
+      if (mounted) {
+        setState(() => _voiceError = _voiceTranscriptionErrorMessage(error));
+      }
     } finally {
       if (mounted) setState(() => _transcribingVoice = false);
     }
   }
+
+  String _voiceTranscriptionErrorMessage(Object error) {
+    if (error is AuthError) {
+      return error.isUnauthorized ? '登录已过期，请重新登录' : '没有权限使用语音转写';
+    }
+    if (error is NetworkError) return '连接语音识别服务失败，请检查网络后重试';
+    if (error is ParseError) return '语音识别服务响应异常，请稍后重试';
+    if (error is HttpError) {
+      final detail = _speechServerErrorDetail(error.body);
+      if (detail != null) return detail;
+      if (error.statusCode == 404) {
+        return '语音识别接口不可用，请联系管理员检查服务端版本';
+      }
+      if (error.statusCode == 413) {
+        return '录音文件超过 12 MiB 限制，请缩短录音后重试';
+      }
+      if (error.statusCode == 429) return '语音识别请求过于频繁，请稍后再试';
+      if (error.isServerError) return '语音识别服务暂时不可用，请稍后重试';
+      return '语音转写请求被拒绝（HTTP ${error.statusCode}），请稍后重试';
+    }
+    return '语音转文字失败，请稍后重试';
+  }
+
+  String? _speechServerErrorDetail(String? body) {
+    if (body == null || body.isEmpty) return null;
+    for (final key in const ['message', 'error']) {
+      final jsonValue = RegExp('"$key"\\s*:\\s*"([^"]+)"')
+          .firstMatch(body)
+          ?.group(1);
+      final mapValue = RegExp('(?:^|[{,\\s])$key:\\s*([^,}]+)')
+          .firstMatch(body)
+          ?.group(1);
+      final value = (jsonValue ?? mapValue)?.trim();
+      if (value != null && value.isNotEmpty && !_isMachineError(value)) {
+        return value;
+      }
+    }
+    return null;
+  }
+
+  bool _isMachineError(String value) => RegExp(r'^[a-z0-9_]+$').hasMatch(value);
 
   Future<void> _cancelVoiceInput() async {
     if (!_recordingVoice) return;

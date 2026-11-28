@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_platform/spb_platform.dart';
 
@@ -127,6 +128,56 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('语音输入需要麦克风权限'), findsOneWidget);
+    });
+
+    testWidgets('转写网络失败时才提示检查网络', (tester) async {
+      await pumpComposer(
+        tester,
+        voiceRecorder: _FakeVoiceRecorder(),
+        onTranscribeAudio: (_) async => throw const NetworkError('连接超时'),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('连接语音识别服务失败，请检查网络后重试'), findsOneWidget);
+    });
+
+    testWidgets('显示服务端转写错误而不是误报网络故障', (tester) async {
+      await pumpComposer(
+        tester,
+        voiceRecorder: _FakeVoiceRecorder(),
+        onTranscribeAudio: (_) async => throw const HttpError(
+          503,
+          'HTTP 503',
+          body: '{error: 语音识别未配置，请联系管理员}',
+        ),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('语音识别未配置，请联系管理员'), findsOneWidget);
+      expect(find.text('连接语音识别服务失败，请检查网络后重试'), findsNothing);
+    });
+
+    testWidgets('语音转写接口不存在时提示检查服务端版本', (tester) async {
+      await pumpComposer(
+        tester,
+        voiceRecorder: _FakeVoiceRecorder(),
+        onTranscribeAudio: (_) async => throw const HttpError(404, 'HTTP 404'),
+      );
+
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('语音识别接口不可用，请联系管理员检查服务端版本'), findsOneWidget);
     });
 
     testWidgets('没有转写回调时不显示麦克风入口', (tester) async {
