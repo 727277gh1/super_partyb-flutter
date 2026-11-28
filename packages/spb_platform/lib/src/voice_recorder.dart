@@ -120,3 +120,29 @@ class RecordVoiceRecorder implements VoiceRecorder {
 class VoicePermissionDeniedException implements Exception {
   const VoicePermissionDeniedException();
 }
+
+/// 语音录音支持的平台，用于生成对应的系统权限路径。
+enum VoicePermissionPlatform { android, ios, macos, windows, linux, other }
+
+/// 当前平台的语音权限设置路径。
+VoicePermissionPlatform currentVoicePermissionPlatform() {
+  if (Platform.isAndroid) return VoicePermissionPlatform.android;
+  if (Platform.isIOS) return VoicePermissionPlatform.ios;
+  if (Platform.isMacOS) return VoicePermissionPlatform.macos;
+  if (Platform.isWindows) return VoicePermissionPlatform.windows;
+  if (Platform.isLinux) return VoicePermissionPlatform.linux;
+  return VoicePermissionPlatform.other;
+}
+
+/// 返回用户可按图操作的麦克风权限设置路径。
+String voicePermissionSettingsInstructions(VoicePermissionPlatform platform) =>
+    switch (platform) {
+      VoicePermissionPlatform.android => '设置 → 应用 → PartyB → 权限 → 麦克风 → 允许',
+      VoicePermissionPlatform.ios => '设置 → PartyB → 麦克风 → 开启',
+      VoicePermissionPlatform.macos => '系统设置 → 隐私与安全性 → 麦克风 → 开启 PartyB',
+      VoicePermissionPlatform.windows =>
+        '设置 → 隐私和安全性 → 麦克风，开启“麦克风访问”和“允许桌面应用访问麦克风”',
+      VoicePermissionPlatform.linux =>
+        '在桌面环境的隐私或权限设置中允许 PartyB 使用麦克风，并检查系统输入设备已启用',
+      VoicePermissionPlatform.other => '系统设置 → 应用权限或隐私设置 → 麦克风，允许 PartyB 访问',
+    };

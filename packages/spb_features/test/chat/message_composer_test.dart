@@ -102,6 +102,33 @@ void main() {
       expect(find.textContaining('录音中'), findsNothing);
     });
 
+    testWidgets('麦克风权限被拒绝时显示系统设置路径', (tester) async {
+      final recorder = _FakeVoiceRecorder()
+        ..startError = const VoicePermissionDeniedException();
+      await pumpComposer(
+        tester,
+        voiceRecorder: recorder,
+        onTranscribeAudio: (_) async => '不应转写',
+      );
+
+      await tester.tap(find.byKey(const ValueKey('composer-voice')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('voice-permission-help')),
+        findsOneWidget,
+      );
+      expect(find.text('需要麦克风权限'), findsOneWidget);
+      expect(find.textContaining('系统设置中启用 PartyB 的麦克风权限'), findsOneWidget);
+      expect(find.textContaining('麦克风'), findsWidgets);
+
+      await tester.tap(
+        find.byKey(const ValueKey('voice-permission-help-dismiss')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('语音输入需要麦克风权限'), findsOneWidget);
+    });
+
     testWidgets('没有转写回调时不显示麦克风入口', (tester) async {
       await pumpComposer(tester, voiceRecorder: _FakeVoiceRecorder());
       expect(find.byKey(const ValueKey('composer-voice')), findsNothing);
@@ -190,10 +217,12 @@ class _FakeVoiceRecorder implements VoiceRecorder {
   int startCalls = 0;
   int stopCalls = 0;
   int cancelCalls = 0;
+  Object? startError;
 
   @override
   Future<void> start() async {
     startCalls++;
+    if (startError case final error?) throw error;
   }
 
   @override

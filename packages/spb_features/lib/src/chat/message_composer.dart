@@ -213,8 +213,9 @@ class _MessageComposerState extends State<MessageComposer> {
       if (mounted) {
         setState(() {
           _startingVoice = false;
-          _voiceError = '请允许麦克风权限后再试';
+          _voiceError = '语音输入需要麦克风权限';
         });
+        await _showVoicePermissionHelp();
       }
     } catch (error, stackTrace) {
       SpbLog.warn('开始语音录音失败', {
@@ -228,6 +229,32 @@ class _MessageComposerState extends State<MessageComposer> {
         });
       }
     }
+  }
+
+  Future<void> _showVoicePermissionHelp() async {
+    if (!mounted) return;
+    final instructions = voicePermissionSettingsInstructions(
+      currentVoicePermissionPlatform(),
+    );
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('voice-permission-help'),
+        title: const Text('需要麦克风权限'),
+        content: Text(
+          '语音输入需要使用麦克风。请按以下路径在系统设置中启用 PartyB 的麦克风权限，'
+          '然后返回并再次点击麦克风：\n\n$instructions\n\n'
+          '系统版本不同，设置项名称可能略有差异。',
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('voice-permission-help-dismiss'),
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _finishVoiceInput() async {
@@ -278,10 +305,7 @@ class _MessageComposerState extends State<MessageComposer> {
     try {
       await widget.voiceRecorder?.cancel();
     } catch (error, stackTrace) {
-      SpbLog.warn('取消语音录音失败', {
-        'error': '$error',
-        'stack': '$stackTrace',
-      });
+      SpbLog.warn('取消语音录音失败', {'error': '$error', 'stack': '$stackTrace'});
       if (mounted) setState(() => _voiceError = '取消录音失败');
     }
   }
