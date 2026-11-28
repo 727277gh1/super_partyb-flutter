@@ -17,6 +17,7 @@ export 'src/http_client.dart';
 export 'src/loopback_redirect_server.dart';
 export 'src/miniapp_api.dart';
 export 'src/notices_api.dart';
+export 'src/support_api.dart';
 export 'src/magic_link.dart';
 export 'src/memory_api.dart';
 export 'src/miniprogram_login.dart';

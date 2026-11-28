@@ -270,6 +270,17 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 
 该路由要求登录态，并按个人凭证优先、共享凭证回退解析 Cloudflare 配置；客户端不接触 Cloudflare Token。缺少配置返回 503，上游失败返回 502，非法音频返回 400。客户端首版录音最多 5 分钟，完整音频单次转写，不按字节切割。
 
+### 5.2.2 用户问题 / 支持工单
+
+PartyB Webapp 的用户问题入口使用用户级路由；客户端不传 user id，Go API 从网关注入的登录身份确定工单归属。问题提交先在 PartyB 本地事务写入工单和 MQ outbox，再异步投递给 `service-ops`；`queued` 表示等待 MQ 受理，`open` 表示已收到受理事件。Flutter 暴露同一 HTTP 契约，界面入口由 Webapp 提供。
+
+| 方法 | 路径 | 请求 | 成功响应 |
+|---|---|---|---|
+| POST | `/me/support/cases` | `{"subject":"...","description":"..."}` | HTTP 202 + 工单对象 |
+| GET | `/me/support/cases` | 无 | `{"items":[工单对象...]}`，最多 100 条，按创建时间倒序 |
+
+工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`、`created_at`、`updated_at`，并可带 `incident_status`（`open` / `recovery_pending` / `resolved`）。标题最多 120 个 Unicode 字符，描述最多 8000 个；跨用户读取由服务端按当前登录用户隔离。无效输入返回 400 `invalid_support_request`，MQ 未配置或不可用返回 503；客户端不得把 503 显示为已提交。服务端真源为 `internal/server/support_cases.go` 与 `internal/support`。
+
 ### 5.3 响应格式
 
 Go API 返回**裸 JSON**（如 `{items: [...]}`），**不是** Python 时代的 `{success, data, error}` 包装。
