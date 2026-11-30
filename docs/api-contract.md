@@ -279,7 +279,7 @@ PartyB Webapp 的用户问题入口使用用户级路由；客户端不传 user 
 | POST | `/me/support/cases` | `{"subject":"...","description":"..."}` | HTTP 202 + 工单对象 |
 | GET | `/me/support/cases` | 无 | `{"items":[工单对象...]}`，最多 100 条，按创建时间倒序 |
 
-工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`、`created_at`、`updated_at`，并可带 `incident_status`（`open` / `recovery_pending` / `resolved`）。标题最多 120 个 Unicode 字符，描述最多 8000 个；跨用户读取由服务端按当前登录用户隔离。无效输入返回 400 `invalid_support_request`，MQ 未配置或不可用返回 503；客户端不得把 503 显示为已提交。服务端真源为 `internal/server/support_cases.go` 与 `internal/support`。
+工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`（`queued` / `open` / `resolved`）、`created_at`、`updated_at`，并可带 `incident_status`（`open` / `recovery_pending` / `resolved`）。标题最多 120 个 Unicode 字符，描述最多 8000 个；跨用户读取由服务端按当前登录用户隔离。无效输入返回 400 `invalid_support_request`，MQ 未配置或不可用返回 503；客户端不得把 503 显示为已提交。`resolved` 由 service-ops 在关联事故恢复后回投，表示状态已投影，不代表工单关闭。服务端真源为 `internal/server/support_cases.go` 与 `internal/support`。
 
 ### 5.3 响应格式
 
