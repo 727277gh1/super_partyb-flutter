@@ -132,6 +132,39 @@ void main() {
       expect(await store.load('grp_3'), isEmpty);
     });
 
+    test('同一 groupId 按 userId 隔离（S1 离线 timeline 不串号）', () async {
+      final db = _memoryDb();
+      addTearDown(db.close);
+      final store = DriftTimelineCacheStore(db);
+
+      await store.save('shared_grp', [
+        _event(1, payload: {'text': 'A 的内容'}),
+      ], userId: 'usr_a');
+      await store.save('shared_grp', [
+        _event(2, payload: {'text': 'B 的内容'}),
+      ], userId: 'usr_b');
+
+      expect(
+        (await store.load(
+          'shared_grp',
+          userId: 'usr_a',
+        )).single.payload?['text'],
+        'A 的内容',
+      );
+      expect(
+        (await store.load(
+          'shared_grp',
+          userId: 'usr_b',
+        )).single.payload?['text'],
+        'B 的内容',
+      );
+      expect(await store.load('shared_grp', userId: 'usr_c'), isEmpty);
+
+      await store.clear('shared_grp', userId: 'usr_a');
+      expect(await store.load('shared_grp', userId: 'usr_a'), isEmpty);
+      expect((await store.load('shared_grp', userId: 'usr_b')), hasLength(1));
+    });
+
     test('load 按 globalSeq **升序**返回（归约器的硬要求）', () async {
       // 反向验证：去掉 `orderBy(asc(globalSeq))` → SQLite 按 rowid 返回，
       // 乱序写入时顺序错乱，本用例失败。
@@ -483,6 +516,45 @@ void main() {
         _event(1, payload: {'text': cjk}),
       ]);
       expect(await store.load('grp_1'), isEmpty, reason: '按字节计才拦住');
+    });
+  });
+
+  group('schemaVersion 6 → 7 迁移（账号隔离）', () {
+    test('v6 的 cached_events 加 user_id 后旧行仍在，且只被匿名上下文读到', () async {
+      final dir = await Directory.systemTemp.createTemp('spb_tl_owner_mig');
+      addTearDown(() => dir.delete(recursive: true));
+      final file = File('${dir.path}/state.db');
+
+      // 先按当前 schema 建库，再把 cached_events 换成 v6 的结构（无 user_id）。
+      final setup = AppDatabase(NativeDatabase(file));
+      await setup.customStatement('DROP TABLE cached_events');
+      await setup.customStatement(
+        'CREATE TABLE cached_events (group_id TEXT NOT NULL, global_seq INTEGER NOT NULL, '
+        'payload TEXT NOT NULL, cached_at INTEGER NOT NULL, '
+        'last_accessed_at INTEGER NOT NULL, PRIMARY KEY (group_id, global_seq))',
+      );
+      final legacyPayload = jsonEncode(
+        _event(1, groupId: 'grp_legacy').toJson(),
+      ).replaceAll("'", "''");
+      await setup.customStatement(
+        "INSERT INTO cached_events (group_id, global_seq, payload, cached_at, last_accessed_at) "
+        "VALUES ('grp_legacy', 1, '$legacyPayload', 1, 1)",
+      );
+      await setup.customStatement('PRAGMA user_version = 6');
+      await setup.close();
+
+      final db = AppDatabase(NativeDatabase(file));
+      addTearDown(db.close);
+      final rows = await db
+          .customSelect(
+            "SELECT user_id FROM cached_events WHERE group_id = 'grp_legacy'",
+          )
+          .get();
+      expect(rows.single.data['user_id'], '');
+
+      final store = DriftTimelineCacheStore(db);
+      expect(await store.load('grp_legacy'), hasLength(1));
+      expect(await store.load('grp_legacy', userId: 'usr_new'), isEmpty);
     });
   });
 

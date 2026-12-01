@@ -21,7 +21,7 @@ import 'package:spb_models/spb_models.dart';
 /// | | `GroupCacheStore` | `TimelineCacheStore` |
 /// |---|---|---|
 /// | 写入语义 | **整表替换**（服务端删了 group 要能消失） | **增量 upsert**（分页只来一段，替换会丢掉别的页） |
-/// | 键 | `userId` | `groupId`（group id 本身全局唯一） |
+/// | 键 | `userId` | `(userId, groupId)`（必须按账号隔离，不能只信 groupId） |
 /// | 内容 | group 元数据 | **落库事件**（不含 transient / diagnostic） |
 ///
 /// 设计依据见 `docs/offline-cache-design.md` §3.5（表结构）、§4.3（写路径）、
@@ -29,13 +29,15 @@ import 'package:spb_models/spb_models.dart';
 abstract interface class TimelineCacheStore {
   /// 读该 group 缓存的事件（按 `globalSeq` **升序**，与归约器的输入顺序一致）。
   ///
+  /// [userId] 是缓存归属账号，必须由调用方传入当前登录用户；实现层按
+  /// `(userId, groupId)` 过滤。缺省空串只用于匿名/历史数据，不能当作“全账号”。
   /// [limit] 为 null 时返回全部（受实现层的每 group 上限约束）。
   /// **无缓存 / 读失败一律返回空列表，不抛异常**。
   ///
   /// 升序是硬要求：`EventReducer.reduce` 假定输入按时间正序（见
   /// `ChatStreamController._backfill` 的显式排序）。返回降序会让归约结果
   /// 错乱——而且不会报错，只是渲染顺序颠倒。
-  Future<List<ChatEvent>> load(String groupId, {int? limit});
+  Future<List<ChatEvent>> load(String groupId, {String? userId, int? limit});
 
   /// 追加（upsert）该 group 的事件。
   ///
@@ -56,10 +58,10 @@ abstract interface class TimelineCacheStore {
   ///
   /// [events] 中的不可缓存项（transient / diagnostic / `goal_updated` / 无
   /// `globalSeq`）由实现层按 [isCacheableEvent] 过滤，调用方无需自己筛。
-  Future<void> save(String groupId, List<ChatEvent> events);
+  Future<void> save(String groupId, List<ChatEvent> events, {String? userId});
 
   /// 清空该 group 的缓存（group 被删除时调用）。
-  Future<void> clear(String groupId);
+  Future<void> clear(String groupId, {String? userId});
 }
 
 /// 一条事件是否可以进缓存。

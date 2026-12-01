@@ -200,9 +200,17 @@ class CachedGroups extends Table {
 /// | | CachedGroups | CachedEvents |
 /// |---|---|---|
 /// | 写入 | **整表替换**（服务端删了 group 要能消失） | **增量 upsert**（分页只来一段，替换会丢掉别的页） |
-/// | 键 | `id`（+ `userId` 隔离） | `(groupId, globalSeq)` |
+/// | 键 | `id`（+ `userId` 隔离） | `(userId, groupId, globalSeq)` |
 @DataClassName('CachedEventRow')
 class CachedEvents extends Table {
+  /// 归属用户。
+  ///
+  /// group id 在服务端全局唯一，但本地缓存仍必须按 userId 隔离：同设备 A→B
+  /// 切号后，B 若知道 A 的 groupId，离线 fallback 会直接读到 A 的事件正文。
+  /// 把 userId 放进主键后，跨账号读取在结构上不可能发生。升级前写入的旧行
+  /// 落到空串，只有匿名/未登录上下文能读到。
+  TextColumn get userId => text().withDefault(const Constant(''))();
+
   /// 归属 group。
   TextColumn get groupId => text()();
 
@@ -225,7 +233,7 @@ class CachedEvents extends Table {
   IntColumn get lastAccessedAt => integer()();
 
   @override
-  Set<Column> get primaryKey => {groupId, globalSeq};
+  Set<Column> get primaryKey => {userId, groupId, globalSeq};
 }
 
 /// 键值偏好（同步开关、上次落点等）。
@@ -333,7 +341,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -349,6 +357,10 @@ class AppDatabase extends _$AppDatabase {
     // 版本 4 → 5：新增 outbox_entries（离线写队列，切片 C / issue #30）。
     //
     // 版本 5 → 6：新增 sync_failures（持续失败文件的隔离名单，issue #64）。
+    //
+    // 版本 6 → 7：cached_events 增加 user_id 并纳入主键（离线 timeline 按账号
+    // 隔离）。v4/v5/v6 库走 addColumn；<v4 的库在第 4 步已按新 schema 建表，
+    // 因此用 else-if 避免重复加列。旧行默认空串，不会被真实 userId 读到。
     onUpgrade: (m, from, to) async {
       if (from < 2) {
         await m.addColumn(syncedFiles, syncedFiles.contentHash);
@@ -358,6 +370,18 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 4) {
         await m.createTable(cachedEvents);
+      } else if (from < 7) {
+        // 不能直接 addColumn：部分测试/工具会“按当前 schema 建库再降版本号”，
+        // 这时列已存在，ADD COLUMN 会报 duplicate column。先查 PRAGMA 再决定。
+        final columns = await m.database
+            .customSelect('PRAGMA table_info(cached_events)')
+            .get();
+        final hasUserId = columns.any(
+          (row) => row.read<String>('name') == 'user_id',
+        );
+        if (!hasUserId) {
+          await m.addColumn(cachedEvents, cachedEvents.userId);
+        }
       }
       if (from < 5) {
         await m.createTable(outboxEntries);

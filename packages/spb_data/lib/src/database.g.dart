@@ -1619,6 +1619,16 @@ class $CachedEventsTable extends CachedEvents
   final GeneratedDatabase attachedDatabase;
   final String? _alias;
   $CachedEventsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
   static const VerificationMeta _groupIdMeta = const VerificationMeta(
     'groupId',
   );
@@ -1676,6 +1686,7 @@ class $CachedEventsTable extends CachedEvents
   );
   @override
   List<GeneratedColumn> get $columns => [
+    userId,
     groupId,
     globalSeq,
     payload,
@@ -1694,6 +1705,12 @@ class $CachedEventsTable extends CachedEvents
   }) {
     final context = VerificationContext();
     final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    }
     if (data.containsKey('group_id')) {
       context.handle(
         _groupIdMeta,
@@ -1741,11 +1758,15 @@ class $CachedEventsTable extends CachedEvents
   }
 
   @override
-  Set<GeneratedColumn> get $primaryKey => {groupId, globalSeq};
+  Set<GeneratedColumn> get $primaryKey => {userId, groupId, globalSeq};
   @override
   CachedEventRow map(Map<String, dynamic> data, {String? tablePrefix}) {
     final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
     return CachedEventRow(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
       groupId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}group_id'],
@@ -1776,6 +1797,14 @@ class $CachedEventsTable extends CachedEvents
 }
 
 class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
+  /// 归属用户。
+  ///
+  /// group id 在服务端全局唯一，但本地缓存仍必须按 userId 隔离：同设备 A→B
+  /// 切号后，B 若知道 A 的 groupId，离线 fallback 会直接读到 A 的事件正文。
+  /// 把 userId 放进主键后，跨账号读取在结构上不可能发生。升级前写入的旧行
+  /// 落到空串，只有匿名/未登录上下文能读到。
+  final String userId;
+
   /// 归属 group。
   final String groupId;
 
@@ -1797,6 +1826,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   /// 淘汰的语义是清晰的：**这个 group 没有缓存**（`docs/offline-cache-design.md` §5.3）。
   final int lastAccessedAt;
   const CachedEventRow({
+    required this.userId,
     required this.groupId,
     required this.globalSeq,
     required this.payload,
@@ -1806,6 +1836,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
     map['group_id'] = Variable<String>(groupId);
     map['global_seq'] = Variable<int>(globalSeq);
     map['payload'] = Variable<String>(payload);
@@ -1816,6 +1847,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
 
   CachedEventsCompanion toCompanion(bool nullToAbsent) {
     return CachedEventsCompanion(
+      userId: Value(userId),
       groupId: Value(groupId),
       globalSeq: Value(globalSeq),
       payload: Value(payload),
@@ -1830,6 +1862,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   }) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return CachedEventRow(
+      userId: serializer.fromJson<String>(json['userId']),
       groupId: serializer.fromJson<String>(json['groupId']),
       globalSeq: serializer.fromJson<int>(json['globalSeq']),
       payload: serializer.fromJson<String>(json['payload']),
@@ -1841,6 +1874,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   Map<String, dynamic> toJson({ValueSerializer? serializer}) {
     serializer ??= driftRuntimeOptions.defaultSerializer;
     return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
       'groupId': serializer.toJson<String>(groupId),
       'globalSeq': serializer.toJson<int>(globalSeq),
       'payload': serializer.toJson<String>(payload),
@@ -1850,12 +1884,14 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   }
 
   CachedEventRow copyWith({
+    String? userId,
     String? groupId,
     int? globalSeq,
     String? payload,
     int? cachedAt,
     int? lastAccessedAt,
   }) => CachedEventRow(
+    userId: userId ?? this.userId,
     groupId: groupId ?? this.groupId,
     globalSeq: globalSeq ?? this.globalSeq,
     payload: payload ?? this.payload,
@@ -1864,6 +1900,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   );
   CachedEventRow copyWithCompanion(CachedEventsCompanion data) {
     return CachedEventRow(
+      userId: data.userId.present ? data.userId.value : this.userId,
       groupId: data.groupId.present ? data.groupId.value : this.groupId,
       globalSeq: data.globalSeq.present ? data.globalSeq.value : this.globalSeq,
       payload: data.payload.present ? data.payload.value : this.payload,
@@ -1877,6 +1914,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   @override
   String toString() {
     return (StringBuffer('CachedEventRow(')
+          ..write('userId: $userId, ')
           ..write('groupId: $groupId, ')
           ..write('globalSeq: $globalSeq, ')
           ..write('payload: $payload, ')
@@ -1887,12 +1925,19 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
   }
 
   @override
-  int get hashCode =>
-      Object.hash(groupId, globalSeq, payload, cachedAt, lastAccessedAt);
+  int get hashCode => Object.hash(
+    userId,
+    groupId,
+    globalSeq,
+    payload,
+    cachedAt,
+    lastAccessedAt,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       (other is CachedEventRow &&
+          other.userId == this.userId &&
           other.groupId == this.groupId &&
           other.globalSeq == this.globalSeq &&
           other.payload == this.payload &&
@@ -1901,6 +1946,7 @@ class CachedEventRow extends DataClass implements Insertable<CachedEventRow> {
 }
 
 class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
+  final Value<String> userId;
   final Value<String> groupId;
   final Value<int> globalSeq;
   final Value<String> payload;
@@ -1908,6 +1954,7 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
   final Value<int> lastAccessedAt;
   final Value<int> rowid;
   const CachedEventsCompanion({
+    this.userId = const Value.absent(),
     this.groupId = const Value.absent(),
     this.globalSeq = const Value.absent(),
     this.payload = const Value.absent(),
@@ -1916,6 +1963,7 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
     this.rowid = const Value.absent(),
   });
   CachedEventsCompanion.insert({
+    this.userId = const Value.absent(),
     required String groupId,
     required int globalSeq,
     required String payload,
@@ -1928,6 +1976,7 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
        cachedAt = Value(cachedAt),
        lastAccessedAt = Value(lastAccessedAt);
   static Insertable<CachedEventRow> custom({
+    Expression<String>? userId,
     Expression<String>? groupId,
     Expression<int>? globalSeq,
     Expression<String>? payload,
@@ -1936,6 +1985,7 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
       if (groupId != null) 'group_id': groupId,
       if (globalSeq != null) 'global_seq': globalSeq,
       if (payload != null) 'payload': payload,
@@ -1946,6 +1996,7 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
   }
 
   CachedEventsCompanion copyWith({
+    Value<String>? userId,
     Value<String>? groupId,
     Value<int>? globalSeq,
     Value<String>? payload,
@@ -1954,6 +2005,7 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
     Value<int>? rowid,
   }) {
     return CachedEventsCompanion(
+      userId: userId ?? this.userId,
       groupId: groupId ?? this.groupId,
       globalSeq: globalSeq ?? this.globalSeq,
       payload: payload ?? this.payload,
@@ -1966,6 +2018,9 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
     if (groupId.present) {
       map['group_id'] = Variable<String>(groupId.value);
     }
@@ -1990,6 +2045,7 @@ class CachedEventsCompanion extends UpdateCompanion<CachedEventRow> {
   @override
   String toString() {
     return (StringBuffer('CachedEventsCompanion(')
+          ..write('userId: $userId, ')
           ..write('groupId: $groupId, ')
           ..write('globalSeq: $globalSeq, ')
           ..write('payload: $payload, ')
@@ -3577,14 +3633,16 @@ class $$SyncBindingsTableTableManager
               $$SyncBindingsTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
               $$SyncBindingsTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback: ({
-            Value<int> id = const Value.absent(),
-            Value<String?> localRoot = const Value.absent(),
-          }) => SyncBindingsCompanion(id: id, localRoot: localRoot),
-          createCompanionCallback: ({
-            Value<int> id = const Value.absent(),
-            Value<String?> localRoot = const Value.absent(),
-          }) => SyncBindingsCompanion.insert(id: id, localRoot: localRoot),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String?> localRoot = const Value.absent(),
+              }) => SyncBindingsCompanion(id: id, localRoot: localRoot),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String?> localRoot = const Value.absent(),
+              }) => SyncBindingsCompanion.insert(id: id, localRoot: localRoot),
           withReferenceMapper: (p0) => p0
               .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
               .toList(),
@@ -3812,6 +3870,7 @@ typedef $$CachedGroupsTableProcessedTableManager =
     >;
 typedef $$CachedEventsTableCreateCompanionBuilder =
     CachedEventsCompanion Function({
+      Value<String> userId,
       required String groupId,
       required int globalSeq,
       required String payload,
@@ -3821,6 +3880,7 @@ typedef $$CachedEventsTableCreateCompanionBuilder =
     });
 typedef $$CachedEventsTableUpdateCompanionBuilder =
     CachedEventsCompanion Function({
+      Value<String> userId,
       Value<String> groupId,
       Value<int> globalSeq,
       Value<String> payload,
@@ -3838,6 +3898,11 @@ class $$CachedEventsTableFilterComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get groupId => $composableBuilder(
     column: $table.groupId,
     builder: (column) => ColumnFilters(column),
@@ -3873,6 +3938,11 @@ class $$CachedEventsTableOrderingComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get groupId => $composableBuilder(
     column: $table.groupId,
     builder: (column) => ColumnOrderings(column),
@@ -3908,6 +3978,9 @@ class $$CachedEventsTableAnnotationComposer
     super.$addJoinBuilderToRootComposer,
     super.$removeJoinBuilderFromRootComposer,
   });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
   GeneratedColumn<String> get groupId =>
       $composableBuilder(column: $table.groupId, builder: (column) => column);
 
@@ -3957,6 +4030,7 @@ class $$CachedEventsTableTableManager
               $$CachedEventsTableAnnotationComposer($db: db, $table: table),
           updateCompanionCallback:
               ({
+                Value<String> userId = const Value.absent(),
                 Value<String> groupId = const Value.absent(),
                 Value<int> globalSeq = const Value.absent(),
                 Value<String> payload = const Value.absent(),
@@ -3964,6 +4038,7 @@ class $$CachedEventsTableTableManager
                 Value<int> lastAccessedAt = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => CachedEventsCompanion(
+                userId: userId,
                 groupId: groupId,
                 globalSeq: globalSeq,
                 payload: payload,
@@ -3973,6 +4048,7 @@ class $$CachedEventsTableTableManager
               ),
           createCompanionCallback:
               ({
+                Value<String> userId = const Value.absent(),
                 required String groupId,
                 required int globalSeq,
                 required String payload,
@@ -3980,6 +4056,7 @@ class $$CachedEventsTableTableManager
                 required int lastAccessedAt,
                 Value<int> rowid = const Value.absent(),
               }) => CachedEventsCompanion.insert(
+                userId: userId,
                 groupId: groupId,
                 globalSeq: globalSeq,
                 payload: payload,
@@ -4430,11 +4507,12 @@ class $$PreferencesTableTableManager
               $$PreferencesTableOrderingComposer($db: db, $table: table),
           createComputedFieldComposer: () =>
               $$PreferencesTableAnnotationComposer($db: db, $table: table),
-          updateCompanionCallback: ({
-            Value<String> key = const Value.absent(),
-            Value<String> value = const Value.absent(),
-            Value<int> rowid = const Value.absent(),
-          }) => PreferencesCompanion(key: key, value: value, rowid: rowid),
+          updateCompanionCallback:
+              ({
+                Value<String> key = const Value.absent(),
+                Value<String> value = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PreferencesCompanion(key: key, value: value, rowid: rowid),
           createCompanionCallback:
               ({
                 required String key,

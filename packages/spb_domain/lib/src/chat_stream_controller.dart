@@ -1485,7 +1485,11 @@ class ChatStreamController {
   Future<void> _fallbackToCache(String groupId) async {
     final cache = _timelineCache;
     if (cache == null || _buffer.isNotEmpty) return;
-    final cached = await cache.load(groupId, limit: maxBufferEvents);
+    final cached = await cache.load(
+      groupId,
+      userId: userId,
+      limit: maxBufferEvents,
+    );
     if (_disposed || cached.isEmpty) return;
     // 缓存里的就是落库事件，按 globalSeq 升序（实现层保证）。这里再排一次是
     // 防御性的：归约器假定输入正序，而错序**不会报错**，只会渲染顺序颠倒。
@@ -1524,7 +1528,7 @@ class ChatStreamController {
     final cache = _timelineCache;
     if (cache == null || events.isEmpty) return;
     // 过滤由实现层做（`isCacheableEvent`），这里不重复。
-    await cache.save(groupId, events);
+    await cache.save(groupId, events, userId: userId);
   }
 
   /// 向上翻页：加载比当前缓冲区更早的一页历史。

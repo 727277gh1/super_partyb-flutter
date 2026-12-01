@@ -195,6 +195,9 @@ TTL 的直觉是「缓存过期就清掉，保证新鲜」。但本 issue 要消
 ```dart
 @DataClassName('CachedEventRow')
 class CachedEvents extends Table {
+  /// 缓存归属账号。group id 服务端全局唯一，仍不能替代账号隔离：
+  /// 同设备 A→B 切号后，B 知道 A 的 groupId 就能离线读到 A 的正文。
+  TextColumn get userId => text().withDefault(const Constant(''))();
   TextColumn get groupId => text()();
   /// 落库事件的全局序（**不是** per-turn 的 seq，见 AGENTS.md §5.7）。
   IntColumn get globalSeq => integer()();
@@ -205,13 +208,17 @@ class CachedEvents extends Table {
   IntColumn get lastAccessedAt => integer()();
 
   @override
-  Set<Column> get primaryKey => {groupId, globalSeq};
+  Set<Column> get primaryKey => {userId, groupId, globalSeq};
 }
 ```
 
 **主键用 `globalSeq` 而非 `eventId`**：排序与分页必须用 `globalSeq`
 （AGENTS.md §5.7 的硬约束）。用 `eventId` 作主键会逼出「按 eventId 排序」的
 错误写法——而 `eventId` 的字典序与时间序**无关**。
+
+**`userId` 必须进主键/查询条件**（schemaVersion 7）：仅靠「切号时清库」会漏
+掉 token 过期、进程被杀后重登等路径；结构性隔离才能保证 B 的离线 fallback
+读不到 A 的事件。升级前旧行落到空串，只有匿名上下文可见。
 
 **`lastAccessedAt` 是设计时补的**（§5.2 只说「按 `last_accessed_at` 淘汰」但
 初稿表结构里没有这一列）。没有它就无法实现「整 group LRU」——只能退化成
@@ -223,16 +230,16 @@ class CachedEvents extends Table {
 |---|---|---|
 | 写入语义 | **整表替换**（`save` 先删后插） | **增量 upsert**（`insertOrReplace`） |
 | 为什么 | 服务端删了 group 要能消失 | 分页只来一段，替换会丢掉别的页（用户断网只能看到最后一页） |
-| 键 | `id`（+ `userId` 隔离） | `(groupId, globalSeq)` |
-| 隔离列 | `userId`（同一机器换账号会串） | 无（group id 本身全局唯一） |
+| 键 | `id`（+ `userId` 隔离） | `(userId, groupId, globalSeq)` |
+| 隔离列 | `userId`（同一机器换账号会串） | `userId`（group id 虽全局唯一，仍不足以隔离本地缓存） |
 
 #### 契约（`spb_domain/lib/src/timeline_cache.dart`）
 
 ```dart
 abstract interface class TimelineCacheStore {
-  Future<List<ChatEvent>> load(String groupId, {int? limit});
-  Future<void> save(String groupId, List<ChatEvent> events);
-  Future<void> clear(String groupId);
+  Future<List<ChatEvent>> load(String groupId, {String? userId, int? limit});
+  Future<void> save(String groupId, List<ChatEvent> events, {String? userId});
+  Future<void> clear(String groupId, {String? userId});
 }
 
 /// 纯函数，实现层据此过滤（调用方无需自己筛）。
@@ -365,7 +372,7 @@ bool isCacheableEvent(ChatEvent event);
 |---|---|---|
 | **本地乐观回显**（`injectLocalUserMessage`） | 它**不进缓存**（`transient: true` + `eventId = 'local-<micros>'`，服务端无对应物）。它只活在 `ChatStreamController._buffer` 里 | 由既有 `EventReducer` 处理：权威帧到达时替换乐观项（AGENTS.md §5.4）。缓存全程不参与 |
 | **服务端删除了一条已缓存事件** | 服务端**不会**删单个事件（`chat_events` 只追加） | 无需处理。若整个 group 被删，走 §3.3 的整表替换/`clear` |
-| **同一 `globalSeq` 被缓存两次** | 主键 `(groupId, globalSeq)` 保证物理上去重 | upsert（`insertOnConflictUpdate`）。这与 `SyncedFiles` 用复合主键保证「重复写入必须是覆盖」是同一手法 |
+| **同一 `globalSeq` 被缓存两次** | 主键 `(userId, groupId, globalSeq)` 保证物理上去重 | upsert（`insertOnConflictUpdate`）。这与 `SyncedFiles` 用复合主键保证「重复写入必须是覆盖」是同一手法 |
 
 ### 4bis.3 唯一需要「对账」的地方：游标边界
 

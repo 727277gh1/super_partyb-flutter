@@ -103,13 +103,21 @@ class FakeTimelineCache implements TimelineCacheStore {
   final Map<String, List<ChatEvent>> _data = {};
 
   @override
-  Future<List<ChatEvent>> load(String groupId, {int? limit}) async {
+  Future<List<ChatEvent>> load(
+    String groupId, {
+    String? userId,
+    int? limit,
+  }) async {
     final all = _data[groupId] ?? const <ChatEvent>[];
     return List.of(all);
   }
 
   @override
-  Future<void> save(String groupId, List<ChatEvent> events) async {
+  Future<void> save(
+    String groupId,
+    List<ChatEvent> events, {
+    String? userId,
+  }) async {
     final merged = <int, ChatEvent>{
       for (final e in _data[groupId] ?? const <ChatEvent>[]) e.globalSeq!: e,
       for (final e in events.where(isCacheableEvent)) e.globalSeq!: e,
@@ -119,7 +127,8 @@ class FakeTimelineCache implements TimelineCacheStore {
   }
 
   @override
-  Future<void> clear(String groupId) async => _data.remove(groupId);
+  Future<void> clear(String groupId, {String? userId}) async =>
+      _data.remove(groupId);
 }
 
 /// 共享的 `Dio` / `DioAdapter` / `ChatApi` / `FakeSseClient` / `ChatStreamController`。

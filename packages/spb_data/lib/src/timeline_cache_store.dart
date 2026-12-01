@@ -48,13 +48,18 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
   final int maxTotalBytes;
 
   @override
-  Future<List<ChatEvent>> load(String groupId, {int? limit}) async {
+  Future<List<ChatEvent>> load(
+    String groupId, {
+    String? userId,
+    int? limit,
+  }) async {
+    final owner = userId ?? '';
     try {
       // 读取即视为「访问」：LRU 淘汰依赖它。放在 try 内，失败不阻断读取。
-      unawaited(_touch(groupId));
+      unawaited(_touch(owner, groupId));
 
       var query = _db.select(_db.cachedEvents)
-        ..where((t) => t.groupId.equals(groupId))
+        ..where((t) => t.userId.equals(owner) & t.groupId.equals(groupId))
         // 升序：归约器假定输入按时间正序（见 `ChatStreamController._backfill`
         // 的显式排序）。返回降序会让渲染顺序颠倒，且**不会报错**。
         ..orderBy([(t) => OrderingTerm.asc(t.globalSeq)]);
@@ -62,7 +67,7 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
         // 取**最新的** limit 条（用户最可能想看的是近期历史），故按降序取
         // 再反转，而不是「升序取前 limit 条」（那会拿到最旧的 limit 条）。
         query = _db.select(_db.cachedEvents)
-          ..where((t) => t.groupId.equals(groupId))
+          ..where((t) => t.userId.equals(owner) & t.groupId.equals(groupId))
           ..orderBy([(t) => OrderingTerm.desc(t.globalSeq)])
           ..limit(limit);
       }
@@ -97,7 +102,12 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
   }
 
   @override
-  Future<void> save(String groupId, List<ChatEvent> events) async {
+  Future<void> save(
+    String groupId,
+    List<ChatEvent> events, {
+    String? userId,
+  }) async {
+    final owner = userId ?? '';
     // 过滤在实现层做（而不是要求调用方自己筛）：把不该缓存的项写进去**不会
     // 报错**，只会让「断网时看到的历史」与服务端不一致。放在这里等于给所有
     // 调用点兜底。
@@ -121,6 +131,7 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
         }
         rows.add(
           CachedEventsCompanion.insert(
+            userId: Value(owner),
             groupId: groupId,
             globalSeq: e.globalSeq!,
             payload: encoded,
@@ -137,7 +148,7 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
           // 而非插两行。见接口文档「为什么是 upsert 而不是先删后插」。
           b.insertAll(_db.cachedEvents, rows, mode: InsertMode.insertOrReplace);
         });
-        await _trimGroup(groupId);
+        await _trimGroup(owner, groupId);
         await _evictIfOversized();
       });
     } catch (e) {
@@ -151,11 +162,13 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
   }
 
   @override
-  Future<void> clear(String groupId) async {
+  Future<void> clear(String groupId, {String? userId}) async {
     try {
-      await (_db.delete(
-        _db.cachedEvents,
-      )..where((t) => t.groupId.equals(groupId))).go();
+      final filter = userId == null
+          ? _db.cachedEvents.groupId.equals(groupId)
+          : _db.cachedEvents.userId.equals(userId) &
+                _db.cachedEvents.groupId.equals(groupId);
+      await (_db.delete(_db.cachedEvents)..where((_) => filter)).go();
     } catch (e) {
       SpbLog.warn('清空 timeline 缓存失败（忽略）', {
         'group_id': groupId,
@@ -181,11 +194,11 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
   /// 原实现用 `DateTime.now().millisecondsSinceEpoch`：两次访问若在同一毫秒，
   /// 淘汰排序不确定（见 `_lastAccess` 字段注释）。测试曾用 `delay(5ms)` 分隔，
   /// 但 CI 上 5ms 也可能不够（调度抖动时两个调用仍可能同毫秒）。
-  Future<void> _touch(String groupId) async {
+  Future<void> _touch(String userId, String groupId) async {
     try {
       final now = _nextAccessTime();
       await (_db.update(_db.cachedEvents)
-            ..where((t) => t.groupId.equals(groupId)))
+            ..where((t) => t.userId.equals(userId) & t.groupId.equals(groupId)))
           .write(CachedEventsCompanion(lastAccessedAt: Value(now)));
     } catch (_) {
       // 访问时间只影响淘汰顺序，失败无后果。
@@ -198,11 +211,14 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
   ///
   /// 时间线以「最新」为焦点（打开即滚到底部、新事件从尾部追加），故丢最旧
   /// 对用户可感知的影响最小——与 `ChatStreamController._trimBuffer` 同一取向。
-  Future<void> _trimGroup(String groupId) async {
+  Future<void> _trimGroup(String userId, String groupId) async {
     final count =
         await (_db.selectOnly(_db.cachedEvents)
               ..addColumns([_db.cachedEvents.globalSeq.count()])
-              ..where(_db.cachedEvents.groupId.equals(groupId)))
+              ..where(
+                _db.cachedEvents.userId.equals(userId) &
+                    _db.cachedEvents.groupId.equals(groupId),
+              ))
             .map((r) => r.read(_db.cachedEvents.globalSeq.count()))
             .getSingleOrNull() ??
         0;
@@ -212,14 +228,20 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
     // 找出要删的 globalSeq（最旧的 excess 条）。
     final victims =
         await (_db.select(_db.cachedEvents)
-              ..where((t) => t.groupId.equals(groupId))
+              ..where(
+                (t) => t.userId.equals(userId) & t.groupId.equals(groupId),
+              )
               ..orderBy([(t) => OrderingTerm.asc(t.globalSeq)])
               ..limit(excess))
             .get();
     final seqs = victims.map((r) => r.globalSeq).toList(growable: false);
-    await (_db.delete(
-      _db.cachedEvents,
-    )..where((t) => t.groupId.equals(groupId) & t.globalSeq.isIn(seqs))).go();
+    await (_db.delete(_db.cachedEvents)..where(
+          (t) =>
+              t.userId.equals(userId) &
+              t.groupId.equals(groupId) &
+              t.globalSeq.isIn(seqs),
+        ))
+        .go();
     SpbLog.debug('timeline 缓存超出每 group 上限，丢弃最旧事件', {
       'group_id': groupId,
       'dropped': seqs.length,
@@ -247,17 +269,19 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
     final perGroup =
         await (_db.selectOnly(_db.cachedEvents)
               ..addColumns([
+                _db.cachedEvents.userId,
                 _db.cachedEvents.groupId,
                 _db.cachedEvents.payload.length.sum(),
                 _db.cachedEvents.lastAccessedAt.max(),
               ])
-              ..groupBy([_db.cachedEvents.groupId]))
+              ..groupBy([_db.cachedEvents.userId, _db.cachedEvents.groupId]))
             .get();
 
     final groups =
         perGroup
             .map(
               (r) => (
+                userId: r.read(_db.cachedEvents.userId)!,
                 groupId: r.read(_db.cachedEvents.groupId)!,
                 bytes: r.read(_db.cachedEvents.payload.length.sum()) ?? 0,
                 lastAccess: r.read(_db.cachedEvents.lastAccessedAt.max()) ?? 0,
@@ -267,17 +291,20 @@ class DriftTimelineCacheStore implements TimelineCacheStore {
           ..sort((a, b) => a.lastAccess.compareTo(b.lastAccess));
 
     var remaining = total;
-    final evicted = <String>[];
+    final evicted = <({String userId, String groupId})>[];
     for (final g in groups) {
       if (remaining <= maxTotalBytes) break;
-      evicted.add(g.groupId);
+      evicted.add((userId: g.userId, groupId: g.groupId));
       remaining -= g.bytes;
     }
     if (evicted.isEmpty) return;
 
-    await (_db.delete(
-      _db.cachedEvents,
-    )..where((t) => t.groupId.isIn(evicted))).go();
+    for (final g in evicted) {
+      await (_db.delete(_db.cachedEvents)..where(
+            (t) => t.userId.equals(g.userId) & t.groupId.equals(g.groupId),
+          ))
+          .go();
+    }
     SpbLog.info('timeline 缓存超出全库上限，按 group 淘汰', {
       'evicted_groups': evicted.length,
       'before_bytes': total,

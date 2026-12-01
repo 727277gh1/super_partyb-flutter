@@ -189,7 +189,11 @@ class FakeTimelineCache implements TimelineCacheStore {
   Set<String> get savedGroups => saved.map((r) => r.$1).toSet();
 
   @override
-  Future<List<ChatEvent>> load(String groupId, {int? limit}) async {
+  Future<List<ChatEvent>> load(
+    String groupId, {
+    String? userId,
+    int? limit,
+  }) async {
     loadedGroups.add(groupId);
     final all = _data[groupId] ?? const <ChatEvent>[];
     if (limit == null || limit <= 0 || all.length <= limit) {
@@ -199,7 +203,11 @@ class FakeTimelineCache implements TimelineCacheStore {
   }
 
   @override
-  Future<void> save(String groupId, List<ChatEvent> events) async {
+  Future<void> save(
+    String groupId,
+    List<ChatEvent> events, {
+    String? userId,
+  }) async {
     saved.add((groupId, List.of(events)));
     // 真实实现是 upsert；这里只需让「后续 load」能拿到，故按 globalSeq 合并。
     final merged = <int, ChatEvent>{
@@ -211,7 +219,7 @@ class FakeTimelineCache implements TimelineCacheStore {
   }
 
   @override
-  Future<void> clear(String groupId) async {
+  Future<void> clear(String groupId, {String? userId}) async {
     clearedGroups.add(groupId);
     _data.remove(groupId);
   }
