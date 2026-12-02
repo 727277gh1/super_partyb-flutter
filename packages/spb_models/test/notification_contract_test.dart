@@ -15,7 +15,12 @@ void main() {
     for (final raw in notices) {
       final notice = Notice.fromJson(raw);
       expect(notice.title, raw['title']);
-      expect(notice.route, '/chat/group-1');
+      expect(
+        notice.route,
+        notice.kind == 'support_case_reply'
+            ? '/settings?case_ref=case-1'
+            : '/chat/group-1',
+      );
       expect(notice.isRead, isFalse);
       expect(
         notice.displayBody(now),

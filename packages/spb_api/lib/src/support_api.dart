@@ -6,8 +6,8 @@ import 'auth_interceptor.dart';
 
 /// 用户级支持工单 API（`/me/support/cases`）。
 ///
-/// 归属由 Go API 从已认证身份确定；客户端不得传 user id。写操作返回 HTTP 202，
-/// 表示本地已持久化并进入 outbox，不代表 service-ops 已受理。
+/// 归属由 Go API 从已认证身份确定；客户端不得传 user id 或 ops 凭据。
+/// service-ops 是工单真源；补充和重开须复用同一 requestId 重试。
 class SupportApi {
   SupportApi(this._dio);
 
@@ -35,6 +35,50 @@ class SupportApi {
     );
     return SupportCase.fromJson(_asMap(response));
   }
+
+  Future<SupportCase> get(String caseRef) async => SupportCase.fromJson(
+    _asMap(await _get('/me/support/cases/${Uri.encodeComponent(caseRef)}')),
+  );
+
+  Future<SupportCaseMessages> messages(
+    String caseRef, {
+    int afterId = 0,
+  }) async {
+    if (afterId < 0) throw ArgumentError.value(afterId, 'afterId');
+    return SupportCaseMessages.fromJson(
+      _asMap(
+        await _get(
+          '/me/support/cases/${Uri.encodeComponent(caseRef)}/messages?after_id=$afterId',
+        ),
+      ),
+    );
+  }
+
+  Future<SupportCaseMessageResult> writeMessage(
+    String caseRef, {
+    required String requestId,
+    required String body,
+    bool reopen = false,
+  }) async => SupportCaseMessageResult.fromJson(
+    _asMap(
+      await _post(
+        '/me/support/cases/${Uri.encodeComponent(caseRef)}/${reopen ? 'reopen' : 'messages'}',
+        body: {'request_id': requestId, 'body': body},
+      ),
+    ),
+  );
+
+  Future<SupportCaseResolution> resolve(
+    String caseRef, {
+    required bool resolved,
+  }) async => SupportCaseResolution.fromJson(
+    _asMap(
+      await _post(
+        '/me/support/cases/${Uri.encodeComponent(caseRef)}/resolution',
+        body: {'verdict': resolved ? 'resolved' : 'not_resolved'},
+      ),
+    ),
+  );
 
   Future<Object?> _get(String path) async {
     try {

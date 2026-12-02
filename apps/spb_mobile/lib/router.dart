@@ -442,8 +442,10 @@ List<RouteBase> buildMobileRoutes() {
     // 见 §6.53）。
     GoRoute(
       path: SpbRoutes.settings,
-      builder: (context, state) =>
-          _SettingsTab(initialTab: _settingsTabFromQuery(state)),
+      builder: (context, state) => _SettingsTab(
+        initialTab: _settingsTabFromQuery(state),
+        caseRef: state.uri.queryParameters['case_ref'],
+      ),
       routes: [
         // 旧「交付物同步页」的兼容重定向（见桌面端同名注释）。
         GoRoute(
@@ -1027,7 +1029,8 @@ class _MemoriesPageState extends ConsumerState<_MemoriesPage> {
 /// 目录也不可选（应用沙箱由系统分配），但**仍展示**：用户需要知道文件落在
 /// 哪里才能去文件管理器里找。
 class _SettingsTab extends ConsumerWidget {
-  const _SettingsTab({this.initialTab = SettingsTab.general});
+  const _SettingsTab({this.initialTab = SettingsTab.general, this.caseRef});
+  final String? caseRef;
 
   /// 首次展示哪个标签（来自路由 `?tab=`）。
   final SettingsTab initialTab;
@@ -1087,6 +1090,8 @@ class _SettingsTab extends ConsumerWidget {
       onOpenMyTurns: () => context.go(SpbRoutes.myTurns),
       // 通知自检（issue #90）：与桌面端同名同构（provider 给 null 时不展示）。
       onRunNotificationSelfTest: ref.watch(notificationSelfTestProvider),
+      supportApi: SupportApi(ref.watch(dioProvider)),
+      supportCaseRef: caseRef,
       noticeCenter: ref.watch(noticeCenterProvider),
       onOpenNotice: (route) => context.go(route),
       // 后台检查（仅 Android）：没有远程推送，这条链路是尽力而为的，

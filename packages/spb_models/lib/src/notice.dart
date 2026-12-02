@@ -79,9 +79,15 @@ class Notice {
       ? '$body（已失效，仅作记录）'
       : body;
 
-  String get route => deepLinkGroupId == null
-      ? '/settings'
-      : '/chat/${Uri.encodeComponent(deepLinkGroupId!)}';
+  String get route {
+    final caseRef = data['case_ref']?.trim();
+    if (kind == 'support_case_reply' && caseRef != null && caseRef.isNotEmpty) {
+      return '/settings?case_ref=${Uri.encodeComponent(caseRef)}';
+    }
+    return deepLinkGroupId == null
+        ? '/settings'
+        : '/chat/${Uri.encodeComponent(deepLinkGroupId!)}';
+  }
 
   /// 卡片失效时刻（只有确认卡类通知才有）。
   ///

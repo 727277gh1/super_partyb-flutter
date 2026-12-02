@@ -395,7 +395,10 @@ List<RouteBase> buildDesktopRoutes() {
           path: 'settings',
           pageBuilder: (context, state) => desktopPage(
             state,
-            _SettingsPage(initialTab: _settingsTabFromQuery(state)),
+            _SettingsPage(
+              initialTab: _settingsTabFromQuery(state),
+              caseRef: state.uri.queryParameters['case_ref'],
+            ),
           ),
           routes: [
             // 旧「交付物同步页」的兼容重定向：跑同步的区块已并入设置页的
@@ -3212,7 +3215,8 @@ SettingsTab _settingsTabFromQuery(GoRouterState state) =>
 /// ——若在这里 `watch` 一个 FutureProvider 再重建，反而会在每次设置变化时
 /// 丢掉页面内部的表单草稿。
 class _SettingsPage extends ConsumerWidget {
-  const _SettingsPage({this.initialTab = SettingsTab.general});
+  const _SettingsPage({this.initialTab = SettingsTab.general, this.caseRef});
+  final String? caseRef;
 
   /// 首次展示哪个标签（来自路由 `?tab=`，见 [_settingsTabFromQuery]）。
   final SettingsTab initialTab;
@@ -3295,6 +3299,8 @@ class _SettingsPage extends ConsumerWidget {
       // 通知自检（issue #90）：只有装配的是真 `LocalNotificationSink` 时才有
       // 入口（否则 provider 给 null → 不展示）。移动端同名同构。
       onRunNotificationSelfTest: ref.watch(notificationSelfTestProvider),
+      supportApi: SupportApi(ref.watch(dioProvider)),
+      supportCaseRef: caseRef,
       noticeCenter: ref.watch(noticeCenterProvider),
       onOpenNotice: (route) => context.go(route),
       // 自动同步：**仅桌面端**渲染（移动端没有可靠的后台排程，见

@@ -272,14 +272,25 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 
 ### 5.2.2 用户问题 / 支持工单
 
-PartyB Webapp 的用户问题入口使用用户级路由；客户端不传 user id，Go API 从网关注入的登录身份确定工单归属。问题提交先在 PartyB 本地事务写入工单和 MQ outbox，再异步投递给 `service-ops`；`queued` 表示等待 MQ 受理，`open` 表示已收到受理事件。Flutter 暴露同一 HTTP 契约，界面入口由 Webapp 提供。
+用户问题入口使用用户级路由；客户端不传 user id，Go API 从网关注入的登录身份确定工单归属。PartyB 经独立 source 凭据调用 service-ops HTTP，service-ops 是工单真源，PartyB 不保留本地工单投影。Webapp 提供提交与处理入口；Flutter 设置页的“我的工单”支持查看、补充、确认解决与重开。
 
 | 方法 | 路径 | 请求 | 成功响应 |
 |---|---|---|---|
 | POST | `/me/support/cases` | `{"subject":"...","description":"..."}` | HTTP 202 + 工单对象 |
 | GET | `/me/support/cases` | 无 | `{"items":[工单对象...]}`，最多 100 条，按创建时间倒序 |
+| GET | `/me/support/cases/:case_ref` | 无 | 本人工单详情及 assistant 摘要 |
+| GET | `/me/support/cases/:case_ref/messages` | `after_id`，默认 0 | `messages/count/next_after_id`，每页最多 50 条公开消息 |
+| POST | `/me/support/cases/:case_ref/messages` | `{"request_id":"...","body":"..."}` | 首次 201，幂等重放 200；返回 `case_ref/status/message_id/duplicate` |
+| POST | `/me/support/cases/:case_ref/reopen` | 同上，body 可空 | 已关闭或解决的工单重新打开；相同幂等约定 |
+| POST | `/me/support/cases/:case_ref/resolution` | `{"verdict":"resolved"}` 或 `not_resolved` | HTTP 200 + `case_ref/status/assistant` |
 
-工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`（`queued` / `open` / `resolved`）、`created_at`、`updated_at`，并可带 `incident_status`（`open` / `recovery_pending` / `resolved`）。标题最多 120 个 Unicode 字符，描述最多 8000 个；跨用户读取由服务端按当前登录用户隔离。无效输入返回 400 `invalid_support_request`，MQ 未配置或不可用返回 503；客户端不得把 503 显示为已提交。`resolved` 由 service-ops 在关联事故恢复后回投，表示状态已投影，不代表工单关闭。服务端真源为 `internal/server/support_cases.go` 与 `internal/support`。
+工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`（`open` / `waiting_user` / `resolved` / `closed`）、`created_at`、`updated_at`，并可带 `incident_status` 和 `assistant`（`state/answer/auto_close_at/closed_at/closed_reason`）。客户端宽容未知状态。标题最多 120 个 Unicode 字符，描述最多 8000 个。HTTP 202 表示 service-ops 已接受提交，不表示问题已解决。
+
+消息包含 `id/kind/author_type/body/created_at`，只返回用户可见消息，不含内部记录、审计或应用身份。`after_id` 是非负的排他 ID 游标；`next_after_id=0` 表示本页已到末尾。补充正文必须非空、UTF-8 且不超过 8192 字节；重开可空。`request_id` 最多 128 字符，相同操作失败重试须保持 request_id 和正文不变；同 ID 改正文返回 409。补充、重开及未解决反馈会在事务内撤销旧执行租约并产生新一代调度任务。
+
+只有 `waiting_user` 且 `assistant.state=answered` 时可确认解决或反馈尚未解决。跨用户读取返回 404；无效输入返回 400 `invalid_support_request`，状态冲突返回 409 `support_case_state_conflict`，上游失败返回 502，服务未配置返回 503 `support_unavailable`。客户端不得将失败显示为已提交。
+
+`support_case_reply` 本阶段只支持持久站内通知，data 为 `case_ref/message_id`，不携带回复正文；相同事件重投保留首次内容和已读状态。Flutter 跳转 `/settings?case_ref=...`，Webapp 跳转支持工单页。此类型不触发操作系统通知、Web Push、小程序或 IM 推送。样本与 PWA 共用 `packages/spb_models/fixtures/notification-contract.json`。服务端真源为 `internal/server/support_cases.go`、`internal/support` 和 `internal/notices`。
 
 ### 5.3 响应格式
 

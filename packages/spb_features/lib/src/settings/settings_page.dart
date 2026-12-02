@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
@@ -16,6 +17,7 @@ import '../sync/workspace_sync_reviews_section.dart';
 import 'notification_subscriptions_card.dart';
 import 'downloaded_files_card.dart';
 import 'notice_center_card.dart';
+import 'support_cases_card.dart';
 import 'user_preferences_card.dart';
 
 /// 弹出目录选择器。返回 null = 用户取消。
@@ -246,6 +248,8 @@ class SettingsPage extends StatefulWidget {
     this.onExportDiagnostics,
     this.onRunNotificationSelfTest,
     this.noticeCenter,
+    this.supportApi,
+    this.supportCaseRef,
     this.onOpenNotice,
     this.loadBackgroundCheck,
     this.onOpenAccountSecurity,
@@ -470,6 +474,8 @@ class SettingsPage extends StatefulWidget {
   /// 同一约定：判定留在装配层，页面只渲染。
   final RunNotificationSelfTest? onRunNotificationSelfTest;
   final NoticeCenter? noticeCenter;
+  final SupportApi? supportApi;
+  final String? supportCaseRef;
   final void Function(String route)? onOpenNotice;
 
   /// 读取「上一次后台检查成功」的时刻（null = 从未成功过）。
@@ -2099,6 +2105,13 @@ class _SettingsPageState extends State<SettingsPage>
               // 自检要**等用户点通知**（最长 30 秒），启动时做会阻塞首屏；
               // 而且它是一条会真出现在系统通知中心的通知，不该在用户没要求时
               // 发出。报障时由用户主动点、把结论贴给我们，这是它的设计用途。
+              if (widget.supportApi != null) ...[
+                const SizedBox(height: SpbSpacing.lg),
+                SupportCasesCard(
+                  api: widget.supportApi!,
+                  initialCaseRef: widget.supportCaseRef,
+                ),
+              ],
               if (widget.noticeCenter != null) ...[
                 const SizedBox(height: SpbSpacing.lg),
                 NoticeCenterCard(
