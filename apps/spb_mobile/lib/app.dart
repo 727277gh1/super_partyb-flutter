@@ -6,7 +6,8 @@ import 'package:go_router/go_router.dart';
 
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_core/spb_core.dart';
-import 'package:spb_features/spb_features.dart' show AuthState, NoticeBanner;
+import 'package:spb_features/spb_features.dart'
+    show AuthState, NoticeBanner, VoiceActivationIndicator;
 import 'package:spb_platform/spb_platform.dart';
 
 import 'providers.dart';
@@ -39,7 +40,8 @@ class SpbMobileApp extends ConsumerStatefulWidget {
   ConsumerState<SpbMobileApp> createState() => _SpbMobileAppState();
 }
 
-class _SpbMobileAppState extends ConsumerState<SpbMobileApp> {
+class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
+    with WidgetsBindingObserver {
   late final GoRouter _router =
       widget.router ??
       createMobileRouter(
@@ -66,10 +68,12 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp> {
   ProviderSubscription<AuthState>? _notificationAuthSubscription;
   ProviderSubscription<int>? _notificationSessionSubscription;
   Future<void> _notificationPolling = Future<void>.value();
+  VoiceActivationController? _voiceActivation;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 冷启动场景：把应用拉起的那个深链在 `main.dart` 里就被处理过
     // （`receiver.start()` 是 await 的），所以 `ref.listen` 观察不到这次变化，
     // 必须显式读一次初值。
@@ -200,7 +204,36 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 权限弹窗可能产生 inactive；只有不可见时停止，避免首次授权后录制被取消。
+    // setForeground 立即禁止新采集，异步关闭串行队列中的设备与订阅。
+    final foreground = switch (state) {
+      AppLifecycleState.resumed => true,
+      AppLifecycleState.hidden ||
+      AppLifecycleState.paused ||
+      AppLifecycleState.detached => false,
+      AppLifecycleState.inactive => null,
+    };
+    if (foreground != null) {
+      unawaited(ref.read(voiceActivationProvider)?.setForeground(foreground));
+    }
+  }
+
+  void _openVoiceInput() {
+    if (!mounted ||
+        ref.read(voiceActivationProvider)?.foreground != true ||
+        _router.routerDelegate.currentConfiguration.last.matchedLocation ==
+            SpbRoutes.overlay) {
+      return;
+    }
+    // push 保留原页面与表单，输入页关闭后回到唤醒前的位置。
+    unawaited(_router.push<void>(SpbRoutes.overlay));
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_voiceActivation?.stop());
     _notificationAuthSubscription?.close();
     _notificationSessionSubscription?.close();
     _foregroundBridge?.dispose();
@@ -232,6 +265,9 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp> {
         ? ref.watch(noticeCenterProvider)
         : null;
     final focused = ref.watch(windowFocusedProvider);
+    final voiceActivation = ref.watch(voiceActivationProvider);
+    _voiceActivation = voiceActivation;
+    ref.listen<int>(voiceWakeRequestProvider, (_, _) => _openVoiceInput());
     // 扫码登录深链 → 导航到确认页。
     //
     // ## 为什么导航只在这一个地方
@@ -253,12 +289,36 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp> {
       // 用户选择的主题模式（跟随系统 / 浅色 / 深色），持久化在
       // `ui.theme_mode`。默认 system = 跟随系统，与改动前行为一致。
       themeMode: ref.watch(themeModeProvider),
-      builder: (context, child) => NoticeBanner(
-        center: notices,
-        focused: focused,
-        onOpen: _router.go,
-        child: child ?? const SizedBox.shrink(),
-      ),
+      builder: (context, child) {
+        Widget content = NoticeBanner(
+          center: notices,
+          focused: focused,
+          onOpen: _router.go,
+          child: child ?? const SizedBox.shrink(),
+        );
+        if (voiceActivation != null) {
+          content = VoiceActivationIndicator(
+            controller: voiceActivation,
+            onOpen: () {
+              if (voiceActivation.phase == VoiceActivationPhase.enrolling ||
+                  voiceActivation.phase == VoiceActivationPhase.starting) {
+                if (_router
+                        .routerDelegate
+                        .currentConfiguration
+                        .last
+                        .matchedLocation !=
+                    SpbRoutes.settings) {
+                  unawaited(_router.push<void>(SpbRoutes.settings));
+                }
+              } else {
+                _openVoiceInput();
+              }
+            },
+            child: content,
+          );
+        }
+        return content;
+      },
       routerConfig: _router,
     );
   }

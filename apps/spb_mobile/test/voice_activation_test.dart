@@ -1,0 +1,176 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:spb_domain/spb_domain.dart';
+import 'package:spb_features/spb_features.dart';
+import 'package:spb_mobile/providers.dart';
+import 'package:spb_mobile/router.dart';
+import 'package:spb_platform/spb_platform.dart';
+
+import 'support/mobile_harness.dart';
+
+class _Audio implements PcmAudioSource {
+  StreamController<Uint8List>? stream;
+  bool active = false;
+  int starts = 0;
+
+  @override
+  Future<Stream<Uint8List>> start() async {
+    starts++;
+    active = true;
+    stream = StreamController<Uint8List>();
+    return stream!.stream;
+  }
+
+  @override
+  Future<void> stop() async {
+    active = false;
+    unawaited(stream?.close());
+    stream = null;
+  }
+
+  @override
+  Future<void> dispose() => stop();
+}
+
+void main() {
+  late _Audio audio;
+  late VoiceActivationController voice;
+
+  void createVoice() {
+    audio = _Audio();
+    final features = List.generate(30, (_) => [1.0, ...List.filled(12, 0.0)]);
+    voice = VoiceActivationController(
+      source: audio,
+      loadTemplates: () async => jsonEncode(
+        List.generate(3, (_) => WakeWordTemplate(features).toJson()),
+      ),
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '移动端语音指令',
+      onWake: () async {},
+      foregroundOnly: true,
+    );
+  }
+
+  tearDown(() {
+    voice.dispose();
+  });
+
+  testWidgets('设置有前台语音入口，无桌面集成；默认不打开麦克风', (tester) async {
+    createVoice();
+    await voice.initialize();
+    await pumpApp(
+      tester,
+      initialLocation: SpbRoutes.settings,
+      voiceActivation: voice,
+    );
+    final settings = tester.widget<SettingsPage>(find.byType(SettingsPage));
+    expect(settings.voiceActivation, same(voice));
+    expect(settings.desktopInfo.visible, isFalse);
+    expect(find.text('语音输入'), findsOneWidget);
+    expect(find.byKey(const ValueKey('voice-foreground-help')), findsOneWidget);
+    expect(find.text('桌面集成'), findsNothing);
+    expect(audio.starts, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('唤醒打开输入页，转写只回填草稿；重复唤醒不叠加页面', (tester) async {
+    createVoice();
+    final harness = await pumpApp(tester, voiceActivation: voice);
+    harness.container.read(voiceWakeRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.overlay,
+    );
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    voice.transcript = '语音回填';
+    voice.transcriptRevision++;
+    voice.phase = VoiceActivationPhase.review;
+    voice.notifyListeners();
+    await tester.pumpAndSettle();
+    final input = tester.widget<TextField>(
+      find.byKey(const ValueKey('overlay-input')),
+    );
+    expect(input.controller!.text, '语音回填');
+    expect(voice.transcript, isNull);
+    harness.container.read(voiceWakeRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    expect(input.controller!.text, '语音回填');
+    harness.router.pop();
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.conversations,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('返回键保护未完成的语音，确认丢弃后停止本次转写', (tester) async {
+    createVoice();
+    final harness = await pumpApp(tester, voiceActivation: voice);
+    harness.container.read(voiceWakeRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    voice.phase = VoiceActivationPhase.transcribing;
+    voice.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('overlay-discard-dialog')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('overlay-discard-cancel')));
+    await tester.pumpAndSettle();
+    expect(voice.phase, VoiceActivationPhase.transcribing);
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-discard-confirm')));
+    await tester.pumpAndSettle();
+    expect(voice.phase, VoiceActivationPhase.off);
+    expect(voice.enabled, isFalse);
+    expect(find.byType(OverlayQuickCapturePage), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('权限弹窗失焦不打断监听，切后台释放设备，回前台不开麦克风', (tester) async {
+    createVoice();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await pumpApp(tester, voiceActivation: voice);
+    await voice.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(audio.active, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(audio.active, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    expect(audio.active, isFalse);
+    expect(voice.foreground, isFalse);
+    expect(voice.enabled, isFalse);
+    for (final state in const [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
+    expect(voice.foreground, isTrue);
+    expect(audio.starts, 1);
+    expect(voice.enabled, isFalse);
+    await voice.setEnabled(true);
+    await tester.pumpAndSettle();
+    expect(audio.starts, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    expect(audio.active, isFalse, reason: '卸载应用根组件同样释放麦克风');
+  });
+}

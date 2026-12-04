@@ -44,6 +44,13 @@ void main() {
       );
     });
 
+    test('语音采集生产装配为惰性 PCM 设备工厂', () {
+      final container = buildProductionContainer();
+      final source = container.read(pcmAudioSourceProvider)!();
+      expect(source, isA<RecordPcmAudioSource>());
+      addTearDown(source.dispose);
+    });
+
     test('判定器与 sink 读的是同一个 provider', () {
       final container = buildProductionContainer();
       expect(container.read(confirmationNotifierProvider), isNotNull);

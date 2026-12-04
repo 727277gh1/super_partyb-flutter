@@ -213,6 +213,7 @@ Future<TestHarness> pumpApp(
   /// 传 false 模拟「应用切到后台」——通知只在该状态下发。
   bool appForeground = true,
   ExternalQuickCapture? externalQuickCapture,
+  VoiceActivationController? voiceActivation,
 }) async {
   final dio = createDio(baseUrl: 'https://api.test/pba');
   final adapter = DioAdapter(dio: dio);
@@ -292,6 +293,8 @@ Future<TestHarness> pumpApp(
   final container = ProviderContainer(
     overrides: [
       externalQuickCaptureProvider.overrideWithValue(externalQuickCapture),
+      if (voiceActivation != null)
+        voiceActivationProvider.overrideWithValue(voiceActivation),
       desktopCapabilitiesProvider.overrideWithValue(
         const NoopDesktopCapabilities(),
       ),

@@ -297,6 +297,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   bool get _hasDraft =>
       _controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
 
+  bool get _hasPendingVoice {
+    final voice = widget.voiceActivation;
+    return voice?.phase == VoiceActivationPhase.recording ||
+        voice?.phase == VoiceActivationPhase.transcribing ||
+        voice?.canRetry == true ||
+        voice?.transcript != null;
+  }
+
   bool get _canSubmit =>
       !_busy &&
       !_loadingInitialFiles &&
@@ -526,7 +534,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       return;
     }
 
-    if (_hasDraft) {
+    if (_hasDraft || _hasPendingVoice) {
       final discard = await _confirmDiscard();
       if (!discard || !mounted) return;
     }
@@ -541,6 +549,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 桌面端则要**先退出悬浮窗形态**再导航——那条逻辑在装配层，本页看不见。
   /// 本页只负责「用户要关」，怎么关由宿主决定（与「取消」按钮同一出口）。
   void _close() {
+    if (_hasPendingVoice) {
+      // 返回意味着丢弃本次语音；停止使在途 ASR 失效，不能离页后再回填。
+      unawaited(widget.voiceActivation?.stop());
+    }
     final onClose = widget.onClose;
     if (onClose != null) {
       onClose();
@@ -557,7 +569,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       builder: (context) => AlertDialog(
         key: const ValueKey('overlay-discard-dialog'),
         title: const Text('丢弃这次的输入？'),
-        content: const Text('已输入的文字和已添加的附件都不会保留。'),
+        content: Text(
+          _hasPendingVoice ? '已输入的文字、已添加的附件和本次语音都不会保留。' : '已输入的文字和已添加的附件都不会保留。',
+        ),
         actions: [
           TextButton(
             key: const ValueKey('overlay-discard-cancel'),

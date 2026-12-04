@@ -134,14 +134,7 @@ typedef ExecutePrune = Future<PruneOutcome> Function(PrunePlan plan);
 ///
 /// 换成值对象后，**判定留在装配层**（那里才真的持有能力实现），页面只渲染。
 class DesktopIntegrationInfo {
-  const DesktopIntegrationInfo({
-    required this.visible,
-    this.hotkeyLabel = '',
-    this.voiceActivation,
-  });
-
-  /// 桌面常驻监听；移动端不装配，不显示无法兑现的后台唤醒入口。
-  final VoiceActivationController? voiceActivation;
+  const DesktopIntegrationInfo({required this.visible, this.hotkeyLabel = ''});
 
   /// 是否展示「桌面集成」区块（移动端为 false）。
   final bool visible;
@@ -231,6 +224,7 @@ class SettingsPage extends StatefulWidget {
     this.loadDownloadedFiles,
     this.deleteDownloadedFiles,
     this.desktopInfo = DesktopIntegrationInfo.hidden,
+    this.voiceActivation,
     this.runSync,
     this.scanDirtyFiles,
     this.uploadChanges,
@@ -270,6 +264,9 @@ class SettingsPage extends StatefulWidget {
          (loadDownloadedFiles == null) == (deleteDownloadedFiles == null),
          '下载副本清单与清理回调必须同时提供',
        );
+
+  /// 本机语音唤醒；移动端由宿主限制在前台运行。
+  final VoiceActivationController? voiceActivation;
 
   final LoadSyncSettings loadSettings;
   final SaveSyncSettings saveSettings;
@@ -1938,16 +1935,18 @@ class _SettingsPageState extends State<SettingsPage>
                 ),
               ],
 
+              if (widget.voiceActivation != null) ...[
+                const SizedBox(height: SpbSpacing.lg),
+                const SectionTitle('语音输入', highlight: true),
+                VoiceActivationSettingsCard(
+                  controller: widget.voiceActivation!,
+                ),
+              ],
+
               // 桌面能力项：移动端（visible == false）整段不展示。
               if (widget.desktopInfo.visible) ...[
                 const SizedBox(height: SpbSpacing.lg),
                 const SectionTitle('桌面集成', highlight: true),
-                if (widget.desktopInfo.voiceActivation != null) ...[
-                  VoiceActivationSettingsCard(
-                    controller: widget.desktopInfo.voiceActivation!,
-                  ),
-                  const SizedBox(height: SpbSpacing.md),
-                ],
                 Card(
                   key: const ValueKey('settings-capabilities'),
                   margin: EdgeInsets.zero,

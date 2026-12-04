@@ -306,6 +306,68 @@ void main() {
     expect(uploads.single.bytes.length, lessThanOrEqualTo(44 + 3000 * 640));
   });
 
+  test('离开前台释放麦克风，禁止后台录制，回来后必须手动开启', () async {
+    await controller.setEnabled(true);
+    expect(source.active, isTrue);
+    await controller.setForeground(false);
+    expect(source.active, isFalse);
+    expect(controller.enabled, isFalse);
+    expect(controller.foreground, isFalse);
+    await controller.enroll();
+    await controller.setEnabled(true);
+    expect(source.starts, 1);
+    await controller.setForeground(true);
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(source.starts, 1);
+    await controller.setEnabled(true);
+    expect(source.active, isTrue);
+    expect(source.starts, 2);
+  });
+
+  test('打开麦克风途中离开前台，不会因迟到的设备返回继续采集', () async {
+    source.startBarrier = Completer<void>();
+    final opening = controller.enroll();
+    await flush();
+    expect(source.starts, 1);
+    final leaving = controller.setForeground(false);
+    source.startBarrier!.complete();
+    await Future.wait([opening, leaving]);
+    expect(source.active, isFalse);
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(saved, templatesJson());
+  });
+
+  test('转写途中切后台丢弃迟到结果，回前台不恢复上传或监听', () async {
+    transcription = Completer<String>();
+    await wake();
+    source.feed(phrase());
+    source.feed(silence(65));
+    expect(controller.phase, VoiceActivationPhase.transcribing);
+    await controller.setForeground(false);
+    transcription!.complete('后台到达的结果');
+    await flush();
+    await controller.setForeground(true);
+    expect(controller.transcript, isNull);
+    expect(controller.canRetry, isFalse);
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(source.active, isFalse);
+    expect(uploads, hasLength(1));
+  });
+
+  test('普通录音结束时若已切后台，不重开唤醒设备', () async {
+    await controller.setEnabled(true);
+    final recorder = WakeAwareVoiceRecorder(
+      _ManualRecorder(source),
+      () => controller,
+    );
+    await recorder.start();
+    await controller.setForeground(false);
+    await recorder.stop();
+    expect(source.active, isFalse);
+    expect(source.starts, 1);
+    await recorder.dispose();
+  });
+
   test('流中断清理状态；损坏模板不打开麦克风', () async {
     await controller.setEnabled(true);
     source.stream!.addError(StateError('device disconnected'));

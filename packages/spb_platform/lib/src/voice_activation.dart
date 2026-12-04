@@ -70,6 +70,7 @@ class VoiceActivationController extends ChangeNotifier {
     required this.saveTemplates,
     required this.transcribe,
     required this.onWake,
+    this.foregroundOnly = false,
   });
 
   final PcmAudioSource source;
@@ -77,6 +78,22 @@ class VoiceActivationController extends ChangeNotifier {
   final Future<void> Function(String) saveTemplates;
   final Future<String> Function(VoiceRecording) transcribe;
   final Future<void> Function() onWake;
+
+  /// 移动端只在前台监听；宿主推送可见状态，恢复前台不会自动重开麦克风。
+  final bool foregroundOnly;
+  bool _foreground = true;
+  bool get foreground => _foreground;
+
+  Future<void> setForeground(bool value) async {
+    if (_disposed || _foreground == value) return;
+    _foreground = value;
+    if (!value) {
+      await stop();
+    } else {
+      _notify();
+    }
+  }
+
   final _mfcc = WakeWordMfcc();
   final _templates = <WakeWordTemplate>[];
   List<WakeWordTemplate> get templates => List.unmodifiable(_templates);
@@ -172,6 +189,7 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> enroll() async {
     await initialize();
     if (_disposed ||
+        !_foreground ||
         busy ||
         _editingTemplates ||
         _manualUsers > 0 ||
@@ -185,7 +203,13 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> setEnabled(bool value) async {
     if (!value) return stop();
     await initialize();
-    if (_disposed || busy || _editingTemplates || _templates.length < 3) return;
+    if (_disposed ||
+        !_foreground ||
+        busy ||
+        _editingTemplates ||
+        _templates.length < 3) {
+      return;
+    }
     _enabled = true;
     error = null;
     if (_manualUsers > 0) {
@@ -221,6 +245,7 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   Future<void> _open({required bool enrollment}) async {
+    if (_disposed || !_foreground) return;
     final epoch = ++_epoch;
     phase = VoiceActivationPhase.starting;
     error = null;
@@ -379,7 +404,7 @@ class VoiceActivationController extends ChangeNotifier {
     unawaited(
       onWake().catchError((Object _) {
         if (!_disposed && epoch == _epoch) {
-          error = '无法显示悬浮输入窗，请从快捷键或托盘打开';
+          error = '无法打开语音输入页，请从快速输入入口打开';
           _notify();
         }
       }),

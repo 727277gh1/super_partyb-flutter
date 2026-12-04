@@ -1060,6 +1060,7 @@ class _SettingsTab extends ConsumerWidget {
       // 移动端没有托盘/全局快捷键（触屏），恒不展示「桌面集成」区块——
       // 直接传常量，无需为这一个布尔去读平台能力接口。
       desktopInfo: DesktopIntegrationInfo.hidden,
+      voiceActivation: ref.watch(voiceActivationProvider),
       loadNotifications: ref.watch(loadNotificationSubscriptionsProvider),
       saveNotifications: ref.watch(saveNotificationSubscriptionsProvider),
       // 外观：选中即保存（不走 draft，见 SaveThemeMode 的说明）。
@@ -3495,6 +3496,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
     }
 
     return OverlayQuickCapturePage(
+      voiceActivation: ref.watch(voiceActivationProvider),
       initialText: capture?.text ?? '',
       initialFiles: capture?.files ?? const [],
       initialError: capture?.error,

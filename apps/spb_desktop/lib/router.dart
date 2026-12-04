@@ -3244,10 +3244,10 @@ class _SettingsPage extends ConsumerWidget {
       // 「用户选了某个目录」（真实实现里 `file_selector` 需要 GUI，本机与 CI
       // 都没有）。与移动端同名同构。
       pickDirectory: ref.watch(pickDirectoryProvider),
+      voiceActivation: ref.watch(voiceActivationProvider),
       desktopInfo: DesktopIntegrationInfo(
         visible: ref.watch(desktopCapabilitiesProvider).isSupported,
         hotkeyLabel: HotkeyBinding.quickCapture.label,
-        voiceActivation: ref.watch(voiceActivationProvider),
       ),
       onOpenDirectory: (path) =>
           ref.read(desktopCapabilitiesProvider).revealPath(path),

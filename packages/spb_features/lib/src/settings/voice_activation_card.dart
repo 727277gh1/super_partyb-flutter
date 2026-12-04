@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:spb_platform/spb_platform.dart';
 
-/// 桌面端显式开启；模板只存在本机，待机音频不上传。
+/// 显式开启模板监听；模板只存在本机，待机音频不上传。
 class VoiceActivationSettingsCard extends StatelessWidget {
   const VoiceActivationSettingsCard({super.key, required this.controller});
   final VoiceActivationController controller;
@@ -28,6 +28,14 @@ class VoiceActivationSettingsCard extends StatelessWidget {
                 '选一个 0.4～3 秒的短语，例如“你好乙方”，用同一麦克风录制至少 3 遍。'
                 '每次点击录制后说一遍，然后停顿。模板仅保存在本机，可随时删除。',
               ),
+              if (controller.foregroundOnly) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  '仅在应用前台监听。切到后台或锁屏会停止监听和未完成的录音、转写；'
+                  '回到前台后需要重新开启。',
+                  key: ValueKey('voice-foreground-help'),
+                ),
+              ],
               const SizedBox(height: 8),
               Text('已录制 $count / 5 个模板（至少需要 3 个）'),
               const SizedBox(height: 8),
@@ -39,6 +47,7 @@ class VoiceActivationSettingsCard extends StatelessWidget {
                     key: const ValueKey('voice-enroll'),
                     onPressed:
                         controller.loaded &&
+                            controller.foreground &&
                             !controller.busy &&
                             controller.phase != VoiceActivationPhase.paused &&
                             count < 5
@@ -68,6 +77,7 @@ class VoiceActivationSettingsCard extends StatelessWidget {
                 value: controller.enabled,
                 onChanged:
                     controller.loaded &&
+                        controller.foreground &&
                         count >= 3 &&
                         (!controller.busy || controller.enabled)
                     ? controller.setEnabled
@@ -190,9 +200,13 @@ class VoiceActivationIndicator extends StatelessWidget {
                       }),
                     ),
                     IconButton(
-                      tooltip: '停止监听和录音',
                       onPressed: controller.stop,
-                      icon: const Icon(Icons.close, size: 18),
+                      // 全局指示条位于 MaterialApp.builder，祖先没有 Overlay。
+                      icon: const Icon(
+                        Icons.close,
+                        size: 18,
+                        semanticLabel: '停止监听和录音',
+                      ),
                     ),
                   ],
                 ),

@@ -202,8 +202,12 @@ List<Override> buildProductionOverrides() {
   return [
     // 本地通知（issue #21）。漏了这一行 = 通知功能整条静默失效。
     notificationSinkProvider.overrideWithValue(LocalNotificationSink()),
+    pcmAudioSourceProvider.overrideWithValue(RecordPcmAudioSource.new),
     voiceRecorderProvider.overrideWith((ref) {
-      final recorder = RecordVoiceRecorder();
+      final recorder = WakeAwareVoiceRecorder(
+        RecordVoiceRecorder(),
+        () => ref.read(voiceActivationProvider),
+      );
       ref.onDispose(() => unawaited(recorder.dispose()));
       return recorder;
     }),
@@ -423,6 +427,60 @@ final speechApiProvider = Provider<SpeechApi>((ref) {
 /// 也会在页面装配阶段触发 `MissingPluginException`。生产由
 /// [buildProductionOverrides] 注入真实录音器。
 final voiceRecorderProvider = Provider<VoiceRecorder?>((ref) => null);
+
+/// 未装配时不创建录音插件；每个登录会话有独立的采集实例。
+final pcmAudioSourceProvider = Provider<PcmAudioSource Function()?>(
+  (ref) => null,
+);
+
+/// 唤醒只发出导航意图，由持有 router 的 app 打开输入页。
+final voiceWakeRequestProvider = NotifierProvider<VoiceWakeRequest, int>(
+  VoiceWakeRequest.new,
+);
+
+class VoiceWakeRequest extends Notifier<int> {
+  @override
+  int build() => 0;
+  void request() => state++;
+}
+
+/// 前台模板唤醒。临时分享 engine 不装配，监听开关不跨重启保存。
+final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
+  final sourceFactory = ref.watch(pcmAudioSourceProvider);
+  if (sourceFactory == null ||
+      ref.watch(externalQuickCaptureProvider) != null ||
+      !ref.watch(authStateProvider).isAuthenticated) {
+    return null;
+  }
+  final userId = ref.watch(currentUserIdProvider).value;
+  if (userId == null || userId.isEmpty) return null;
+  final preferences = ref.watch(preferencesStoreProvider);
+  final api = ref.watch(speechApiProvider);
+  final key = 'voice.wake_templates.v1.$userId';
+  final controller = VoiceActivationController(
+    source: sourceFactory(),
+    loadTemplates: () => preferences.getString(key),
+    saveTemplates: (value) => preferences.setString(key, value),
+    transcribe: (recording) async => (await api.transcribe(
+      audio: recording.bytes,
+      filename: recording.filename,
+      contentType: recording.contentType,
+    )).text,
+    onWake: () async => ref.read(voiceWakeRequestProvider.notifier).request(),
+    foregroundOnly: true,
+  );
+  final lifecycle = WidgetsBinding.instance.lifecycleState;
+  unawaited(
+    controller.setForeground(
+      lifecycle != AppLifecycleState.hidden &&
+          lifecycle != AppLifecycleState.paused &&
+          lifecycle != AppLifecycleState.detached,
+    ),
+  );
+  ref.onDispose(controller.dispose);
+  unawaited(controller.initialize());
+  return controller;
+});
 
 /// 目标 / 任务 API 客户端（与 [chatApiProvider] 共用同一个 [dioProvider]）。
 ///
