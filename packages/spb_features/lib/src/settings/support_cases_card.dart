@@ -71,8 +71,9 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
       setState(() {
         _cases = cases;
         if (detail != null &&
-            !cases.any((item) => item.caseRef == detail!.caseRef))
+            !cases.any((item) => item.caseRef == detail!.caseRef)) {
           _cases = [detail, ...cases];
+        }
         _detail = detail;
         _messages = page?.messages ?? [];
         _after = page?.nextAfterId ?? 0;
@@ -95,7 +96,7 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
     });
     try {
       final page = await widget.api.messages(detail.caseRef, afterId: _after);
-      if (mounted)
+      if (mounted) {
         setState(() {
           final ids = _messages.map((message) => message.id).toSet();
           _messages = [
@@ -104,6 +105,7 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
           ];
           _after = page.nextAfterId;
         });
+      }
     } catch (_) {
       // 保留已加载消息并提示重试，避免将可能含消息正文的异常写入日志。
       if (mounted) setState(() => _error = '加载消息失败，请重试。');
