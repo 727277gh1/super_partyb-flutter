@@ -1,0 +1,135 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:spb_api/spb_api.dart';
+import 'package:spb_data/spb_data.dart';
+import 'package:spb_desktop/providers.dart';
+import 'package:spb_domain/spb_domain.dart';
+import 'package:spb_features/spb_features.dart';
+import 'package:spb_models/spb_models.dart';
+import 'package:spb_platform/spb_platform.dart';
+
+import 'support/desktop_harness.dart';
+
+class _Auth extends AuthStateNotifier {
+  @override
+  AuthState build() => AuthState.unauthenticated;
+  void authenticate() {
+    state = const AuthState(status: AuthStatus.authenticated);
+  }
+
+  void leave() {
+    state = AuthState.unauthenticated;
+  }
+}
+
+class _Audio implements PcmAudioSource {
+  int starts = 0;
+  bool disposed = false;
+  @override
+  Future<Stream<Uint8List>> start() async {
+    starts++;
+    return const Stream.empty();
+  }
+
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+class _Speech extends SpeechApi {
+  _Speech() : super(Dio());
+  VoiceRecording? received;
+  @override
+  Future<SpeechTranscription> transcribe({
+    required List<int> audio,
+    required String filename,
+    required String contentType,
+  }) async {
+    received = VoiceRecording(
+      bytes: Uint8List.fromList(audio),
+      filename: filename,
+      contentType: contentType,
+    );
+    return const SpeechTranscription(text: '后端转写');
+  }
+}
+
+void main() {
+  test('桌面装配按登录用户隔离模板，复用 ASR 与悬浮窗，登出销毁采集', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final preferences = PreferencesStore(db);
+    final speech = _Speech();
+    final caps = FakeDesktopCapabilities();
+    final devices = <_Audio>[];
+    var user = 'user-a';
+    final container = ProviderContainer(
+      overrides: [
+        authStateProvider.overrideWith(_Auth.new),
+        currentUserIdProvider.overrideWith((ref) async => user),
+        preferencesStoreProvider.overrideWithValue(preferences),
+        speechApiProvider.overrideWithValue(speech),
+        desktopCapabilitiesProvider.overrideWithValue(caps),
+        pcmAudioSourceProvider.overrideWithValue(() {
+          final device = _Audio();
+          devices.add(device);
+          return device;
+        }),
+      ],
+    );
+    final subscription = container.listen(voiceActivationProvider, (_, _) {});
+    try {
+      final features = List.generate(30, (_) => [1.0, ...List.filled(12, 0.0)]);
+      final templates = jsonEncode(
+        List.generate(3, (_) => WakeWordTemplate(features).toJson()),
+      );
+      await preferences.setString('voice.wake_templates.v1.user-a', templates);
+      expect(container.read(voiceActivationProvider), isNull);
+      expect(devices, isEmpty);
+      await container.read(currentUserIdProvider.future);
+      final auth = container.read(authStateProvider.notifier) as _Auth;
+      auth.authenticate();
+      final first = container.read(voiceActivationProvider)!;
+      await first.initialize();
+      expect(first.templates, hasLength(3));
+      expect(devices.single.starts, 0, reason: '登录与加载模板不应打开麦克风');
+      await first.onWake();
+      expect(caps.showWindowCalls.last, WindowRole.quickCapture);
+      final text = await first.transcribe(
+        VoiceRecording(
+          bytes: Uint8List.fromList([1, 2, 3]),
+          filename: 'voice.wav',
+          contentType: 'audio/wav',
+        ),
+      );
+      expect(text, '后端转写');
+      expect(speech.received!.bytes, [1, 2, 3]);
+      expect(speech.received!.contentType, 'audio/wav');
+      auth.leave();
+      expect(container.read(voiceActivationProvider), isNull);
+      await Future<void>.delayed(Duration.zero);
+      expect(devices.first.disposed, isTrue);
+      user = 'user-b';
+      container.invalidate(currentUserIdProvider);
+      await container.read(currentUserIdProvider.future);
+      auth.authenticate();
+      final second = container.read(voiceActivationProvider)!;
+      await second.initialize();
+      expect(second.templates, isEmpty);
+      expect(second.enabled, isFalse);
+      expect(devices, hasLength(2));
+    } finally {
+      subscription.close();
+      container.dispose();
+      await Future<void>.delayed(Duration.zero);
+      await db.close();
+    }
+  });
+}

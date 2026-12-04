@@ -3247,6 +3247,7 @@ class _SettingsPage extends ConsumerWidget {
       desktopInfo: DesktopIntegrationInfo(
         visible: ref.watch(desktopCapabilitiesProvider).isSupported,
         hotkeyLabel: HotkeyBinding.quickCapture.label,
+        voiceActivation: ref.watch(voiceActivationProvider),
       ),
       onOpenDirectory: (path) =>
           ref.read(desktopCapabilitiesProvider).revealPath(path),
@@ -3412,6 +3413,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
     final useCase = ref.watch(quickCaptureEnqueueUseCaseProvider);
 
     return OverlayQuickCapturePage(
+      voiceActivation: ref.watch(voiceActivationProvider),
       submit: ({required input, required attachments, onUploadProgress}) =>
           useCase.submit(
             input: input,

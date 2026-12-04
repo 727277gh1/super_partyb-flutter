@@ -142,6 +142,7 @@ export 'src/todo_change.dart';
 export 'src/timeline_diagnostics.dart';
 export 'src/tool_call_batch.dart';
 export 'src/tts_audio_path.dart';
+export 'src/wake_word.dart';
 export 'src/tts_status.dart';
 export 'src/turn_activity.dart';
 export 'src/dispatch_stage.dart';

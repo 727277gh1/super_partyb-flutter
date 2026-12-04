@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -6,6 +8,8 @@ import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_platform/spb_platform.dart';
 import 'package:spb_ui/spb_ui.dart';
+
+import '../settings/voice_activation_card.dart';
 
 /// 全局悬浮输入窗（overlay quick capture）的提交回调。
 ///
@@ -98,7 +102,10 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.initialText = '',
     this.initialFiles = const [],
     this.initialError,
+    this.voiceActivation,
   });
+
+  final VoiceActivationController? voiceActivation;
 
   final String initialText;
   final List<DroppedFile> initialFiles;
@@ -215,6 +222,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       _hint = Hint(widget.initialError!, HintKind.error);
     }
     _controller.addListener(_onTextChanged);
+    widget.voiceActivation?.addListener(_onVoiceChanged);
+    _onVoiceChanged();
     if (widget.initialFiles.isNotEmpty) {
       _loadingInitialFiles = true;
       _addFiles(widget.initialFiles).whenComplete(() {
@@ -224,7 +233,45 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   }
 
   @override
+  void didUpdateWidget(covariant OverlayQuickCapturePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.voiceActivation != widget.voiceActivation) {
+      oldWidget.voiceActivation?.removeListener(_onVoiceChanged);
+      widget.voiceActivation?.addListener(_onVoiceChanged);
+      _onVoiceChanged();
+    }
+  }
+
+  bool _voiceUpdateScheduled = false;
+
+  void _onVoiceChanged() {
+    if (_voiceUpdateScheduled) return;
+    _voiceUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _voiceUpdateScheduled = false;
+      if (!mounted) return;
+      final voice = widget.voiceActivation;
+      final text = voice?.transcript;
+      if (!_busy && text != null && text.isNotEmpty) {
+        final previous = _controller.text;
+        final separator = previous.isEmpty || previous.endsWith('\n')
+            ? ''
+            : '\n';
+        _controller.value = TextEditingValue(
+          text: '$previous$separator$text',
+          selection: TextSelection.collapsed(
+            offset: previous.length + separator.length + text.length,
+          ),
+        );
+        voice!.acknowledgeTranscript(voice.transcriptRevision);
+      }
+      setState(() {});
+    });
+  }
+
+  @override
   void dispose() {
+    widget.voiceActivation?.removeListener(_onVoiceChanged);
     _controller
       ..removeListener(_onTextChanged)
       ..dispose();
@@ -250,7 +297,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   bool get _hasDraft =>
       _controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
 
-  bool get _canSubmit => !_busy && !_loadingInitialFiles && _hasDraft;
+  bool get _canSubmit =>
+      !_busy &&
+      !_loadingInitialFiles &&
+      _hasDraft &&
+      !(widget.voiceActivation?.busy ?? false);
 
   /// 是否有附件超限（超限时禁止提交并给出明确提示）。
   bool get _hasOversizedAttachment =>
@@ -335,7 +386,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
                 )
               : null;
         });
-        if (!result.hasFailedUploads) {
+        if (!result.hasFailedUploads &&
+            !(widget.voiceActivation?.busy ?? false) &&
+            widget.voiceActivation?.transcript == null) {
           widget.onClose?.call();
         }
       } else {
@@ -359,6 +412,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   void _handleCancel() {
     // 提交中不允许取消：请求已发出，关窗不会撤销它，反而让用户以为没提交。
     if (_busy) return;
+    final voice = widget.voiceActivation;
+    if (voice?.phase == VoiceActivationPhase.recording ||
+        voice?.canRetry == true) {
+      voice!.cancelRecording();
+      return;
+    }
+    if (voice?.phase == VoiceActivationPhase.transcribing) {
+      unawaited(voice!.stop());
+      return;
+    }
     // 两段语义：有内容先清内容，空了才关窗（见类文档）。
     if (_hasDraft) {
       setState(() {
@@ -515,6 +578,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_busy && widget.voiceActivation?.transcript != null) _onVoiceChanged();
     final content = _buildContent(context);
     // 不支持拖拽的平台原样返回 child（不产生额外 widget 层级）。
     final dropZone = widget.dragDrop.buildDropZone(
@@ -598,6 +662,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: fitContent ? MainAxisSize.min : MainAxisSize.max,
             children: [
+              if (widget.voiceActivation != null &&
+                  widget.voiceActivation!.phase !=
+                      VoiceActivationPhase.off) ...[
+                VoiceActivationControls(controller: widget.voiceActivation!),
+                const SizedBox(height: SpbSpacing.sm),
+              ],
               if (_attachments.isNotEmpty) _buildAttachmentList(scheme),
               Focus(
                 onKeyEvent: _onKey,

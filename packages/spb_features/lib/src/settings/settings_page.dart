@@ -19,6 +19,7 @@ import 'downloaded_files_card.dart';
 import 'notice_center_card.dart';
 import 'support_cases_card.dart';
 import 'user_preferences_card.dart';
+import 'voice_activation_card.dart';
 
 /// 弹出目录选择器。返回 null = 用户取消。
 typedef PickSettingsDirectory = Future<String?> Function();
@@ -133,7 +134,14 @@ typedef ExecutePrune = Future<PruneOutcome> Function(PrunePlan plan);
 ///
 /// 换成值对象后，**判定留在装配层**（那里才真的持有能力实现），页面只渲染。
 class DesktopIntegrationInfo {
-  const DesktopIntegrationInfo({required this.visible, this.hotkeyLabel = ''});
+  const DesktopIntegrationInfo({
+    required this.visible,
+    this.hotkeyLabel = '',
+    this.voiceActivation,
+  });
+
+  /// 桌面常驻监听；移动端不装配，不显示无法兑现的后台唤醒入口。
+  final VoiceActivationController? voiceActivation;
 
   /// 是否展示「桌面集成」区块（移动端为 false）。
   final bool visible;
@@ -1934,6 +1942,12 @@ class _SettingsPageState extends State<SettingsPage>
               if (widget.desktopInfo.visible) ...[
                 const SizedBox(height: SpbSpacing.lg),
                 const SectionTitle('桌面集成', highlight: true),
+                if (widget.desktopInfo.voiceActivation != null) ...[
+                  VoiceActivationSettingsCard(
+                    controller: widget.desktopInfo.voiceActivation!,
+                  ),
+                  const SizedBox(height: SpbSpacing.md),
+                ],
                 Card(
                   key: const ValueKey('settings-capabilities'),
                   margin: EdgeInsets.zero,

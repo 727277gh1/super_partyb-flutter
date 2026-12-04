@@ -24,5 +24,6 @@ export 'src/habit/habit.dart';
 export 'src/memory/memory.dart';
 export 'src/miniapp/miniapp.dart';
 export 'src/quick_capture/quick_capture.dart';
+export 'src/settings/voice_activation_card.dart';
 export 'src/settings/settings.dart';
 export 'src/sync/sync.dart';

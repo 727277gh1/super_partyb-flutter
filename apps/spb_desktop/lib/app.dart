@@ -327,6 +327,7 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
     // 应用级常驻，切离对话页也持续接收所有通知类型。
     final notices = ref.watch(noticeCenterProvider);
     final focused = ref.watch(windowFocusedProvider);
+    final voiceActivation = ref.watch(voiceActivationProvider);
     final isWindows = defaultTargetPlatform == TargetPlatform.windows;
     return MaterialApp.router(
       title: 'Super PartyB',
@@ -375,6 +376,21 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
           onOpen: _router.go,
           child: child,
         );
+        if (voiceActivation != null) {
+          child = VoiceActivationIndicator(
+            controller: voiceActivation,
+            onOpen: () => unawaited(
+              ref
+                  .read(desktopCapabilitiesProvider)
+                  .showWindow(
+                    voiceActivation.phase == VoiceActivationPhase.enrolling
+                        ? WindowRole.settings
+                        : WindowRole.quickCapture,
+                  ),
+            ),
+            child: child,
+          );
+        }
         if (isWindows) {
           child = Actions(
             actions: {
