@@ -147,4 +147,4 @@
 | §6.118 | 多端可用性批（#126–#131 / #133）：状态面有界/无界高度、错误文案归一（`SpbError.toString()` 是日志形态）、12px 不叠 alpha 的守卫规则 3 与 `outline` 非文字角色、触控目标 ≥48dp 与可读名称、气泡宽度量容器、长路径/未知状态补弹性；附回归覆盖归属表与变异验证（2026-11） | [`ui.md`](ui.md) |
 | §6.119 | 模态载体与动效策略（#132）：桌面 dialog / 移动 sheet 判据走主题注入、`popped` ≠ `completed` 的退场时序更正、`SpbMotion`（`animateTo` 不接受零时长故改用 `jumpTo`）、copyFeedback/超时/防抖不归零、按帧采样验证「瞬时到达 vs 仍在途中」（2026-11） | [`ui.md`](ui.md) |
 | §6.120 | 两端工作概览首页，复用对话列表、待确认查询与按工作加载的交付物 | [`architecture.md`](architecture.md#6120-两端工作概览首页) |
-| §6.121 | 桌面录音模板唤醒：本地 MFCC/DTW，后端 ASR 回填草稿 | [`platform.md`](platform.md#6121-桌面录音模板唤醒本地-mfccdtw后端-asr-回填草稿) |
+| §6.121 | 桌面与移动端录音模板唤醒：本地 MFCC/DTW、后端 ASR 回填草稿及后续优化 | [`platform.md`](platform.md#6121-桌面录音模板唤醒本地-mfccdtw后端-asr-回填草稿) · [后续优化](platform.md#后续优化先验证当前实现暂不替换模型) |

@@ -928,6 +928,7 @@ DesktopIntegration._navigateToRole(main) → _router.go('/')   # 把落点顶掉
 | `spb_platform` `voice_activation.dart` | 复用 `record` 的 PCM16 流，模板录制、能量门控、持续匹配、录指令、内存 WAV、设备互斥与生命周期 |
 | `spb_features` | 设置卡、全局监听状态和停止入口、悬浮输入窗草稿追加 |
 | `apps/spb_desktop` | Riverpod 装配，按用户持久化模板，调用既有 SpeechApi，唤醒时打开既有 quick capture |
+| `apps/spb_mobile` | 复用模板与 SpeechApi，唤醒时 push 快速输入页，宿主管理前后台与麦克风释放 |
 
 待机只在本机处理音频。连续匹配命中后进入指令录音，沿用同一采集流，并保留
 200 ms 前置缓存减少指令开头丢失；缓存可能包含唤醒词尾部，不强制按字符删除。
@@ -961,3 +962,79 @@ DesktopIntegration._navigateToRole(main) → _router.go('/')   # 把落点顶掉
 返回确认、生命周期停止及恢复后需手动开启。无头测试不能证明真实房间的识别率、
 远场效果或系统托盘/麦克风交互，需在 Windows/macOS/Linux 实际设备验收；
 Android/iOS 另需真机验证首次授权、锁屏和前后台切换。
+
+#### 后续优化：先验证当前实现，暂不替换模型
+
+当前继续使用 MFCC/DTW，不引入 KWS 或本地 ASR 模型。下列内容是候选方案及
+重评估条件，不代表已经实现或承诺排期。优先建立实测基线，再决定是否增加依赖。
+无论采用哪种检测器，都保留待机音频本地处理、指令转写追加草稿、文字与附件不被
+覆盖、由用户主动发送的流程；唤醒不作为说话人身份验证，也不能防录音回放。
+
+#### 两端共用：模板质量、误唤醒与录音体验
+
+| 方向 | 可评估的改进 | 判断依据 |
+|---|---|---|
+| 录制引导 | 检测音量过低、削波、时长异常与模板间差异，建议重录；提示选用发音清楚、不易与日常对话混淆的短语 | 模板录制成功率，以及更换设备、音量和语速后的漏唤醒情况 |
+| 匹配与阈值 | 用独立于录制模板的正例、相似短语和环境声校准阈值；比较按模板设置阈值、时间伸缩范围和连续命中策略 | 误唤醒次数/监听小时、漏唤醒率、唤醒延迟；阈值分数不是识别概率 |
+| 噪声与端点 | 调整噪声底估计、能量门控、指令结束静音与前置缓存；简单方法不足时再评估降噪或 VAD | 背景音乐、视频、键盘声中的触发情况，指令开头丢失、停顿过早结束及空录音比例 |
+| 性能 | 测量 MFCC/DTW 的 CPU、内存分配和 UI 帧耗时；有瓶颈时再评估复用缓冲区或迁到独立 isolate | 同一设备与场景下的 CPU、内存、响应延迟；移动端另测耗电和温升 |
+| 使用偏好 | 评估按账号与设备保存已调好的灵敏度；换麦克风时提示重新校准 | 是否减少重复调节，同时保持重启后监听默认关闭 |
+
+实测覆盖近距离与远距离、不同语速和音量、相似发音、他人说话、录音回放，以及
+扬声器播放语音时的自触发。将唤醒检测与后端转写分别计量，避免把网络或 ASR
+失败计为漏唤醒。调参使用的音频与最终评估音频分开；报告注明设备、系统、
+麦克风、环境、样本数和监听时长，不从合成测试推断真实识别率。
+
+如需录制评估音频，应由用户明确开启本地采样、提供删除方式；默认不保存持续
+监听音频，不在日志中记录音频、模板特征或转写正文。日志仅保留必要的状态、
+计时及错误类别。
+
+#### 桌面端：设备稳定性与常驻使用
+
+- 验证 Windows/macOS/Linux 的权限拒绝与撤销、默认输入设备变化、USB/蓝牙
+  麦克风断开、休眠唤醒和采集进程异常。评估明确的设备选择、重录提示和手动重试
+  入口，避免异常后静默失效或无提示地重新打开麦克风。
+- 验证最小化、托盘与主窗口切换时，监听状态和停止入口是否可发现；唤醒后保留
+  现有草稿与附件，避免窗口切换抢走正在编辑的内容。
+- 分别测试内置麦克风、耳机和扬声器场景。必要时比较播放期间暂停检测、系统
+  音频处理或回声消除；VAD 只判断是否有人声，不能代替回声消除。
+- Linux 先评估现有 `parecord` 采集的稳定性与资源占用，只有测出实际瓶颈或
+  兼容问题后再考虑替换采集实现，单纯待机不引入完整 ASR。
+
+#### 移动端：前台体验、Android 后台与 iOS 系统入口
+
+| 平台/方向 | 候选方案 | 边界与验证重点 |
+|---|---|---|
+| Android/iOS 前台 | 继续完善现有前台模式 | 真机验证首次授权、临时 `inactive`、来电、其他 App 抢占录音、耳机路由、锁屏与切后台；回前台不自动重开麦克风，迟到转写不回填，已有草稿保留 |
+| Android 后台监听 | 用户在前台主动开启 microphone Foreground Service，提供前台服务通知和停止动作，由服务管理持续采集与检测 | 核对 `RECORD_AUDIO`、对应服务类型与权限、Android 14+ 的启动限制；测锁屏、Doze、厂商省电和服务终止，不承诺强行停止后自恢复；后台检测到唤醒不代表允许直接启动 Activity，评估通知交互入口 |
+| iOS 系统触发 | 通过 App Intents / App Shortcuts 暴露语音输入入口，评估 Siri 或 iOS 18+「人声快捷指令」调用 | 人声快捷指令由用户在系统设置录入自定义短语，音频由系统在设备端处理；不能直接复用本项目 MFCC 模板。验证具体动作的锁屏执行、解锁要求与进入 App 后开始录音的时机 |
+| iOS 持续后台录音 | 在确有持续音频用途时，单独评估 AVAudioSession 与后台 audio 模式 | 可延续已开始的录音，不等于取得 Siri 式系统常驻唤醒能力；核对真实产品用途与审核要求，处理来电和音频中断，不用静音播放维持进程 |
+
+后台能力必须作为独立的平台接入评估，不能仅移除当前后台停止逻辑。Android
+后台采集与 Flutter 页面的生命周期要分开管理；iOS 系统触发与 App 内模板匹配
+也分别验证。更换 KWS 引擎本身不能解除系统权限、后台执行或界面启动限制。
+
+#### 可选检测器：当前方案不足时再评估
+
+| 方案 | 与当前模板匹配的区别 | 何时值得评估 / 成本 |
+|---|---|---|
+| sherpa-onnx KWS | 预训练语音模型配合关键词解码；支持中文及中英双语模型，通过短语的发音 token 配置关键词，通常无需用户录制模板或逐词重新训练 | 当模板调优后仍存在明显漏唤醒、设备变化适应差，或需要固定短语供多人使用时做对照试验；增加模型和原生运行库，核对各平台、ABI、模型许可与最低系统版本 |
+| Porcupine | 提供官方 Flutter SDK；自定义中文关键词通过 Console 或 Model API 生成 `.ppn` 文件，在设备端检测 | 当需要现成 SDK 且能接受供应商授权条件时评估；需要 AccessKey，自定义模型受平台、期限及商业使用等条件约束，授权/用量核验涉及联网；按选定版本核对系统要求 |
+| openWakeWord / WeKWS 等 | 需要整合推理、模型与移动端音频流程 | 当前优先级较低；openWakeWord 官方现成模型主要面向英文，代码与预训练模型许可不同；WeKWS 等训练/部署框架另需评估中文模型来源、训练与 Flutter 集成成本 |
+
+sherpa 的 `3M` / `3.3M` 表示参数规模，不代表安装包增加相同数值的 MB。
+对照实验须计入模型文件、原生推理库、各 ABI 的安装增量、初始化时间、持续
+监听 CPU/内存/耗电，并在相同录音集上比较误唤醒、漏唤醒和延迟；不预设模型
+方案一定更准或更省电。代码许可与所选权重的许可分别核对。
+
+如将来增加可选检测器，先明确检测接口，复用现有 PCM 采集、指令录制、设备
+互斥、登录生命周期、ASR 重试与草稿确认流程；不同引擎的阈值不可直接互用。
+本地 ASR 是另一个独立取舍，仅在离线转写需求明确时再评估，当前继续复用后端。
+
+参考资料（落地前复核版本与条款）：
+
+- [sherpa-onnx KWS](https://k2-fsa.github.io/sherpa/onnx/kws/) 与[模型及自定义关键词](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html)。
+- [Porcupine Flutter](https://picovoice.ai/docs/quick-start/porcupine-flutter/) 与[包说明及自定义模型限制](https://pub.dev/packages/porcupine_flutter)。
+- [openWakeWord](https://github.com/dscripka/openWakeWord) 与 [WeKWS](https://github.com/wenet-e2e/wekws)。
+- Android [microphone Foreground Service](https://developer.android.com/develop/background-work/services/fgs/service-types#microphone)、[后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)与[后台界面启动限制](https://developer.android.com/guide/components/activities/secure-bal)。
+- Apple [人声快捷指令](https://support.apple.com/zh-cn/guide/iphone/iph7f242ea2c/ios)、[App Intents](https://developer.apple.com/documentation/appintents/getting-started-with-the-app-intents-framework)、[后台录音](https://developer.apple.com/documentation/avfaudio/avaudiosession/category-swift.struct/record)与[审核条款 §2.5.4](https://developer.apple.com/app-store/review/guidelines/#software-requirements)。
