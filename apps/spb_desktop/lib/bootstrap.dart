@@ -94,12 +94,32 @@ class PlatformDesktopCapabilities
         TrayActionTarget,
         WindowFocusTarget,
         PlatformDesktopQuit,
+        ExternalTextInputHost,
         OverlayWindowController {
   PlatformDesktopCapabilities({
     this.trayIconAsset = 'assets/tray_icon.png',
     this.trayIconAssetWindows = 'assets/tray_icon.ico',
     this.windowIconAsset = 'assets/app_icon.png',
   });
+
+  @override
+  final externalTextInput = const ExternalTextInput();
+  @override
+  ExternalTextTarget? quickCaptureTarget;
+  @override
+  final quickCaptureFillMode = ValueNotifier<bool>(false);
+
+  @override
+  Future<void> hideForTextInsertion() async {
+    await exitOverlayMode();
+    await windowManager.hide();
+  }
+
+  @override
+  Future<void> restoreAfterTextInsertionFailure() async {
+    await enterOverlayMode(WindowSpec.quickCaptureWithAttachments);
+    await revealOverlayMode();
+  }
 
   /// 托盘图标资源路径（相对 `flutter_assets`）。
   ///
@@ -301,6 +321,7 @@ class PlatformDesktopCapabilities
 
   /// 注册默认全局快捷键（目前只有悬浮输入窗的 `Alt+Space`）。
   Future<void> _registerDefaultHotkeys() async {
+    await registerHotkey('generateAndFill', HotkeyBinding.generateAndFill);
     final ok = await registerHotkey('quickCapture', HotkeyBinding.quickCapture);
     if (!ok) {
       // 不抛异常：`Alt+Space` 在 GNOME/Windows 常被系统占用，属于**预期内**
@@ -317,6 +338,10 @@ class PlatformDesktopCapabilities
 
   @override
   Future<void> showWindow(WindowRole role) async {
+    if (role == WindowRole.quickCapture && !isOverlayModeActive) {
+      // 在任何 show/focus/hide 之前捕获；悬浮期间重复唤起不能覆盖原目标。
+      quickCaptureTarget = await externalTextInput.capture();
+    }
     await revealWindow(role);
     // 路由切换由上层负责（本层不依赖 go_router）。
     _onShowWindow?.call(role);
@@ -480,7 +505,10 @@ class PlatformDesktopCapabilities
     SpbLog.info('全局快捷键触发', {'id': id});
     switch (id) {
       case 'quickCapture':
-        // 悬浮输入窗：显示并聚焦，用户即可直接打字。
+        if (!isOverlayModeActive) quickCaptureFillMode.value = false;
+        showWindow(WindowRole.quickCapture);
+      case 'generateAndFill':
+        if (!isOverlayModeActive) quickCaptureFillMode.value = true;
         showWindow(WindowRole.quickCapture);
       default:
         SpbLog.warn('未绑定的快捷键 id', {'id': id});

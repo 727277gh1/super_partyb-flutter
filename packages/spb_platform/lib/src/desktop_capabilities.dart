@@ -539,6 +539,13 @@ class HotkeyBinding {
   /// 注册失败时应在设置页提示用户改绑。
   static const quickCapture = HotkeyBinding(key: 'Space', alt: true);
 
+  /// 直接进入“生成并填入”模式。
+  static const generateAndFill = HotkeyBinding(
+    key: 'Space',
+    alt: true,
+    shift: true,
+  );
+
   /// 人类可读表示（设置页展示）。
   String get label {
     final parts = <String>[

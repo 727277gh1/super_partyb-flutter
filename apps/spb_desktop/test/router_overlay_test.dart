@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:spb_platform/spb_platform.dart';
+import 'package:spb_features/spb_features.dart';
+
+import 'package:spb_desktop/providers.dart';
 
 import 'package:spb_desktop/router.dart';
 
@@ -22,6 +25,23 @@ import 'support/desktop_harness.dart';
 /// ——它自己传回调，所以 router 忘了转发时它依然全绿。故这里从**路由**进入，
 /// 断言能力层真的收到了合理的内容高度。
 void main() {
+  testWidgets('/overlay 接入生成任务与快捷键选择的模式', (tester) async {
+    final caps = _FillCapabilities();
+    final h = await pumpApp(tester, capabilities: caps);
+    h.router.go(SpbRoutes.overlay);
+    await tester.pumpAndSettle();
+    final page = tester.widget<OverlayQuickCapturePage>(
+      find.byType(OverlayQuickCapturePage),
+    );
+    expect(
+      page.fillController,
+      same(h.container.read(quickCaptureFillProvider)),
+    );
+    expect(page.fillController, isNotNull);
+    expect(page.fillMode, same(caps.quickCaptureFillMode));
+    expect(find.text('生成并填入'), findsOneWidget);
+  });
+
   testWidgets('/overlay 把内容高度转给能力层（悬浮窗据此贴合窗口）', (tester) async {
     final caps = _OverlayCapabilities();
     final h = await pumpApp(tester, capabilities: caps);
@@ -49,6 +69,21 @@ void main() {
     // 页面自己的测试给两种宿主各传一次，测不到 router 漏接线。
     expect(find.textContaining('Shift+Enter'), findsOneWidget);
   });
+}
+
+/// 具备外部输入能力的桌面宿主；不调用真实窗口或输入设备。
+class _FillCapabilities extends _OverlayCapabilities
+    implements ExternalTextInputHost {
+  @override
+  final externalTextInput = const ExternalTextInput();
+  @override
+  ExternalTextTarget? get quickCaptureTarget => const ExternalTextTarget(1);
+  @override
+  final quickCaptureFillMode = ValueNotifier(true);
+  @override
+  Future<void> hideForTextInsertion() async {}
+  @override
+  Future<void> restoreAfterTextInsertionFailure() async {}
 }
 
 /// 同时实现 [OverlayWindowController] 的能力桩。

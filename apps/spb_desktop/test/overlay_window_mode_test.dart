@@ -86,11 +86,42 @@ void main() {
   tearDown(() {
     messenger.setMockMethodCallHandler(_windowManagerChannel, null);
     messenger.setMockMethodCallHandler(_screenRetrieverChannel, null);
+    messenger.setMockMethodCallHandler(ExternalTextInput.channel, null);
   });
 
   List<String> methodNames() => calls.map((c) => c.method).toList();
 
   int indexOfMethod(String name) => methodNames().indexOf(name);
+
+  group('外部输入目标捕获', () {
+    test('捕获发生在导航或任何窗口显示之前', () async {
+      messenger.setMockMethodCallHandler(ExternalTextInput.channel, (
+        call,
+      ) async {
+        calls.add(call);
+        return 42;
+      });
+      final caps = PlatformDesktopCapabilities();
+      caps.onShowWindow = (_) => calls.add(const MethodCall('navigate'));
+      await caps.showWindow(WindowRole.quickCapture);
+      expect(caps.quickCaptureTarget?.id, 42);
+      expect(methodNames(), ['capture', 'navigate']);
+    });
+
+    test('重复唤起悬浮窗不会把原输入目标覆盖成 SPBF', () async {
+      var captures = 0;
+      messenger.setMockMethodCallHandler(
+        ExternalTextInput.channel,
+        (_) async => ++captures,
+      );
+      final caps = PlatformDesktopCapabilities();
+      await caps.showWindow(WindowRole.quickCapture);
+      await caps.enterOverlayMode(WindowSpec.quickCaptureWithAttachments);
+      await caps.showWindow(WindowRole.quickCapture);
+      expect(captures, 1);
+      expect(caps.quickCaptureTarget?.id, 1);
+    });
+  });
 
   group('进入悬浮模式：先隐藏，再见人（消除「主窗口缩小」的中间态）', () {
     test('hide 必须发生在任何改尺寸/位置之前', () async {

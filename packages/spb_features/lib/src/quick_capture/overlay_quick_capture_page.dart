@@ -103,8 +103,13 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.initialFiles = const [],
     this.initialError,
     this.voiceActivation,
+    this.fillController,
+    this.fillMode,
   });
 
+  /// 桌面端可选的“生成并填入”能力；移动端不装配。
+  final QuickCaptureFillController? fillController;
+  final ValueNotifier<bool>? fillMode;
   final VoiceActivationController? voiceActivation;
 
   final String initialText;
@@ -222,6 +227,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       _hint = Hint(widget.initialError!, HintKind.error);
     }
     _controller.addListener(_onTextChanged);
+    widget.fillController?.reset();
+    widget.fillController?.addListener(_onFillChanged);
+    widget.fillMode?.addListener(_onFillChanged);
     widget.voiceActivation?.addListener(_onVoiceChanged);
     _onVoiceChanged();
     if (widget.initialFiles.isNotEmpty) {
@@ -235,10 +243,35 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   @override
   void didUpdateWidget(covariant OverlayQuickCapturePage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.fillController != widget.fillController) {
+      oldWidget.fillController?.removeListener(_onFillChanged);
+      oldWidget.fillController?.cancel();
+      widget.fillController?.addListener(_onFillChanged);
+    }
+    if (oldWidget.fillMode != widget.fillMode) {
+      oldWidget.fillMode?.removeListener(_onFillChanged);
+      widget.fillMode?.addListener(_onFillChanged);
+    }
     if (oldWidget.voiceActivation != widget.voiceActivation) {
       oldWidget.voiceActivation?.removeListener(_onVoiceChanged);
       widget.voiceActivation?.addListener(_onVoiceChanged);
       _onVoiceChanged();
+    }
+  }
+
+  bool _fillClosed = false;
+  bool get _fillMode =>
+      widget.fillController != null && (widget.fillMode?.value ?? false);
+  bool get _fillBusy => widget.fillController?.busy ?? false;
+
+  void _onFillChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (widget.fillController?.inserted == true && !_fillClosed) {
+      _fillClosed = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onClose?.call();
+      });
     }
   }
 
@@ -252,7 +285,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       if (!mounted) return;
       final voice = widget.voiceActivation;
       final text = voice?.transcript;
-      if (!_busy && text != null && text.isNotEmpty) {
+      if (!_busy && !_fillBusy && text != null && text.isNotEmpty) {
         final previous = _controller.text;
         final separator = previous.isEmpty || previous.endsWith('\n')
             ? ''
@@ -271,6 +304,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   @override
   void dispose() {
+    widget.fillController?.removeListener(_onFillChanged);
+    widget.fillMode?.removeListener(_onFillChanged);
+    if (_fillBusy) widget.fillController?.cancel();
     widget.voiceActivation?.removeListener(_onVoiceChanged);
     _controller
       ..removeListener(_onTextChanged)
@@ -287,7 +323,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 拖拽，用户会试着拖、发现没反应。
   String get _hintText =>
       widget.hintText ??
-      (widget.dragDrop.isSupported ? '说点什么…（可拖入文件）' : '说点什么…');
+      (_fillMode
+          ? '描述要填入的内容…'
+          : (widget.dragDrop.isSupported ? '说点什么…（可拖入文件）' : '说点什么…'));
 
   /// 是否有未提交的内容（文本或附件）。
   ///
@@ -307,6 +345,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   bool get _canSubmit =>
       !_busy &&
+      !_fillBusy &&
+      (!_fillMode || widget.fillController?.reply == null) &&
       !_loadingInitialFiles &&
       _hasDraft &&
       !(widget.voiceActivation?.busy ?? false);
@@ -317,6 +357,18 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   Future<void> _handleSubmit() async {
     if (!_canSubmit) return;
+    if (_fillMode) {
+      if (_attachments.isNotEmpty) {
+        setState(
+          () => _hint = const Hint('生成并填入目前只支持文字，请先移除附件', HintKind.warn),
+        );
+        return;
+      }
+      setState(() => _hint = null);
+      _fillClosed = false;
+      await widget.fillController!.generate(_controller.text);
+      return;
+    }
     if (_hasOversizedAttachment) {
       setState(() {
         _hint = const Hint('有附件超过 50 MB 或已不可读，请先移除', HintKind.warn);
@@ -418,6 +470,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   }
 
   void _handleCancel() {
+    if (_fillBusy) {
+      widget.fillController?.cancel();
+      return;
+    }
+    if (_fillMode && widget.fillController?.reply != null) {
+      widget.fillController?.reset();
+      _controller.clear();
+      return;
+    }
     // 提交中不允许取消：请求已发出，关窗不会撤销它，反而让用户以为没提交。
     if (_busy) return;
     final voice = widget.voiceActivation;
@@ -443,7 +504,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   }
 
   Future<void> _addFiles(List<DroppedFile> files) async {
-    if (_busy) return;
+    if (_busy || _fillBusy) return;
+    if (_fillMode) {
+      setState(() => _hint = const Hint('生成并填入目前只支持文字', HintKind.warn));
+      return;
+    }
     final added = <_PendingAttachment>[];
     for (final f in files) {
       var size = -1;
@@ -477,6 +542,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   }
 
   Future<void> _pasteFromClipboard() async {
+    if (_fillMode || _fillBusy) return;
     final files = await readClipboardFiles();
     if (files.isEmpty) return;
     await _addFiles(files);
@@ -526,6 +592,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   ///
   /// 空输入时不弹框（与「取消」按钮同一语义：没什么可丢的，直接走）。
   Future<void> _handleSystemBack() async {
+    if (_fillBusy) {
+      widget.fillController?.cancel();
+      return;
+    }
     // 提交中不允许离开：请求已发出，关页面不会撤销它，反而让用户以为没提交。
     // 与 `_handleCancel` 的判断一致，但这里要给出**可见**反馈——「按了返回
     // 没反应」是最难排查的一种表现。
@@ -614,7 +684,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         if (didPop) return;
         _handleSystemBack();
       },
-      child: dropZone,
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): _handleCancel,
+        },
+        child: dropZone,
+      ),
     );
   }
 
@@ -676,6 +751,48 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: fitContent ? MainAxisSize.min : MainAxisSize.max,
             children: [
+              if (widget.fillController != null && widget.fillMode != null)
+                Row(
+                  children: [
+                    Checkbox(
+                      key: const ValueKey('overlay-fill-mode'),
+                      value: _fillMode,
+                      onChanged: _busy || _fillBusy
+                          ? null
+                          : (value) {
+                              widget.fillMode!.value = value ?? false;
+                              setState(() => _hint = null);
+                            },
+                    ),
+                    const Expanded(child: Text('生成并填入原输入框')),
+                    const Tooltip(
+                      message: 'Alt+Shift+Space 唤起；生成后粘贴正文，不自动发送',
+                      child: Icon(Icons.keyboard_outlined, size: 18),
+                    ),
+                  ],
+                ),
+              if (_fillMode && widget.fillController!.status.isNotEmpty) ...[
+                Text(widget.fillController!.status),
+                const SizedBox(height: SpbSpacing.sm),
+              ],
+              if (_fillMode &&
+                  widget.fillController!.reply != null &&
+                  !widget.fillController!.inserted) ...[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 160),
+                  child: SingleChildScrollView(
+                    child: SelectableText(widget.fillController!.reply!),
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('overlay-copy-reply'),
+                  onPressed: () => Clipboard.setData(
+                    ClipboardData(text: widget.fillController!.reply!),
+                  ),
+                  icon: const Icon(Icons.copy),
+                  label: const Text('复制回复'),
+                ),
+              ],
               if (widget.voiceActivation != null &&
                   widget.voiceActivation!.phase !=
                       VoiceActivationPhase.off) ...[
@@ -690,7 +807,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
                   controller: _controller,
                   focusNode: _focusNode,
                   autofocus: widget.autofocus,
-                  enabled: !_busy,
+                  enabled: !_busy && !_fillBusy,
                   // 多行 + 限高：输入长内容时最多长到 4 行，之后内部滚动。
                   minLines: 1,
                   maxLines: 4,
@@ -727,7 +844,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   }
 
   Widget _buildSuffixIcon() {
-    if (_busy) {
+    if (_busy || _fillBusy) {
       return const Padding(
         padding: EdgeInsets.all(SpbSpacing.md),
         child: SizedBox(
@@ -741,7 +858,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       key: const ValueKey('overlay-attach'),
       // 不支持拖拽的平台不提「拖入」（见 [_hintText]）。
       tooltip: widget.dragDrop.isSupported ? '添加文件（也可直接拖入）' : '添加文件',
-      onPressed: _canSubmit || !_busy ? _pickFiles : null,
+      onPressed: _fillMode ? null : (_canSubmit || !_busy ? _pickFiles : null),
       icon: const Icon(Icons.attach_file, size: SpbSpacing.lg),
     );
   }
@@ -778,7 +895,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         TextButton(
           key: const ValueKey('overlay-cancel'),
           onPressed: _busy ? null : _handleCancel,
-          child: const Text('取消'),
+          child: Text(_fillBusy ? '停止等待' : '取消'),
         ),
         const SizedBox(width: SpbSpacing.xs),
         FilledButton(
@@ -786,7 +903,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
           onPressed: _canSubmit && !_hasOversizedAttachment
               ? _handleSubmit
               : null,
-          child: const Text('发送'),
+          child: Text(_fillMode ? '生成并填入' : '发送'),
         ),
       ],
     );

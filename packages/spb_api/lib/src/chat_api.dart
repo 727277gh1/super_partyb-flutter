@@ -754,12 +754,14 @@ class ChatApi {
   Future<void> enqueueQuickCapture({
     String input = '',
     List<String> attachments = const [],
+    String? clientRequestId,
   }) async {
     await _post(
       '/me/quick-capture/enqueue',
       body: {
         'input': input,
         if (attachments.isNotEmpty) 'attachments': attachments,
+        if (clientRequestId != null) 'client_request_id': clientRequestId,
       },
     );
   }

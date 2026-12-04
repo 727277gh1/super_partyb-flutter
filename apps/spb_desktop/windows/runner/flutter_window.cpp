@@ -13,6 +13,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "utils.h"
+#include "external_text_input.h"
 
 namespace {
 
@@ -308,6 +309,16 @@ bool FlutterWindow::OnCreate() {
           &flutter::StandardMethodCodec::GetInstance());
   display_env_channel_->SetMethodCallHandler(DisplayEnvMethodCallHandler);
 
+  external_text_input_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.atjog.spb/external_text_input",
+          &flutter::StandardMethodCodec::GetInstance());
+  external_text_input_channel_->SetMethodCallHandler(
+      [input = std::make_shared<ExternalTextInput>()](const auto& call, auto result) {
+        input->Handle(call, std::move(result));
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -323,6 +334,7 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   // 先释放通道再释放 controller：通道持有 engine 的 messenger 指针，
   // 顺序反了会留下一个指向已析构 engine 的悬垂指针。
+  external_text_input_channel_.reset();
   host_lifecycle_channel_.reset();
   display_env_channel_.reset();
   clipboard_channel_.reset();

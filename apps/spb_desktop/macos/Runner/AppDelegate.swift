@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import ApplicationServices
 
 @main
 class AppDelegate: FlutterAppDelegate {
@@ -20,9 +21,15 @@ class AppDelegate: FlutterAppDelegate {
   // `setMethodCallHandler:`）。故这里持有它是为了可读性与将来显式注销的
   // 余地，不是因为不持有就会失效。
   private var clipboardChannel: FlutterMethodChannel?
+  private var externalTextInputChannel: FlutterMethodChannel?
+  private var externalTargetApp: NSRunningApplication?
+  private var externalTargetElement: AXUIElement?
+  private var externalTargetGeneration: Int64 = 0
+  private var externalTargetConsumed = true
 
   override func applicationDidFinishLaunching(_ notification: Notification) {
     registerClipboardFilesChannel()
+    registerExternalTextInputChannel()
   }
 
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -31,6 +38,82 @@ class AppDelegate: FlutterAppDelegate {
 
   override func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
     return true
+  }
+
+  // MARK: - 外部输入框
+
+  private func registerExternalTextInputChannel() {
+    guard let controller = mainFlutterWindow?.contentViewController as? FlutterViewController else { return }
+    let channel = FlutterMethodChannel(
+      name: "com.atjog.spb/external_text_input",
+      binaryMessenger: controller.engine.binaryMessenger
+    )
+    channel.setMethodCallHandler { [weak self] call, result in
+      guard let self else { result(FlutterMethodNotImplemented); return }
+      if call.method == "capture" {
+        self.externalTargetApp = nil
+        self.externalTargetElement = nil
+        self.externalTargetConsumed = true
+        guard AXIsProcessTrusted(),
+          let app = NSWorkspace.shared.frontmostApplication,
+          app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+          let element = self.focusedElement(app.processIdentifier)
+        else { result(nil); return }
+        self.externalTargetApp = app
+        self.externalTargetElement = element
+        self.externalTargetConsumed = false
+        self.externalTargetGeneration += 1
+        result(self.externalTargetGeneration)
+        return
+      }
+      guard let args = call.arguments as? [String: Any],
+        let generation = args["target"] as? NSNumber,
+        generation.int64Value == self.externalTargetGeneration,
+        !self.externalTargetConsumed,
+        let app = self.externalTargetApp,
+        !app.isTerminated,
+        let element = self.externalTargetElement,
+        AXIsProcessTrusted()
+      else { result(false); return }
+      let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      let allowed = front == app.processIdentifier || front == ProcessInfo.processInfo.processIdentifier
+      if call.method == "canPaste" { result(allowed); return }
+      if call.method == "activate" {
+        result(allowed && app.activate(options: [.activateIgnoringOtherApps]))
+        return
+      }
+      let focused = self.focusedElement(app.processIdentifier)
+      let modifiers = CGEventSource.flagsState(.combinedSessionState)
+      let matches = front == app.processIdentifier && focused != nil &&
+        CFEqual(focused!, element) &&
+        modifiers.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
+      if call.method == "validate" { result(matches); return }
+      if call.method == "paste" {
+        guard matches,
+          let source = CGEventSource(stateID: .hidSystemState),
+          let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false)
+        else { result(false); return }
+        self.externalTargetConsumed = true
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        result(true)
+        return
+      }
+      result(FlutterMethodNotImplemented)
+    }
+    externalTextInputChannel = channel
+  }
+
+  private func focusedElement(_ pid: pid_t) -> AXUIElement? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(
+      AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute as CFString, &value
+    ) == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID()
+    else { return nil }
+    return (value as! AXUIElement)
   }
 
   // MARK: - 剪贴板文件读取

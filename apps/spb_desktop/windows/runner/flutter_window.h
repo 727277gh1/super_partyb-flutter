@@ -57,6 +57,9 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       display_env_channel_;
 
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      external_text_input_channel_;
+
   // 是否已收到「会话确实要结束」（WM_ENDSESSION 且 lParam 含
   // ENDSESSION_CLOSEAPP）。只有它为真时才放行 WM_CLOSE——否则用户点关闭的
   // 既有行为（隐藏到托盘）会被破坏。

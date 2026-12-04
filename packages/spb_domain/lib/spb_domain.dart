@@ -123,6 +123,7 @@ export 'src/local_deliverable_path.dart';
 export 'src/local_download_path.dart';
 export 'src/map_schema.dart';
 export 'src/quick_capture_enqueue_usecase.dart';
+export 'src/quick_capture_reply_task.dart';
 export 'src/quick_capture_usecase.dart';
 export 'src/routing_attribution.dart';
 export 'src/spec_ui.dart';

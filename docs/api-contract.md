@@ -32,6 +32,12 @@
 全局快速对话仍走 `/me/quick-capture/attachments` → `/me/quick-capture/enqueue`，
 不携带 group_id。Android 外部分享要求全部附件上传成功才投递，失败保留临时页。
 
+桌面“生成并填入”仍复用 enqueue，额外传已有可选字段 `client_request_id`（客户端 UUID）。
+当前服务端将它映射为 MQ 消息 ID `{user_id}:{client_request_id}`，Worker 创建轮次时
+使用 `request_id=mq-{user_id}:{client_request_id}`。客户端通过 `user_message.payload.request_id`
+及 `GET /chat/turns/:id` 的 `request_id` 核对归属；受理响应本身不含 turn_id。
+字段缺失时不能按正文或最近回复回退匹配。详见 [桌面生成并填入](desktop-generate-and-fill.md)。
+
 ### 可视化交付偏好
 
 `GET/PUT /me/preferences` 新增 `spec_json: bool`（自动可视化引导，缺省关）和

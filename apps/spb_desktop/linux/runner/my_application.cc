@@ -7,6 +7,7 @@
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+#include "external_text_input.h"
 
 // 剪贴板文件读取通道名。
 //
@@ -34,6 +35,7 @@ struct _MyApplication {
 
   // 剪贴板文件读取通道。由 activate 注册、dispose 释放。
   FlMethodChannel* clipboard_channel;
+  FlMethodChannel* external_text_input_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -279,6 +281,22 @@ static void my_application_activate(GApplication* application) {
                                               nullptr, nullptr);
   }
 
+  {
+    g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+    self->external_text_input_channel = fl_method_channel_new(
+        fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+        "com.atjog.spb/external_text_input", FL_METHOD_CODEC(codec));
+    fl_method_channel_set_method_call_handler(
+        self->external_text_input_channel,
+        [](FlMethodChannel*, FlMethodCall* call, gpointer data) {
+          auto* input = static_cast<ExternalTextInput*>(data);
+          g_autoptr(FlValue) value = input->Handle(call);
+          fl_method_call_respond_success(call, value, nullptr);
+        },
+        new ExternalTextInput(window),
+        [](gpointer data) { delete static_cast<ExternalTextInput*>(data); });
+  }
+
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
 
@@ -325,6 +343,7 @@ static void my_application_shutdown(GApplication* application) {
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
+  g_clear_object(&self->external_text_input_channel);
   g_clear_object(&self->clipboard_channel);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }

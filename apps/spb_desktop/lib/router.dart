@@ -3411,8 +3411,15 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final useCase = ref.watch(quickCaptureEnqueueUseCaseProvider);
+    final fill = ref.watch(quickCaptureFillProvider);
+    final caps = ref.watch(desktopCapabilitiesProvider);
+    final host = caps is ExternalTextInputHost
+        ? caps as ExternalTextInputHost
+        : null;
 
     return OverlayQuickCapturePage(
+      fillController: fill,
+      fillMode: host?.quickCaptureFillMode,
       voiceActivation: ref.watch(voiceActivationProvider),
       submit: ({required input, required attachments, onUploadProgress}) =>
           useCase.submit(

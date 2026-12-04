@@ -33,6 +33,32 @@ final desktopCapabilitiesProvider = Provider<DesktopCapabilities>((ref) {
   return const NoopDesktopCapabilities();
 });
 
+/// 桌面生成填入任务随登录身份重建，不能把旧账号的回复交给新账号的输入框。
+final quickCaptureFillProvider = Provider<QuickCaptureFillController?>((ref) {
+  final caps = ref.watch(desktopCapabilitiesProvider);
+  final userId = ref.watch(currentUserIdProvider).value;
+  if (caps is! ExternalTextInputHost || userId == null || userId.isEmpty) {
+    return null;
+  }
+  final host = caps as ExternalTextInputHost;
+  final stream = ref.watch(chatStreamControllerProvider(userId));
+  final task = QuickCaptureReplyTask(
+    api: ref.watch(chatApiProvider),
+    userId: userId,
+    frames: ref.watch(sseClientProvider).frames,
+    ensureConnected: stream.ensureConnected,
+  );
+  final controller = QuickCaptureFillController(
+    task: task,
+    input: host.externalTextInput,
+    target: () => host.quickCaptureTarget,
+    hideOverlay: host.hideForTextInsertion,
+    restoreOverlay: host.restoreAfterTextInsertionFailure,
+  );
+  ref.onDispose(controller.dispose);
+  return controller;
+});
+
 /// 本地通知发送能力（issue #21）。
 ///
 /// 默认是 [NoopNotificationSink]：`flutter test` 里没有平台通道，
