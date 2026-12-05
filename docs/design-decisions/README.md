@@ -24,6 +24,7 @@
 | [构建、分发与发布](build-and-release.md) | `build-and-release.md` | §6.29 §6.30 §6.31 §6.33 §6.61 §6.87 §6.93 §6.101 §7 §8 |
 | [产品边界与可运维性](runtime-and-ops.md) | `runtime-and-ops.md` | §6.9 §6.12 §6.20 §6.49 §6.57 §6.99 §6.102 §6.109 §6.111 |
 | [性能与内存](performance.md) | `performance.md` | §6.47 §6.59 §6.60 §6.72 §6.73 §6.74 §6.96 |
+| [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | 设计提案：调用协议、执行器与技能包装、分阶段验收；附 Tavily 官方资料调研（Runner、队列、工作流、隧道与浏览器扩展）；尚未实现 |
 
 ## 全部小节
 
