@@ -62,10 +62,7 @@ class RecordVoiceRecorder implements VoiceRecorder {
       _temporaryDirectory = directory;
       _recordingPath = path;
     } catch (error, stackTrace) {
-      SpbLog.warn('启动录音失败，清理临时目录', {
-        'error': '$error',
-        'stack': '$stackTrace',
-      });
+      SpbLog.warn('启动录音失败，清理临时目录', {'error': '$error', 'stack': '$stackTrace'});
       await directory.delete(recursive: true);
       rethrow;
     }
