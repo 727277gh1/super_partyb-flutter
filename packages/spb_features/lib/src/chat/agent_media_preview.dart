@@ -63,6 +63,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       _updates = widget.siblingUpdates?.listen(_updateQueue);
       unawaited(_open(0));
     } catch (_) {
+      // 初始化错误转换为页面提示，底层路径与平台错误不直接展示。
       _loading = false;
       _error = '无法初始化播放器，请下载文件后使用系统播放器打开';
     }
@@ -176,6 +177,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     try {
       await _serial(action);
     } catch (_) {
+      // 操作错误转换为可读提示，不把插件异常带进用户界面。
       if (mounted) setState(() => _error = '播放操作失败，请重试');
     }
   }

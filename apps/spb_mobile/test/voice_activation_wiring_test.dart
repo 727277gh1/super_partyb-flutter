@@ -134,6 +134,53 @@ void main() {
     }
   });
 
+  test('切换账号和登出会停止旧媒体，并拒绝旧预览重新播放', () async {
+    var user = 'user-a';
+    final container = ProviderContainer(
+      overrides: [
+        authStateProvider.overrideWith(_Auth.new),
+        currentUserIdProvider.overrideWith((ref) async => user),
+        voiceActivationProvider.overrideWithValue(null),
+      ],
+    );
+    final subscription = container.listen(
+      mediaPlaybackCoordinatorProvider,
+      (_, _) {},
+    );
+    try {
+      final auth = container.read(authStateProvider.notifier) as _Auth;
+      auth.authenticate();
+      await container.read(currentUserIdProvider.future);
+      final first = container.read(mediaPlaybackCoordinatorProvider);
+      var pauses = 0;
+      await first.acquire(Object(), () async {
+        pauses++;
+      });
+      user = 'user-b';
+      container.invalidate(currentUserIdProvider);
+      await container.read(currentUserIdProvider.future);
+      final second = container.read(mediaPlaybackCoordinatorProvider);
+      await Future<void>.delayed(Duration.zero);
+      expect(second, isNot(same(first)));
+      expect(pauses, 1);
+      await expectLater(first.acquire(Object(), () async {}), throwsStateError);
+      await second.acquire(Object(), () async {
+        pauses++;
+      });
+      auth.leave();
+      container.read(mediaPlaybackCoordinatorProvider);
+      await Future<void>.delayed(Duration.zero);
+      expect(pauses, 2);
+      await expectLater(
+        second.acquire(Object(), () async {}),
+        throwsStateError,
+      );
+    } finally {
+      subscription.close();
+      container.dispose();
+    }
+  });
+
   test('临时分享 engine 不创建唤醒设备', () {
     var sources = 0;
     final container = ProviderContainer(

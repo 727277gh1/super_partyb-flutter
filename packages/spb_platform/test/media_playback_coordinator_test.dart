@@ -6,9 +6,16 @@ import 'package:spb_platform/spb_platform.dart';
 
 class _Recorder implements VoiceRecorder {
   bool fail = false;
+  bool active = false;
+  int cancellations = 0;
+  final started = Completer<void>();
+  Completer<void>? startGate;
   @override
   Future<void> start() async {
     if (fail) throw StateError('permission');
+    if (!started.isCompleted) started.complete();
+    await startGate?.future;
+    active = true;
   }
 
   @override
@@ -18,7 +25,11 @@ class _Recorder implements VoiceRecorder {
     contentType: 'audio/wav',
   );
   @override
-  Future<void> cancel() async {}
+  Future<void> cancel() async {
+    active = false;
+    cancellations++;
+  }
+
   @override
   Future<void> dispose() async {}
 }
@@ -50,6 +61,115 @@ void main() {
     expect(resumed, 0);
     await coordinator.release(b);
     expect(resumed, 1);
+    await coordinator.close();
+  });
+
+  test('启动失败先停止原生播放并释放唤醒租约，后续播放仍可用', () async {
+    final events = <String>[];
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () async => events.add('suspend'),
+      resumeWake: () async => events.add('resume'),
+    );
+    await expectLater(
+      coordinator.acquire(
+        Object(),
+        () async => events.add('pause'),
+        start: () async {
+          events.add('start');
+          throw StateError('invalid media');
+        },
+      ),
+      throwsStateError,
+    );
+    expect(events, ['suspend', 'start', 'pause', 'resume']);
+    await coordinator.acquire(Object(), () async {});
+    expect(events.last, 'suspend');
+    await coordinator.close();
+    expect(events.last, 'resume');
+  });
+
+  test('暂停排在启动之后，旧播放器停止不能释放新播放器租约', () async {
+    var playing = false;
+    var resumed = 0;
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () async {},
+      resumeWake: () async {
+        resumed++;
+      },
+    );
+    final a = Object();
+    final b = Object();
+    final entered = Completer<void>();
+    final finish = Completer<void>();
+    final start = coordinator.acquire(
+      a,
+      () async {
+        playing = false;
+      },
+      start: () async {
+        entered.complete();
+        await finish.future;
+        playing = true;
+      },
+    );
+    await entered.future;
+    final pause = coordinator.deactivate(a, () async {
+      playing = false;
+    });
+    finish.complete();
+    await Future.wait([start, pause]);
+    expect(playing, isFalse);
+    expect(resumed, 1);
+    await coordinator.acquire(b, () async {});
+    await coordinator.deactivate(a, () async {});
+    expect(resumed, 1);
+    await coordinator.close();
+    expect(resumed, 2);
+  });
+
+  test('录音抢占失败不能漏计数或释放其他录音的占用', () async {
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () async {},
+      resumeWake: () async {},
+    );
+    var failPause = true;
+    await coordinator.acquire(Object(), () async {
+      if (failPause) throw StateError('pause failed');
+    });
+    final recorder = PlaybackAwareVoiceRecorder(_Recorder(), coordinator);
+    await expectLater(recorder.start(), throwsStateError);
+    failPause = false;
+    await coordinator.beginCapture();
+    await recorder.cancel();
+    await expectLater(
+      coordinator.acquire(Object(), () async {}),
+      throwsStateError,
+    );
+    await coordinator.endCapture();
+    await coordinator.acquire(Object(), () async {});
+    await coordinator.close();
+    await expectLater(recorder.start(), throwsStateError);
+  });
+
+  test('启动期间取消会等待原生启动结束，不遗留录音或播放占用', () async {
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () async {},
+      resumeWake: () async {},
+    );
+    final inner = _Recorder()..startGate = Completer<void>();
+    final recorder = PlaybackAwareVoiceRecorder(inner, coordinator);
+    final start = recorder.start();
+    await inner.started.future;
+    final cancel = recorder.cancel();
+    await Future<void>.delayed(Duration.zero);
+    expect(inner.cancellations, 0);
+    inner.startGate!.complete();
+    await Future.wait([start, cancel]);
+    expect(inner.active, isFalse);
+    expect(inner.cancellations, 1);
+    await coordinator.acquire(Object(), () async {});
+    await recorder.dispose();
+    await expectLater(recorder.start(), throwsStateError);
     await coordinator.close();
   });
 

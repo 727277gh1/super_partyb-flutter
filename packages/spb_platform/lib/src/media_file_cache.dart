@@ -71,6 +71,7 @@ class MediaFileCache {
       await partial.rename(path);
       return path;
     } catch (_) {
+      // 回滚未完成下载的缓存账目，原始错误继续交给预览页处理。
       final _ = _loads.remove(key);
       _paths.remove(key);
       _bytes -= _sizes.remove(key) ?? 0;

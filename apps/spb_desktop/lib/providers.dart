@@ -487,7 +487,10 @@ final mediaPlaybackFactoryProvider = Provider<MediaPlaybackFactory?>(
 final mediaPlaybackCoordinatorProvider = Provider<MediaPlaybackCoordinator>((
   ref,
 ) {
-  ref.watch(authStateProvider);
+  final auth = ref.watch(authStateProvider);
+  if (auth.isAuthenticated) {
+    ref.watch(currentUserIdProvider.select((user) => user.value));
+  }
   VoiceActivationController? wake;
   final coordinator = MediaPlaybackCoordinator(
     suspendWake: () async {

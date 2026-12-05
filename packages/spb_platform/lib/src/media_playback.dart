@@ -65,8 +65,22 @@ class MediaPlaybackCoordinator {
       _pause = pause;
     }
     // 启动与录音/关闭操作串行，避免 acquire 后又被录音抢占时仍开始出声。
-    await start?.call();
+    try {
+      await start?.call();
+    } catch (_) {
+      // 打开失败也可能已部分启动原生播放，先停止出声再恢复唤醒。
+      await _pause?.call();
+      await _release();
+      rethrow;
+    }
   });
+
+  /// 暂停/停止/销毁与播放启动串行，不能在新播放开始后才释放旧租约。
+  Future<void> deactivate(Object owner, Future<void> Function() stop) =>
+      _run(() async {
+        await stop();
+        if (identical(_owner, owner)) await _release();
+      });
 
   Future<void> release(Object owner) => _run(() async {
     if (!identical(_owner, owner)) return;
@@ -91,6 +105,7 @@ class MediaPlaybackCoordinator {
       _pause = null;
       // 保持唤醒暂停直到手动录音结束，避免切换期间重新打开麦克风。
     } catch (_) {
+      // 抢占失败时录音尚未获得占用，回滚后将暂停错误上抛。
       _captures--;
       rethrow;
     }
@@ -114,19 +129,33 @@ class PlaybackAwareVoiceRecorder implements VoiceRecorder {
   final MediaPlaybackCoordinator coordinator;
   bool _capturing = false;
   bool _captureAcquired = false;
+  bool _disposed = false;
+  Future<void> _operations = Future.value();
+  Future<void>? _closing;
+
+  Future<T> _run<T>(Future<T> Function() action) {
+    final next = _operations.then((_) => action());
+    _operations = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return next;
+  }
 
   @override
-  Future<void> start() async {
-    if (_capturing) throw StateError('录音已经开始');
+  Future<void> start() {
+    if (_disposed) return Future.error(StateError('录音器已释放'));
+    if (_capturing) return Future.error(StateError('录音已经开始'));
     _capturing = true;
-    try {
-      await coordinator.beginCapture();
-      _captureAcquired = true;
-      await recorder.start();
-    } catch (_) {
-      await _release();
-      rethrow;
-    }
+    return _run(() async {
+      try {
+        await coordinator.beginCapture();
+        _captureAcquired = true;
+        if (_disposed) throw StateError('录音器已释放');
+        await recorder.start();
+      } catch (_) {
+        // 底层录音启动失败必须释放已获得的占用，再上抛给输入页。
+        await _release();
+        rethrow;
+      }
+    });
   }
 
   Future<void> _release() async {
@@ -138,30 +167,33 @@ class PlaybackAwareVoiceRecorder implements VoiceRecorder {
   }
 
   @override
-  Future<VoiceRecording> stop() async {
+  Future<VoiceRecording> stop() => _run(() async {
     try {
       return await recorder.stop();
     } finally {
       await _release();
     }
-  }
+  });
 
   @override
-  Future<void> cancel() async {
+  Future<void> cancel() => _run(() async {
     try {
       await recorder.cancel();
     } finally {
       await _release();
     }
-  }
+  });
 
   @override
-  Future<void> dispose() async {
-    try {
-      await recorder.dispose();
-    } finally {
-      await _release();
-    }
+  Future<void> dispose() {
+    _disposed = true;
+    return _closing ??= _run(() async {
+      try {
+        await recorder.dispose();
+      } finally {
+        await _release();
+      }
+    });
   }
 }
 
@@ -184,7 +216,17 @@ class MediaKitPlayback extends MediaPlayback {
       _player.stream.position.listen((_) => _notify()),
       _player.stream.duration.listen((_) => _notify()),
       _player.stream.rate.listen((_) => _notify()),
-      _player.stream.completed.listen((_) => _notify()),
+      _player.stream.completed.listen((completed) {
+        if (completed) {
+          unawaited(
+            coordinator.release(this).catchError((Object _) {
+              _error = '语音唤醒恢复失败，请在设置中重新启用';
+              _notify();
+            }),
+          );
+        }
+        _notify();
+      }),
       _player.stream.error.listen((_) {
         // 不记录底层原始错误（可能包含源 URL 或本地路径）。
         _error = '媒体无法播放，请重试或下载后使用系统播放器打开';
@@ -220,7 +262,7 @@ class MediaKitPlayback extends MediaPlayback {
 
   @override
   Future<void> open(String localPath) async {
-    if (_closed) return;
+    if (_closed) throw StateError('媒体播放已关闭');
     _error = null;
     await coordinator.acquire(
       this,
@@ -233,6 +275,7 @@ class MediaKitPlayback extends MediaPlayback {
 
   @override
   Future<void> play() async {
+    if (_closed) throw StateError('媒体播放已关闭');
     await coordinator.acquire(
       this,
       _player.pause,
@@ -243,13 +286,10 @@ class MediaKitPlayback extends MediaPlayback {
   }
 
   @override
-  Future<void> pause() async {
-    await _player.pause();
-    await coordinator.release(this);
-  }
+  Future<void> pause() => coordinator.deactivate(this, _player.pause);
 
   @override
-  Future<void> stop() => _player.stop();
+  Future<void> stop() => coordinator.deactivate(this, _player.stop);
   @override
   Future<void> seek(Duration position) => _player.seek(position);
   @override
@@ -265,17 +305,15 @@ class MediaKitPlayback extends MediaPlayback {
       await sub.cancel();
     }
     try {
-      await _player.pause();
-    } finally {
-      try {
-        await _player.dispose();
-      } finally {
+      await coordinator.deactivate(this, () async {
         try {
-          await coordinator.release(this);
+          await _player.pause();
         } finally {
-          super.dispose();
+          await _player.dispose();
         }
-      }
+      });
+    } finally {
+      super.dispose();
     }
   }
 }
