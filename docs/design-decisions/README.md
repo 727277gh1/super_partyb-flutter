@@ -24,7 +24,7 @@
 | [构建、分发与发布](build-and-release.md) | `build-and-release.md` | §6.29 §6.30 §6.31 §6.33 §6.61 §6.87 §6.93 §6.101 §7 §8 |
 | [产品边界与可运维性](runtime-and-ops.md) | `runtime-and-ops.md` | §6.9 §6.12 §6.20 §6.49 §6.57 §6.99 §6.102 §6.109 §6.111 |
 | [性能与内存](performance.md) | `performance.md` | §6.47 §6.59 §6.60 §6.72 §6.73 §6.74 §6.96 |
-| [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122 §6.123 §6.124 §6.125（设计提案：调用协议/状态机、授权与数据边界、能力快照与上下文注入、跨项目例外与重评估；附 Tavily 调研；尚未实现） |
+| [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122（设计提案：MVP 调用链、安全底线、环境发现与待决问题；尚未实现） |
 
 ## 全部小节
 
@@ -149,7 +149,4 @@
 | §6.119 | 模态载体与动效策略（#132）：桌面 dialog / 移动 sheet 判据走主题注入、`popped` ≠ `completed` 的退场时序更正、`SpbMotion`（`animateTo` 不接受零时长故改用 `jumpTo`）、copyFeedback/超时/防抖不归零、按帧采样验证「瞬时到达 vs 仍在途中」（2026-11） | [`ui.md`](ui.md) |
 | §6.120 | 两端工作概览首页，复用对话列表、待确认查询与按工作加载的交付物 | [`architecture.md`](architecture.md#6120-两端工作概览首页) |
 | §6.121 | 桌面与移动端录音模板唤醒：本地 MFCC/DTW、后端 ASR 回填草稿及后续优化 | [`platform.md`](platform.md#6121-桌面录音模板唤醒本地-mfccdtw后端-asr-回填草稿) · [后续优化](platform.md#后续优化先验证当前实现暂不替换模型) |
-| §6.122 | 本地能力调用协议与状态机：规范化参数摘要、租约不变量与默认值、`cancel_requested`、闭集错误码、续读（设计提案，2026-12） | [`local-capabilities.md`](local-capabilities.md) |
-| §6.123 | 本地能力授权模型：root 授权矩阵、turn 配额、确认卡复用、群可见性边界（设计提案，2026-12） | [`local-capabilities.md`](local-capabilities.md) |
-| §6.124 | 设备能力快照与 pigo 上下文注入：分层状态、乱序拒绝、`device_id` 非凭证、摘要长度预算（设计提案，2026-12） | [`local-capabilities.md`](local-capabilities.md) |
-| §6.125 | 本地能力的安全边界与跨项目例外：沙箱出口白名单、service impersonation、注入面、首版不做与重评估触发（设计提案，2026-12） | [`local-capabilities.md`](local-capabilities.md) |
+| §6.122 | 本地能力与 pigo 技能桥接提案：候选前台只读闭环、跨项目契约及安全/可见性待决项（设计提案，2026-12） | [`local-capabilities.md`](local-capabilities.md) |
