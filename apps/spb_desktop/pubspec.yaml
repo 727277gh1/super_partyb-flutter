@@ -51,6 +51,8 @@ dependencies:
   # ---- 凭证安全存储（Keychain / libsecret / DPAPI）----
   flutter_secure_storage: ^9.2.2
 
+  # 音视频原生库同时提供音频能力，由应用负责打包。
+  media_kit_libs_video: ^1.0.7
   cupertino_icons: ^1.0.8
 
 dev_dependencies:

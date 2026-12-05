@@ -3447,7 +3447,7 @@ class _ConversationPageState extends State<ConversationPage>
               : _loadThumbnailMemoized,
           onOpen: widget.onOpenAgentFile,
           onReveal: widget.onRevealAgentFile,
-          onPreview: widget.onPreviewAgentFile,
+          onPreview: _mediaPreviewCallbacks,
         ),
         // 工具调用折叠卡：不需要任何页面回调（工具卡是纯展示，入参/输出
         // 已在归约结果里），故不经过 [_buildItem]。
@@ -3576,6 +3576,14 @@ class _ConversationPageState extends State<ConversationPage>
   // 点击时再读取当前回调，兼顾回调更新和从 null 启用/禁用。
   void _handleOpenLink(String url, String title) =>
       widget.onOpenLink?.call(url, title);
+
+  AgentFilePreviewCallbacks? get _mediaPreviewCallbacks =>
+      widget.onPreviewAgentFile?.withMediaFiles(
+        files: () => _items.whereType<AgentFileItem>().toList(),
+        updates: widget.controller.items.map(
+          (items) => items.whereType<AgentFileItem>().toList(),
+        ),
+      );
 
   Widget _buildItem(ConversationItem item) => switch (item) {
     UserMessageItem(
@@ -3795,7 +3803,7 @@ class _ConversationPageState extends State<ConversationPage>
       // 未注入时传 null，卡片据此不渲染对应菜单项。
       onOpen: widget.onOpenAgentFile,
       onReveal: widget.onRevealAgentFile,
-      onPreview: widget.onPreviewAgentFile,
+      onPreview: _mediaPreviewCallbacks,
     ),
     HabitAutoRunItem() => HabitAutoRunCard(item: item),
     HabitRecalibrationItem() => _HabitRecalibrationRow(item: item),

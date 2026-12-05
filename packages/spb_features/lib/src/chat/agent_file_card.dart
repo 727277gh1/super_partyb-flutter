@@ -464,14 +464,8 @@ class _AgentFileCardState extends State<AgentFileCard> {
     onPressed: canDownload ? _handleDownload : null,
   );
 
-  /// TTS 语音条目（播放图标 + 种类标签 + 大小，可下载）。
-  //
-  // ## 为什么不做应用内播放
-  //
-  // 播放需新增音频依赖（`just_audio`/`audioplayers`）与移动端后台播放策略，
-  // 本轮不在范围内（见 task nonGoals）。当前只提供「下载」——用户下载后用系统
-  // 播放器听。播放图标在此仅作语义提示，不绑定播放动作。
-  //
+  /// TTS 与普通媒体共用预览页中的播放能力。
+  /// 思考填充语保持默认折叠，展开后提供播放和下载。
   // ## narration 默认折叠
   //
   // 思考填充语不是对用户的回复，一个 turn 可产出数十条，全部展开会淹没对话
@@ -528,6 +522,13 @@ class _AgentFileCardState extends State<AgentFileCard> {
             ],
           ),
         ),
+        if (!collapsed && (widget.onPreview?.canPlayMedia ?? false))
+          IconButton(
+            key: const ValueKey('tts-play'),
+            icon: const Icon(Icons.play_arrow),
+            tooltip: '播放语音',
+            onPressed: _canPreview ? _handlePreview : null,
+          ),
         // narration 折叠时不显示下载（点开后才出现），其余始终显示。
         if (!collapsed && !f.isDeleted) _downloadButton(_canDownload),
         if (isNarration)

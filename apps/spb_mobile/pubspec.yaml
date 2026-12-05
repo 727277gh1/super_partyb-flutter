@@ -55,6 +55,8 @@ dependencies:
   path: ^1.9.0
   url_launcher: ^6.3.1
 
+  # 音视频原生库同时提供音频能力，由应用负责打包。
+  media_kit_libs_video: ^1.0.7
   cupertino_icons: ^1.0.8
   app_links: ^7.2.1
 

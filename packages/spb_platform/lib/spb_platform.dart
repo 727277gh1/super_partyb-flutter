@@ -82,6 +82,8 @@ export 'src/global_error_handler.dart';
 export 'src/image_cache_config.dart';
 export 'src/local_notification_sink.dart';
 export 'src/local_prune.dart';
+export 'src/media_file_cache.dart';
+export 'src/media_playback.dart';
 export 'src/memory_pressure.dart';
 export 'src/memory_probe.dart';
 export 'src/memory_watchdog.dart';

@@ -113,6 +113,7 @@ export 'src/event_reducer.dart';
 export 'src/auto_sync_scheduler.dart';
 export 'src/execution_status.dart';
 export 'src/file_preview.dart';
+export 'src/media_playback.dart';
 export 'src/gate_decision.dart';
 export 'src/goal_update.dart';
 export 'src/group_attention.dart';

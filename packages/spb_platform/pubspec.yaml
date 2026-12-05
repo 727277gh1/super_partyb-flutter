@@ -29,6 +29,9 @@ dependencies:
   flutter_local_notifications: ^22.3.1
   # 跨 Android/iOS/macOS/Windows/Linux 的 WAV 录音，用于聊天语音输入。
   record: ^7.2.0
+  # 音视频播放统一封装在平台层；video 原生库同时包含 audio。
+  media_kit: ^1.2.6
+  media_kit_video: ^2.0.1
 
   # ⚠️ 曾声明 window_manager / tray_manager / hotkey_manager / screen_retriever /
   # launch_at_startup / path_provider，但本包 lib **一个都没 import**——实现全在

@@ -203,10 +203,17 @@ List<Override> buildProductionOverrides() {
     // 本地通知（issue #21）。漏了这一行 = 通知功能整条静默失效。
     notificationSinkProvider.overrideWithValue(LocalNotificationSink()),
     pcmAudioSourceProvider.overrideWithValue(RecordPcmAudioSource.new),
+    mediaPlaybackFactoryProvider.overrideWith((ref) {
+      final coordinator = ref.watch(mediaPlaybackCoordinatorProvider);
+      return () => MediaKitPlayback(coordinator);
+    }),
     voiceRecorderProvider.overrideWith((ref) {
-      final recorder = WakeAwareVoiceRecorder(
-        RecordVoiceRecorder(),
-        () => ref.read(voiceActivationProvider),
+      final recorder = PlaybackAwareVoiceRecorder(
+        WakeAwareVoiceRecorder(
+          RecordVoiceRecorder(),
+          () => ref.read(voiceActivationProvider),
+        ),
+        ref.watch(mediaPlaybackCoordinatorProvider),
       );
       ref.onDispose(() => unawaited(recorder.dispose()));
       return recorder;
@@ -426,6 +433,32 @@ final speechApiProvider = Provider<SpeechApi>((ref) {
 /// 默认不创建插件实例：Flutter widget test 没有原生录音 channel，惰性创建
 /// 也会在页面装配阶段触发 `MissingPluginException`。生产由
 /// [buildProductionOverrides] 注入真实录音器。
+/// 测试默认不加载原生媒体库，生产注入真正的音视频播放器。
+final mediaPlaybackFactoryProvider = Provider<MediaPlaybackFactory?>(
+  (ref) => null,
+);
+
+/// 登录态变化释放旧播放租约，防止退出后继续出声或使用旧账号资源。
+final mediaPlaybackCoordinatorProvider = Provider<MediaPlaybackCoordinator>((
+  ref,
+) {
+  ref.watch(authStateProvider);
+  VoiceActivationController? wake;
+  final coordinator = MediaPlaybackCoordinator(
+    suspendWake: () async {
+      wake = ref.read(voiceActivationProvider);
+      await wake?.pauseForManualRecording();
+    },
+    resumeWake: () async {
+      final paused = wake;
+      wake = null;
+      await paused?.resumeAfterManualRecording();
+    },
+  );
+  ref.onDispose(() => unawaited(coordinator.close()));
+  return coordinator;
+});
+
 final voiceRecorderProvider = Provider<VoiceRecorder?>((ref) => null);
 
 /// 未装配时不创建录音插件；每个登录会话有独立的采集实例。

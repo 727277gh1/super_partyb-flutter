@@ -11,6 +11,7 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_platform/spb_platform.dart';
 import 'package:spb_ui/spb_ui.dart';
 
+import 'agent_media_preview.dart';
 import 'map_spec_card.dart';
 import 'spec_ui_card.dart';
 
@@ -80,7 +81,32 @@ class AgentFilePreviewCallbacks {
     this.loadThumbnail,
     this.openExternal,
     this.openMapMarker,
+    this.loadMedia,
+    this.createMediaPlayer,
+    this.mediaFiles,
+    this.mediaUpdates,
   });
+
+  /// 媒体通过鉴权流式缓存到本地，不使用文本/图片的内存预览链路。
+  final LoadAgentMedia? loadMedia;
+  final MediaPlaybackFactory? createMediaPlayer;
+  final List<AgentFileItem> Function()? mediaFiles;
+  final Stream<List<AgentFileItem>>? mediaUpdates;
+  bool get canPlayMedia => loadMedia != null && createMediaPlayer != null;
+
+  AgentFilePreviewCallbacks withMediaFiles({
+    required List<AgentFileItem> Function() files,
+    required Stream<List<AgentFileItem>> updates,
+  }) => AgentFilePreviewCallbacks(
+    loadBytes: loadBytes,
+    loadThumbnail: loadThumbnail,
+    openExternal: openExternal,
+    openMapMarker: openMapMarker,
+    loadMedia: loadMedia,
+    createMediaPlayer: createMediaPlayer,
+    mediaFiles: files,
+    mediaUpdates: updates,
+  );
 
   /// 取原始字节（text 解码 / image 渲染共用）。
   final LoadAgentFileBytes? loadBytes;
@@ -121,7 +147,7 @@ class AgentFilePreviewCallbacks {
   ///
   /// 注意 [openMapMarker] **不计入**：它只在已经打开的预览页里用得上，
   /// 不能单独让「预览」按钮出现（否则只配了它时点预览会得到空对话框）。
-  bool get hasAny => loadBytes != null || openExternal != null;
+  bool get hasAny => loadBytes != null || openExternal != null || canPlayMedia;
 }
 
 /// 打开文件预览**页面**（按类型渲染文本 / 图片 / 外部跳转）。
@@ -188,7 +214,7 @@ Future<void> showAgentFilePreview({
       builder: (_) => _AgentFilePreviewPage(
         file: file,
         onPreview: onPreview,
-        siblings: siblings,
+        siblings: onPreview.mediaFiles?.call() ?? siblings,
       ),
       settings: const RouteSettings(name: 'agent-file-preview'),
     ),
@@ -320,6 +346,13 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
     });
   }
 
+  PlayableMediaKind? get _mediaKind => widget.onPreview.canPlayMedia
+      ? resolvePlayableMedia(
+          mimeType: f.mimeType,
+          fileName: f.relativePath.isEmpty ? f.fileName : f.relativePath,
+        )
+      : null;
+
   /// 类型判定（纯函数，同步可得）。
   FilePreviewKind get _kind {
     final kind = resolvePreviewKind(
@@ -370,7 +403,7 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
   void _startLoading() {
     final file = f;
     final kind = _kind;
-    if (kind == FilePreviewKind.external) return;
+    if (_mediaKind != null || kind == FilePreviewKind.external) return;
 
     // 图片：小图与原图**并行**发起（串行只会把总耗时变成两者之和）。
     // 取不到就退化为「转圈到原图到位」，见 [_imagePlaceholder]。
@@ -571,7 +604,12 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
     final (String kindLabel, IconData kindIcon) = switch (kind) {
       FilePreviewKind.text => ('文本', Icons.description_outlined),
       FilePreviewKind.image => ('图片', Icons.image_outlined),
-      FilePreviewKind.external => ('外部预览', Icons.open_in_new_outlined),
+      FilePreviewKind.external =>
+        _mediaKind == PlayableMediaKind.video
+            ? ('视频', Icons.movie_outlined)
+            : _mediaKind == PlayableMediaKind.audio
+            ? ('音频', Icons.graphic_eq_outlined)
+            : ('外部预览', Icons.open_in_new_outlined),
     };
 
     return Padding(
@@ -610,6 +648,16 @@ class _AgentFilePreviewPageState extends State<_AgentFilePreviewPage> {
   }
 
   Widget _body(FilePreviewKind kind) {
+    if (_mediaKind != null) {
+      return AgentMediaPreview(
+        key: ValueKey(('media', f.id, f.contentRevision)),
+        file: f,
+        load: widget.onPreview.loadMedia!,
+        createPlayer: widget.onPreview.createMediaPlayer!,
+        siblings: widget.siblings,
+        siblingUpdates: widget.onPreview.mediaUpdates,
+      );
+    }
     if (kind == FilePreviewKind.external) return _externalBody();
     return FutureBuilder<_PreviewPayload>(
       future: _loading,

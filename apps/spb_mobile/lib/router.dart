@@ -16,7 +16,8 @@ import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
-import 'package:spb_platform/spb_platform.dart' show ExternalQuickCapture;
+import 'package:spb_platform/spb_platform.dart'
+    show ExternalQuickCapture, MediaFileCache, MediaCacheLimitException;
 
 import 'providers.dart';
 
@@ -3174,6 +3175,8 @@ class _AgentFilePreviewActions {
   /// 是否重拉），故不需要缓存。
   AgentFilePreviewCallbacks callbacks() => AgentFilePreviewCallbacks(
     loadBytes: _loadAgentFileBytes,
+    loadMedia: _loadAgentMedia,
+    createMediaPlayer: ref.read(mediaPlaybackFactoryProvider),
     // 图片先出 256px 缩略图占位、原图到位后替换（两段式）。
     // 复用卡片内联那条缩略图链路，不额外发明尺寸。
     loadThumbnail: (file) => _loadAgentFileThumbnail(file),
@@ -3182,6 +3185,29 @@ class _AgentFilePreviewActions {
     // 故这里与 `openExternal` 用同一个 `url_launcher` 入口。
     openMapMarker: _openMapMarker,
   );
+
+  Future<String?> _loadAgentMedia(
+    AgentFileItem file,
+    MediaFileCache cache,
+  ) async {
+    final fileId = file.ufsFileId;
+    if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+    // 在 await 前捕获 API，退出页面后不再访问已释放的 WidgetRef。
+    final ufs = ref.read(ufsApiProvider);
+    final local = await _localAgentFilePath(
+      file,
+      agentFileDownloadEntry(file, groupId),
+    );
+    if (local != null) return local;
+    if ((file.sizeBytes ?? 0) > cache.maxBytes) {
+      throw const MediaCacheLimitException();
+    }
+    return cache.load(
+      key: '$fileId:${file.contentRevision}',
+      extension: fileExtensionOf(file.fileName),
+      download: () async => (await ufs.downloadStream(fileId)).bytes,
+    );
+  }
 
   /// 拉取 agent 文件缩略图（仅图片类）。详见桌面端同名方法。
   Future<List<int>?> _loadAgentFileThumbnail(AgentFileItem file) async {

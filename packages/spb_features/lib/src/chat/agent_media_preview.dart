@@ -1,0 +1,359 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:spb_design/spb_design.dart';
+import 'package:spb_domain/spb_domain.dart';
+import 'package:spb_platform/spb_platform.dart';
+
+/// 鉴权下载由 app 装配；缓存和原生播放只接收本地路径。
+typedef LoadAgentMedia = Future<String?> Function(
+  AgentFileItem file,
+  MediaFileCache cache,
+);
+
+/// 音视频与 TTS 共用控制条。页面只在用户打开后创建一个播放器，关闭即释放。
+class AgentMediaPreview extends StatefulWidget {
+  const AgentMediaPreview({
+    super.key,
+    required this.file,
+    required this.load,
+    required this.createPlayer,
+    this.siblings = const [],
+    this.siblingUpdates,
+  });
+  final AgentFileItem file;
+  final LoadAgentMedia load;
+  final MediaPlaybackFactory createPlayer;
+  final List<AgentFileItem> siblings;
+  final Stream<List<AgentFileItem>>? siblingUpdates;
+
+  @override
+  State<AgentMediaPreview> createState() => _AgentMediaPreviewState();
+}
+
+class _AgentMediaPreviewState extends State<AgentMediaPreview>
+    with WidgetsBindingObserver {
+  final _cache = MediaFileCache();
+  MediaPlayback? _player;
+  StreamSubscription<List<AgentFileItem>>? _updates;
+  late List<AgentFileItem> _queue;
+  int _index = 0;
+  int _epoch = 0;
+  bool _loading = true;
+  bool _foreground = true;
+  bool _opened = false;
+  bool _completionHandled = false;
+  bool _autoAdvance = true;
+  String? _error;
+  Future<void> _operations = Future.value();
+
+  AgentFileItem get _file => _queue[_index];
+  String _cacheKey(AgentFileItem file) =>
+      '${file.ufsFileId}:${file.contentRevision}';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    _queue = mediaPlaybackQueue(widget.file, widget.siblings);
+    try {
+      _player = widget.createPlayer()..addListener(_changed);
+      _updates = widget.siblingUpdates?.listen(_updateQueue);
+      unawaited(_open(0));
+    } catch (_) {
+      _loading = false;
+      _error = '无法初始化播放器，请下载文件后使用系统播放器打开';
+    }
+  }
+
+  void _updateQueue(List<AgentFileItem> files) {
+    if (!mounted) return;
+    final current = _file;
+    final updated = mediaPlaybackQueue(widget.file, files);
+    final index = updated.indexWhere((f) => f.id == current.id);
+    if (index < 0) return;
+    setState(() {
+      _queue = updated;
+      _index = index;
+    });
+    _prefetch();
+    // 新片段晚于上一段完成时到达：只在用户未暂停且前台时继续。
+    if (_player?.completed == true &&
+        _autoAdvance &&
+        _foreground &&
+        !_loading &&
+        _index + 1 < _queue.length) {
+      unawaited(_open(_index + 1));
+    }
+  }
+
+  Future<void> _serial(Future<void> Function() action) {
+    final task = _operations.then((_) => action());
+    _operations = task.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return task;
+  }
+
+  Future<void> _open(int index) async {
+    if (!mounted || index < 0 || index >= _queue.length) return;
+    final epoch = ++_epoch;
+    setState(() {
+      _index = index;
+      _loading = true;
+      _opened = false;
+      _completionHandled = true;
+      _error = null;
+    });
+    final file = _file;
+    try {
+      await _serial(() async {
+        await _player?.stop();
+      });
+      // 回收上一段后再下载，缓存始终只保留当前和下一段。
+      await _cache.retain({
+        _cacheKey(file),
+        if (index + 1 < _queue.length) _cacheKey(_queue[index + 1]),
+      });
+      final path = await widget.load(file, _cache);
+      if (!mounted || epoch != _epoch) return;
+      if (path == null) throw StateError('媒体文件不可用');
+      if (_foreground) {
+        await _serial(() async {
+          if (!mounted || epoch != _epoch || !_foreground) return;
+          await _player!.open(path);
+          if (!mounted || epoch != _epoch || !_foreground) {
+            await _player!.pause();
+            return;
+          }
+          _opened = true;
+          _completionHandled = false;
+        });
+      }
+      if (!mounted || epoch != _epoch) return;
+      setState(() => _loading = false);
+      _prefetch();
+    } catch (error) {
+      if (!mounted || epoch != _epoch) return;
+      setState(() {
+        _loading = false;
+        _error = error is MediaCacheLimitException
+            ? '媒体缓存超过 512 MiB，请下载后使用系统播放器打开'
+            : '媒体加载或播放失败，请重试或下载后打开';
+      });
+    }
+  }
+
+  void _prefetch() {
+    if (!mounted || !_foreground || _index + 1 >= _queue.length) return;
+    final next = _queue[_index + 1];
+    unawaited(
+      widget
+          .load(next, _cache)
+          .then<void>(
+            (_) {},
+            onError: (Object _, StackTrace _) {
+              /* 下一段播放时提供重试反馈。 */
+            },
+          ),
+    );
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    final player = _player!;
+    if (!_loading && player.completed && !_completionHandled) {
+      _completionHandled = true;
+      if (_autoAdvance && _foreground && _index + 1 < _queue.length) {
+        unawaited(_open(_index + 1));
+        return;
+      }
+    }
+    setState(() {});
+  }
+
+  Future<void> _command(Future<void> Function() action) async {
+    try {
+      await _serial(action);
+    } catch (_) {
+      if (mounted) setState(() => _error = '播放操作失败，请重试');
+    }
+  }
+
+  void _toggle() {
+    final player = _player;
+    if (player == null || _loading) return;
+    if (player.playing) {
+      _autoAdvance = false;
+      unawaited(_command(player.pause));
+    } else {
+      _autoAdvance = true;
+      if (!_opened || _error != null || player.error != null) {
+        unawaited(_open(_index));
+      } else {
+        unawaited(
+          _command(() async {
+            if (player.completed) await player.seek(Duration.zero);
+            _completionHandled = false;
+            await player.play();
+          }),
+        );
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) {
+      _autoAdvance = false;
+      unawaited(
+        _command(() async {
+          await _player?.pause();
+        }),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    ++_epoch;
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_updates?.cancel());
+    final player = _player;
+    player?.removeListener(_changed);
+    // 必须先关播放器，再删除正在播放的文件（Windows 不允许删除打开中的文件）。
+    unawaited(
+      _operations.then((_) async {
+        try {
+          await player?.close();
+        } finally {
+          await _cache.close();
+        }
+      }),
+    );
+    super.dispose();
+  }
+
+  static String _time(Duration value) {
+    final seconds = value.inSeconds;
+    final minutes = seconds ~/ 60;
+    return '$minutes:${(seconds % 60).toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final player = _player;
+    final error = _error ?? player?.error;
+    final video =
+        resolvePlayableMedia(
+          mimeType: _file.mimeType,
+          fileName: _file.fileName,
+        ) ==
+        PlayableMediaKind.video;
+    final duration = player?.duration ?? Duration.zero;
+    final position = player?.position ?? Duration.zero;
+    final maximum = duration.inMilliseconds.toDouble();
+    return Padding(
+      key: const ValueKey('agent-media-preview'),
+      padding: const EdgeInsets.all(SpbSpacing.lg),
+      child: Column(
+        children: [
+          Expanded(
+            child: video && player != null
+                ? player.buildVideo()
+                : const Center(child: Icon(Icons.graphic_eq, size: 72)),
+          ),
+          if (_loading || player?.buffering == true)
+            const LinearProgressIndicator(),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.all(SpbSpacing.sm),
+              child: Text(error, key: const ValueKey('media-playback-error')),
+            ),
+          Text(
+            _file.displayName.isEmpty ? _file.fileName : _file.displayName,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          if (_queue.length > 1) Text('第 ${_index + 1} / ${_queue.length} 段'),
+          Slider(
+            key: const ValueKey('media-seek'),
+            value: maximum > 0
+                ? position.inMilliseconds.toDouble().clamp(0, maximum)
+                : 0,
+            max: maximum > 0 ? maximum : 1,
+            onChanged: !_loading && _opened && maximum > 0
+                ? (value) => unawaited(
+                    _command(
+                      () => player!.seek(Duration(milliseconds: value.round())),
+                    ),
+                  )
+                : null,
+          ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 420;
+              final controls = [
+                IconButton(
+                  key: const ValueKey('media-previous'),
+                  tooltip: '上一段',
+                  onPressed: !_loading && _index > 0
+                      ? () => unawaited(_open(_index - 1))
+                      : null,
+                  icon: const Icon(Icons.skip_previous),
+                ),
+                IconButton(
+                  key: const ValueKey('media-play-pause'),
+                  tooltip: player?.playing == true ? '暂停' : '播放',
+                  onPressed: _loading || player == null ? null : _toggle,
+                  icon: Icon(
+                    player?.playing == true ? Icons.pause : Icons.play_arrow,
+                  ),
+                ),
+                IconButton(
+                  key: const ValueKey('media-next'),
+                  tooltip: '下一段',
+                  onPressed: !_loading && _index + 1 < _queue.length
+                      ? () => unawaited(_open(_index + 1))
+                      : null,
+                  icon: const Icon(Icons.skip_next),
+                ),
+                PopupMenuButton<double>(
+                  key: const ValueKey('media-rate'),
+                  tooltip: '播放速度',
+                  enabled: player != null && !_loading,
+                  onSelected: (value) =>
+                      unawaited(_command(() => player!.setRate(value))),
+                  itemBuilder: (_) => [
+                    for (final rate in [0.75, 1.0, 1.25, 1.5, 2.0])
+                      PopupMenuItem(value: rate, child: Text('$rate×')),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.all(SpbSpacing.sm),
+                    child: Text('${player?.rate ?? 1.0}×'),
+                  ),
+                ),
+              ];
+              final buttons = Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: controls,
+              );
+              final time = Text('${_time(position)} / ${_time(duration)}');
+              return compact
+                  ? Column(children: [time, buttons])
+                  : Row(children: [time, const Spacer(), buttons]);
+            },
+          ),
+          if (error != null && player != null)
+            TextButton(
+              key: const ValueKey('media-retry'),
+              onPressed: _loading ? null : () => unawaited(_open(_index)),
+              child: const Text('重试'),
+            ),
+        ],
+      ),
+    );
+  }
+}
