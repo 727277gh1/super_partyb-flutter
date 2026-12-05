@@ -264,10 +264,9 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          # 后三个与 patchelf 见 ci.yml 同名步骤的注释：插件 CMake REQUIRED +
-          # bundle_linux_deps.sh 修 RUNPATH 需要，缺任一构建/打包即失败。
+          # 插件 CMake REQUIRED；media_kit_video 链接 libmpv，运行库随 bundle 分发。
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libglu1-mesa-dev \
-            libkeybinder-3.0-dev libayatana-appindicator3-dev libsecret-1-dev patchelf
+            libkeybinder-3.0-dev libayatana-appindicator3-dev libsecret-1-dev libmpv-dev patchelf
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
@@ -312,6 +311,12 @@ jobs:
           cd apps/spb_desktop/build/linux/x64/release/bundle
           if ldd spb_desktop | grep 'not found'; then
             echo "❌ 缺动态库"; exit 1
+          fi
+          if [ ! -f lib/libmpv.so.2 ]; then
+            echo "❌ bundle 缺少 media_kit_video 运行库 libmpv.so.2"; exit 1
+          fi
+          if ldd lib/libmpv.so.2 | grep 'not found'; then
+            echo "❌ libmpv 缺少动态依赖"; exit 1
           fi
           # ⚠️ 不能写成 `if find ... -exec sh -c '... | grep -q ...' \;`：
           # find **不看** -exec 的退出码，只要遍历完就返回 0 → if 恒为真 → 恒报错

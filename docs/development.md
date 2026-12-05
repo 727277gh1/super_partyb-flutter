@@ -104,7 +104,7 @@ bash tools/bundle_linux_deps.sh
 
 | 平台 | 本机可构建 | 调试构建环境 | 备注 |
 |---|---|---|---|
-| Linux | ✅ | 本地 / CI 调试 | 需 GTK 开发库 + `bundle_linux_deps.sh` |
+| Linux | ✅ | 本地 / CI 调试 | 需 GTK、`libmpv-dev` + `bundle_linux_deps.sh` |
 | Android | ✅ | 本地 / CI 调试 | **模拟器不可用**（无 `/dev/kvm`），回归与验签一律走 CI，依据见上方环境限制 |
 | Windows | ❌ | GitHub `windows-2022` | 无代码签名（运行弹 SmartScreen） |
 | macOS | ❌ | GitHub `macos-15`（**仅 tag**，10× 计费） | 未公证（首开需绕过 Gatekeeper） |

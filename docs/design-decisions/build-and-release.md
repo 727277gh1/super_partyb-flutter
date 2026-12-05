@@ -1007,7 +1007,10 @@ sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev libglu1-mesa-de
 sudo apt install libkeybinder-3.0-dev          # hotkey_manager
 sudo apt install libayatana-appindicator3-dev  # tray_manager
 sudo apt install libsecret-1-dev               # flutter_secure_storage
+sudo apt install libmpv-dev                     # media_kit_video（链接 libmpv）
 ```
+
+**`libmpv-dev` 也不是可省的编译依赖**：`media_kit_video` 用 `pkg-config` 链接 mpv；分发脚本把 `libmpv.so.2` 及其 codec 等非系统传递依赖复制到 bundle，并清理构建机 RUNPATH。GTK、图形驱动和基础 C/C++ 运行库仍由目标发行版提供；打包时检查媒体引擎与插件的依赖，缺库即失败。
 
 **`libkeybinder-3.0-dev` 不是默认安装项**，缺它时报：
 
