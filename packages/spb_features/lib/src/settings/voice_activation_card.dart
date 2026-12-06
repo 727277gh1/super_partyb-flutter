@@ -39,6 +39,14 @@ class VoiceActivationSettingsCard extends StatelessWidget {
                             '回到前台后需要重新开启。',
                   key: const ValueKey('voice-foreground-help'),
                 ),
+                const SizedBox(height: 8),
+                // 两个快捷入口都落在主 Activity 的输入页上，不经过唤醒词；
+                // 不写在这里的话用户只能靠“碰巧发现”长按图标。
+                const Text(
+                  '长按应用图标选「语音输入」，或把桌面小组件「语音输入」放到桌面，'
+                  '可以跳过唤醒词直接录一条指令；两种入口同样要求应用在前台。',
+                  key: ValueKey('voice-entry-help'),
+                ),
               ],
               const SizedBox(height: 8),
               Text('已录制 $count / 5 个模板（至少需要 3 个）'),

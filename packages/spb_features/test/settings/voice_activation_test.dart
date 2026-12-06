@@ -110,6 +110,8 @@ void main() {
           .value,
       isTrue,
     );
+    // 快捷入口的说明只对移动端有意义：桌面端没有长按图标/桌面小组件。
+    expect(find.byKey(const ValueKey('voice-entry-help')), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     activation.dispose();
   });
@@ -131,6 +133,7 @@ void main() {
       findsNothing,
     );
     expect(find.byKey(const ValueKey('voice-foreground-help')), findsNothing);
+    expect(find.byKey(const ValueKey('voice-entry-help')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     activation.dispose();
   });
