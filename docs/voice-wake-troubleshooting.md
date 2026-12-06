@@ -8,7 +8,11 @@
 
 1. 用当前麦克风录制同一句 0.4～3 秒短语至少 3 遍。每次录完模板后监听是关闭的，
    需要手动打开「监听唤醒词」。换设备后建议重新录制。
-2. Android/iOS 保持应用在前台。锁屏或切到后台会关闭监听；回来后必须重新开启。
+2. Android/iOS 保持应用在前台。锁屏或切到后台会关闭监听；回来后默认需要重新开启，
+   只有显式打开「回到前台自动恢复监听」才会在回到前台时自动重开麦克风（默认关，
+   仍不会在后台录音）。
+3. 也可以长按应用图标用「语音输入」快捷方式跳过唤醒词直接录一条指令；它同样
+   要求应用在前台。
 3. 展开「唤醒排查」，先安静几秒，再用正常音量说唤醒词，说完正常停顿，不需要拖长尾音。
    面板每 500 ms 刷新一次，折叠或离开页面即停止定时刷新。
 4. 失败后点「复制诊断」。这是主动复制到系统剪贴板，不会自动上传；提供报告时另附
@@ -18,7 +22,7 @@
 
 | 现象 | 含义与操作 |
 |---|---|
-| `off` / 监听开关为 false | 尚未开启，或后台切换、用户停止、设备异常已经关闭；先看最近事件，再手动开启 |
+| `off` / 监听开关为 false | 尚未开启，或后台切换、用户停止、设备异常已经关闭；先看最近事件，再手动开启（若已开「回到前台自动恢复监听」则只需回到应用） |
 | `paused` | 普通录音或媒体播放占用麦克风；结束录音/暂停播放后应恢复，用户主动关闭则不会恢复 |
 | 音频包增加但有效帧不增加 | 可能只有空包或碎片字节；完整一帧为 640 字节/20 ms，超过 5 秒没有完整帧会停止并提示（每 2 秒检查一次） |
 | 有效帧持续增加，全零帧也持续增加 | 采集流存在但样本全零；可能是真实静音，也可能被系统麦克风隐私开关静音或输入路由异常，不能只凭全零判故障 |
@@ -47,6 +51,8 @@
 - 播放损坏媒体或发生异步解码错误，应在停止出声后交还唤醒占用；迟到错误不影响新播放器或手动录音。
 - 刷新同账号身份不应让监听开关自行关闭；登出、切换账号仍必须停止旧采集。
 - 切后台、锁屏、回前台的行为保持前台模式边界；本次修复不增加后台常驻服务。
+  快捷方式与「回前台自动恢复监听」也不改变该边界，取舍见
+  [后台语音入口评估](design-decisions/voice-wake-background-options.md)。
 
 ## 本地自动验证
 
@@ -55,6 +61,7 @@
 (cd packages/spb_platform && flutter test test/voice_activation_test.dart test/record_pcm_audio_source_test.dart test/media_playback_coordinator_test.dart)
 (cd packages/spb_features && flutter test test/settings/voice_activation_test.dart)
 (cd apps/spb_mobile && flutter test test/voice_activation_test.dart test/voice_activation_wiring_test.dart)
+(cd apps/spb_mobile && flutter test test/auth_deeplink_test.dart test/android_shortcut_test.dart)
 (cd apps/spb_desktop && flutter test test/voice_activation_wiring_test.dart)
 ```
 

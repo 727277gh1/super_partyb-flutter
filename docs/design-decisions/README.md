@@ -25,6 +25,7 @@
 | [产品边界与可运维性](runtime-and-ops.md) | `runtime-and-ops.md` | §6.9 §6.12 §6.20 §6.49 §6.57 §6.99 §6.102 §6.109 §6.111 |
 | [性能与内存](performance.md) | `performance.md` | §6.47 §6.59 §6.60 §6.72 §6.73 §6.74 §6.96 |
 | [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122（设计提案：MVP 调用链、安全底线、环境发现与待决问题；尚未实现） |
+| [后台语音入口评估](voice-wake-background-options.md) | `voice-wake-background-options.md` | 平台硬约束（前台服务类型、系统级热词、媒体键）、快捷方式与回前台恢复的已落地范围，以及后台常驻监听的决策清单（评估，非既有能力） |
 
 ## 全部小节
 
