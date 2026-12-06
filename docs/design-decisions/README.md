@@ -24,7 +24,7 @@
 | [构建、分发与发布](build-and-release.md) | `build-and-release.md` | §6.29 §6.30 §6.31 §6.33 §6.61 §6.87 §6.93 §6.101 §7 §8 |
 | [产品边界与可运维性](runtime-and-ops.md) | `runtime-and-ops.md` | §6.9 §6.12 §6.20 §6.49 §6.57 §6.99 §6.102 §6.109 §6.111 |
 | [性能与内存](performance.md) | `performance.md` | §6.47 §6.59 §6.60 §6.72 §6.73 §6.74 §6.96 |
-| [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122（设计提案：MVP 调用链、安全底线、环境发现与待决问题；客户端应用命令不属于设备桥接；仅客户端判定内核已落地，通道与授权界面未实现） |
+| [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122（PartyB 技能→平台调用→客户端执行→回执原 turn 的候选闭环与实现阶段；客户端判定内核已落地，服务端通道、授权 UI 与端到端联调未完成） |
 | [后台语音入口评估](voice-wake-background-options.md) | `voice-wake-background-options.md` | 平台硬约束（前台服务类型、系统级热词、媒体键）、快捷方式与回前台恢复的已落地范围，以及后台常驻监听的决策清单（评估，非既有能力） |
 
 ## 全部小节
@@ -150,4 +150,4 @@
 | §6.119 | 模态载体与动效策略（#132）：桌面 dialog / 移动 sheet 判据走主题注入、`popped` ≠ `completed` 的退场时序更正、`SpbMotion`（`animateTo` 不接受零时长故改用 `jumpTo`）、copyFeedback/超时/防抖不归零、按帧采样验证「瞬时到达 vs 仍在途中」（2026-11） | [`ui.md`](ui.md) |
 | §6.120 | 两端工作概览首页，复用对话列表、待确认查询与按工作加载的交付物 | [`architecture.md`](architecture.md#6120-两端工作概览首页) |
 | §6.121 | 桌面与移动端录音模板唤醒：本地 MFCC/DTW、后端 ASR 回填草稿、已实现的首批语音命令闭集（打开设置/返回/重录/取消）及后续优化 | [`platform.md`](platform.md#6121-桌面录音模板唤醒本地-mfccdtw后端-asr-回填草稿) · [后续优化](platform.md#后续优化先验证当前实现暂不替换模型) |
-| §6.122 | 本地能力与 pigo 技能桥接提案：候选前台只读闭环、跨项目契约、安全/可见性待决项与分发信誉约束；客户端语音命令不属于设备桥接；客户端判定内核（闭集、校验、去重、结论语义）已实现，通道与授权界面未实现（2026-12） | [`local-capabilities.md`](local-capabilities.md) |
+| §6.122 | 本地能力与 pigo 技能桥接：PartyB 配置技能发起结构化设备调用、客户端领取/确认/执行并回执原 turn 的候选闭环；安全/可见性边界、端到端阶段计划；客户端判定内核已实现，真实通道未完成（2026-12） | [`local-capabilities.md`](local-capabilities.md) |
