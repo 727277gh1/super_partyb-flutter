@@ -7,3 +7,4 @@ library;
 
 export 'overlay_quick_capture_page.dart';
 export 'quick_capture_page.dart';
+export 'voice_command.dart';

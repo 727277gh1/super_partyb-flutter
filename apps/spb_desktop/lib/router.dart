@@ -3421,6 +3421,14 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       fillController: fill,
       fillMode: host?.quickCaptureFillMode,
       voiceActivation: ref.watch(voiceActivationProvider),
+      // 桌面端是**单窗口**：`showWindow(settings)` 会把当前路由换成 `/settings`
+      // 并还原窗口形态，悬浮窗里的草稿随之消失（即 `settingsDiscardsDraft`
+      // 保持默认的 true，页面会先弹确认框）。
+      onOpenSettings: () async {
+        await ref
+            .read(desktopCapabilitiesProvider)
+            .showWindow(WindowRole.settings);
+      },
       submit: ({required input, required attachments, onUploadProgress}) =>
           useCase.submit(
             input: input,

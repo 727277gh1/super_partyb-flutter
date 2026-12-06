@@ -10,6 +10,7 @@ import 'package:spb_platform/spb_platform.dart';
 import 'package:spb_ui/spb_ui.dart';
 
 import '../settings/voice_activation_card.dart';
+import 'voice_command.dart';
 
 /// 全局悬浮输入窗（overlay quick capture）的提交回调。
 ///
@@ -103,6 +104,8 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.initialFiles = const [],
     this.initialError,
     this.voiceActivation,
+    this.onOpenSettings,
+    this.settingsDiscardsDraft = true,
     this.fillController,
     this.fillMode,
   });
@@ -111,6 +114,26 @@ class OverlayQuickCapturePage extends StatefulWidget {
   final QuickCaptureFillController? fillController;
   final ValueNotifier<bool>? fillMode;
   final VoiceActivationController? voiceActivation;
+
+  /// 打开设置页。null 表示本宿主没有设置页可达（如临时分享 engine）。
+  ///
+  /// ## 为什么导航回调由宿主注入，而不是页面自己 `context.go('/settings')`
+  ///
+  /// 两端到设置页的方式不同（桌面端单窗口替换路由并把窗口从悬浮形态还原；
+  /// 移动端在栈上压一层），而这层差别属于装配层。`spb_features` 不依赖
+  /// `GoRouter` 也不认路由常量，页面只表达意图「用户要去设置」。
+  final Future<void> Function()? onOpenSettings;
+
+  /// 打开设置是否会让本页（以及其中的草稿）消失。
+  ///
+  /// ## 为什么默认是 `true`（会丢）
+  ///
+  /// 默认值必须是**安全**的那一侧：宿主忘了声明时，页面会先弹「丢弃这次的
+  /// 输入？」确认框，用户至少有机会取消；反过来（默认 `false`）在单窗口
+  /// 宿主上就会静默吞掉刚打的字，而那正是本页最不可接受的失败。
+  ///
+  /// 移动端压栈打开设置、本页仍在栈上，故显式传 `false`。
+  final bool settingsDiscardsDraft;
 
   final String initialText;
   final List<DroppedFile> initialFiles;
@@ -219,6 +242,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 上传进度（已完成数 / 总数）。null 表示当前不在上传阶段。
   (int, int)? _uploadProgress;
 
+  /// 是否处于**一次性**语音命令模式。
+  ///
+  /// ## 为什么必须有这个开关（而不是看文本里有没有「打开设置」）
+  ///
+  /// 唤醒词默认是听写：用户说「打开设置并把标题改成…」时，这句话是正文。
+  /// 若把命令识别放在听写路径上，任何包含命令词的句子都会被当成命令，那是
+  /// 不可接受的误判（且不可撤销）。所以命令只在用户**显式**进入本模式后才被
+  /// 识别，且只处理一条：执行完成即退出（见 `_dispatchVoiceCommand`）。
+  bool _commandMode = false;
+
   @override
   void initState() {
     super.initState();
@@ -285,21 +318,151 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       if (!mounted) return;
       final voice = widget.voiceActivation;
       final text = voice?.transcript;
+      if (text != null && text.isNotEmpty && _commandMode) {
+        // 命令模式只处理转写，不把命令词当正文追加。
+        _dispatchVoiceCommand(voice!, text);
+        return;
+      }
       if (!_busy && !_fillBusy && text != null && text.isNotEmpty) {
-        final previous = _controller.text;
-        final separator = previous.isEmpty || previous.endsWith('\n')
-            ? ''
-            : '\n';
-        _controller.value = TextEditingValue(
-          text: '$previous$separator$text',
-          selection: TextSelection.collapsed(
-            offset: previous.length + separator.length + text.length,
-          ),
-        );
+        _appendVoiceText(text);
         voice!.acknowledgeTranscript(voice.transcriptRevision);
       }
       setState(() {});
     });
+  }
+
+  /// 进入命令模式并开麦录一条。
+  ///
+  /// ## 为什么必须先退出听写才能进入
+  ///
+  /// 采集会话是**唯一**的（见 `VoiceActivationController` 的设备互斥）：正在
+  /// 录音或转写时再开一次只会被前置条件静默忽略，用户看到的是「按了没
+  /// 反应」。故先给一条可见提示，而不是假装开了。
+  Future<void> _startCommandMode() async {
+    final voice = widget.voiceActivation;
+    if (voice == null) {
+      setState(() => _hint = const Hint('当前入口不支持语音命令', HintKind.warn));
+      return;
+    }
+    if (_busy || _fillBusy) {
+      setState(() => _hint = const Hint('正在发送，请稍候…', HintKind.info));
+      return;
+    }
+    if (voice.busy) {
+      setState(() => _hint = const Hint('正在录音或转写，请先结束本次输入', HintKind.warn));
+      return;
+    }
+
+    setState(() {
+      _commandMode = true;
+      _hint = null;
+    });
+
+    // 打字光标要收起来：命令模式下用户要说话，不是继续敲字；否则麦克风
+    // 采集与键盘同时活跃，用户也不知道该用哪个。
+    _focusNode.unfocus();
+
+    await voice.startVoiceCommand();
+    if (!mounted || !_commandMode) return;
+    // 开麦失败（权限被拒 / 设备被占 / 后台）时 `startVoiceCommand` 不抛异常，
+    // 只能从相位看出来。不退出去的话，用户会停留在一个没有麦克风的
+    // 「命令模式」里，以为自己在说话。
+    if (voice.phase == VoiceActivationPhase.error) {
+      setState(() {
+        _commandMode = false;
+        _hint = Hint(voice.error ?? '无法开始语音命令录音', HintKind.warn);
+      });
+    }
+  }
+
+  /// 退出命令模式（不触碰草稿，也不执行命令）。
+  void _exitCommandMode([String? message]) {
+    final voice = widget.voiceActivation;
+    if (voice?.phase == VoiceActivationPhase.recording ||
+        voice?.canRetry == true) {
+      voice!.cancelRecording();
+    }
+    if (!mounted) return;
+    setState(() {
+      _commandMode = false;
+      _hint = message == null ? null : Hint(message, HintKind.info);
+    });
+  }
+
+  /// 把一条**转写**结果分派到命令；不发起任何未列入闭集的动作。
+  ///
+  /// ## 为什么先 `acknowledgeTranscript`
+  ///
+  /// 转写结果是控制器的广播状态，任何监听者都可能触发重入（本页在 `build`
+  /// 里也会调 `_onVoiceChanged`）。不先消费就会出现「一个命令执行两次」；
+  /// 而重复执行在这里意味着重复跳页、重复弹确认框。
+  void _dispatchVoiceCommand(VoiceActivationController voice, String text) {
+    final result = matchVoiceCommand(text);
+    voice.acknowledgeTranscript(voice.transcriptRevision);
+
+    final command = result.command;
+    if (command == null) {
+      // 没识别到命令时**不能装作成功**：把文本当草稿保留（用户还能改字再发），
+      // 并说明为何没有动作。若直接丢弃，用户说了一句长话却发现输入框是空的。
+      _appendVoiceText(text);
+      setState(() {
+        _commandMode = false;
+        _hint = Hint(
+          result.ambiguous ? '这条语音可能对应多个命令，已作为草稿保留' : '没有识别到可用命令，已作为草稿保留',
+          HintKind.info,
+        );
+      });
+      return;
+    }
+
+    switch (command) {
+      case VoiceCommand.openSettings:
+        unawaited(_openSettingsFromVoice());
+      case VoiceCommand.goBack:
+        setState(() => _commandMode = false);
+        // 复用系统返回键的同一套语义（有草稿时弹框确认）。
+        unawaited(_handleSystemBack());
+      case VoiceCommand.rerecord:
+        // 重录只是再开一条，不清草稿、也不退出命令模式。
+        unawaited(_startCommandMode());
+      case VoiceCommand.cancel:
+        _exitCommandMode('已取消语音命令');
+    }
+  }
+
+  /// 命令模式下的「打开设置」。
+  ///
+  /// 草稿保护由本页负责（宿主看不到草稿）：当宿主声明「打开设置会离开本页」
+  /// 时，有草稿先确认。这是本页与 `_handleSystemBack` 共用的那一个确认框。
+  Future<void> _openSettingsFromVoice() async {
+    setState(() => _commandMode = false);
+    final open = widget.onOpenSettings;
+    if (open == null) {
+      setState(() => _hint = const Hint('当前入口没有可打开的设置页', HintKind.warn));
+      return;
+    }
+    if (widget.settingsDiscardsDraft && (_hasDraft || _hasPendingVoice)) {
+      final discard = await _confirmDiscard();
+      if (!discard || !mounted) return;
+    }
+    if (!mounted) return;
+    setState(() => _hint = null);
+    await open();
+  }
+
+  /// 把转写文本追加到草稿（听写与「命令未命中」两个路径共用）。
+  ///
+  /// 提取成方法而不是两处各写一遍：分隔规则（空草稿不加换行、非空加一个）
+  /// 若在两条路径上不一致，同一句话在不同入口会得到不同的拼接结果。
+  void _appendVoiceText(String text) {
+    final previous = _controller.text;
+    final separator = previous.isEmpty || previous.endsWith('\n') ? '' : '\n';
+    _controller.value = TextEditingValue(
+      text: '$previous$separator$text',
+      selection: TextSelection.collapsed(
+        offset: previous.length + separator.length + text.length,
+      ),
+    );
   }
 
   @override
@@ -325,6 +488,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       widget.hintText ??
       (_fillMode
           ? '描述要填入的内容…'
+          : _commandMode
+          ? '正在听语音命令…'
           : (widget.dragDrop.isSupported ? '说点什么…（可拖入文件）' : '说点什么…'));
 
   /// 是否有未提交的内容（文本或附件）。
@@ -337,7 +502,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   bool get _hasPendingVoice {
     final voice = widget.voiceActivation;
-    return voice?.phase == VoiceActivationPhase.recording ||
+    return _commandMode ||
+        voice?.phase == VoiceActivationPhase.recording ||
         voice?.phase == VoiceActivationPhase.transcribing ||
         voice?.canRetry == true ||
         voice?.transcript != null;
@@ -481,6 +647,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     }
     // 提交中不允许取消：请求已发出，关窗不会撤销它，反而让用户以为没提交。
     if (_busy) return;
+    // 命令模式优先单步退出：Esc/取消 在命令模式下首先意味着「这条命令不执行」。
+    // 不能让它一路走到下面的「清空草稿」——用户明明只是在试用语音命令，
+    // 却把刚打的正文一起弄丢了。
+    if (_commandMode) {
+      _exitCommandMode('已取消语音命令');
+      return;
+    }
     final voice = widget.voiceActivation;
     if (voice?.phase == VoiceActivationPhase.recording ||
         voice?.canRetry == true) {
@@ -619,6 +792,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 桌面端则要**先退出悬浮窗形态**再导航——那条逻辑在装配层，本页看不见。
   /// 本页只负责「用户要关」，怎么关由宿主决定（与「取消」按钮同一出口）。
   void _close() {
+    _commandMode = false;
     if (_hasPendingVoice) {
       // 返回意味着丢弃本次语音；停止使在途 ASR 失效，不能离页后再回填。
       unawaited(widget.voiceActivation?.stop());
@@ -793,10 +967,27 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
                   label: const Text('复制回复'),
                 ),
               ],
-              if (widget.voiceActivation != null &&
-                  widget.voiceActivation!.phase !=
-                      VoiceActivationPhase.off) ...[
-                VoiceActivationControls(controller: widget.voiceActivation!),
+              if (widget.voiceActivation != null) ...[
+                if (widget.voiceActivation!.phase != VoiceActivationPhase.off)
+                  VoiceActivationControls(controller: widget.voiceActivation!),
+                // 命令入口常驻（即使未开启监听）：快捷入口本来就不需要唤醒词，
+                // 语音命令也一样。`VoiceActivationControls` 在 `off` 相位下不
+                // 展示，若把按钮挤在它里，没开监听时就永远找不到入口。
+                TextButton.icon(
+                  key: const ValueKey('overlay-voice-command'),
+                  onPressed: _busy || _fillBusy
+                      ? null
+                      : (_commandMode
+                            ? () => _exitCommandMode()
+                            : _startCommandMode),
+                  icon: Icon(
+                    _commandMode
+                        ? Icons.close
+                        : Icons.record_voice_over_outlined,
+                    size: 18,
+                  ),
+                  label: Text(_commandMode ? '退出命令模式' : '语音命令'),
+                ),
                 const SizedBox(height: SpbSpacing.sm),
               ],
               if (_attachments.isNotEmpty) _buildAttachmentList(scheme),
@@ -911,6 +1102,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   Widget _buildStatusLine(ColorScheme scheme, TextTheme textTheme) {
     if (_hint != null) return HintLine(hint: _hint!);
+
+    // 命令模式优先于其他「无状态可显示」的兵底文案：用户此时最需要知道
+    // 「现在说的是命令，不是正文」以及能说什么。
+    if (_commandMode) {
+      return Text(
+        '命令模式：说“打开设置”“返回”“重录”“取消”',
+        style: SpbType.listMeta(textTheme)?.copyWith(color: scheme.primary),
+      );
+    }
 
     final progress = _uploadProgress;
     if (progress != null && progress.$2 > 0 && progress.$1 < progress.$2) {
