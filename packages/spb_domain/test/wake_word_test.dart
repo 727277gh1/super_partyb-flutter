@@ -73,6 +73,39 @@ void main() {
     );
   });
 
+  test('短模板每一帧的终点均可命中，距离即使未过阈值也可诊断', () {
+    final mfcc = WakeWordMfcc();
+    final frames = List.generate(20, (frame) {
+      final frequency = 200 + 3300 * frame / 20;
+      return mfcc.extract(
+        List.generate(
+          320,
+          (i) =>
+              .2 *
+              math.sin(2 * math.pi * frequency * (frame * 320 + i) / 16000),
+        ),
+      );
+    });
+    final matcher = WakeWordMatcher([WakeWordTemplate(frames)]);
+    final quiet = mfcc.extract(List.filled(320, 0));
+    for (var offset = 0; offset < 5; offset++) {
+      matcher.reset();
+      expect(matcher.lastDistance, double.infinity);
+      for (var i = 0; i < offset; i++) {
+        matcher.add(quiet, threshold: 1e-10);
+      }
+      WakeWordMatch? last;
+      for (final frame in frames) {
+        last = matcher.add(frame, threshold: 1e-10);
+      }
+      expect(last, isNotNull, reason: '终点不能受 100 ms 取样栅格限制');
+      expect(last!.endFrame, 20 + offset);
+      expect(matcher.lastDistance, closeTo(0, 1e-10));
+      expect(matcher.add(quiet, threshold: -1), isNull);
+      expect(matcher.lastDistance.isFinite, isTrue);
+    }
+  });
+
   test('重置后旧模板匹配状态不触发；模板 JSON 拒绝损坏与未知版本', () {
     final template = WakeWordTemplate(phrase(WakeWordMfcc()));
     final restored = WakeWordTemplate.fromJson(template.toJson());

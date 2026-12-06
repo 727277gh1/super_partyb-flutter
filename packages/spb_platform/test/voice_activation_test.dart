@@ -72,9 +72,31 @@ Uint8List encode(List<double> samples) {
 List<Uint8List> silence(int frames) =>
     List.generate(frames, (_) => Uint8List(640));
 
-String templatesJson() {
+List<Uint8List> shortPhrase() => List.generate(20, (frame) {
+  final frequency = 200 + 3300 * frame / 20;
+  return encode(
+    List.generate(320, (i) {
+      final t = (frame * 320 + i) / 16000;
+      return .2 * math.sin(2 * math.pi * frequency * t) +
+          .08 * math.sin(2 * math.pi * frequency * 1.8 * t);
+    }),
+  );
+});
+
+List<Uint8List> gain(List<Uint8List> frames, double value) =>
+    frames.map((bytes) {
+      final data = ByteData.sublistView(bytes);
+      return encode(
+        List.generate(
+          320,
+          (i) => data.getInt16(i * 2, Endian.little) / 32768 * value,
+        ),
+      );
+    }).toList();
+
+String templatesJson([List<Uint8List>? frames]) {
   final mfcc = WakeWordMfcc();
-  final features = phrase().map((bytes) {
+  final features = (frames ?? phrase()).map((bytes) {
     final data = ByteData.sublistView(bytes);
     return mfcc.extract(
       List.generate(320, (i) => data.getInt16(i * 2, Endian.little) / 32768),
@@ -148,11 +170,144 @@ void main() {
     controller.setThreshold(0.03);
     source.feed(silence(10));
     source.feed(phrase(), oddChunks: true);
-    // 模板末尾保持一小段同音，覆盖二次连续命中的确认窗口。
-    source.feed(phrase().skip(40).toList());
     expect(wakes, 1);
     expect(controller.phase, VoiceActivationPhase.recording);
   }
+
+  test('400 ms 模板说完就停顿，各音频对齐位置均唤醒一次', () async {
+    final raw = shortPhrase();
+    saved = templatesJson(raw);
+    for (var offset = 0; offset < 5; offset++) {
+      await controller.setEnabled(true);
+      source.feed(silence(10 + offset));
+      source.feed(raw, oddChunks: true);
+      source.feed(silence(20));
+      expect(wakes, offset + 1, reason: '不能要求用户拖长尾音或对齐 100 ms 栅格');
+      expect(controller.phase, VoiceActivationPhase.recording);
+      await controller.stop();
+    }
+    expect(uploads, isEmpty);
+  });
+
+  test('低噪声不会把轻声永久吞入噪声估计，默认阈值即可唤醒', () async {
+    for (final threshold in [.06, .14]) {
+      await controller.setEnabled(true);
+      controller.setThreshold(threshold);
+      source.feed(List.filled(250, gain([phrase().first], .045).first));
+      expect(wakes, threshold == .06 ? 0 : 1, reason: '环境声本身不能唤醒');
+      source.feed(gain(phrase(), .1));
+      expect(wakes, threshold == .06 ? 1 : 2);
+      expect(
+        controller.diagnosticSnapshot().energyThreshold,
+        lessThanOrEqualTo(.012),
+      );
+      await controller.stop();
+    }
+    expect(uploads, isEmpty);
+  });
+
+  test('重复开启与无配对的恢复不会重开麦克风或丢弃待消费草稿', () async {
+    await wake();
+    source.feed(phrase());
+    source.feed(silence(65));
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.review);
+    final text = controller.transcript;
+    await controller.setEnabled(true);
+    await controller.resumeAfterManualRecording();
+    expect(source.starts, 1);
+    expect(controller.phase, VoiceActivationPhase.review);
+    expect(controller.transcript, text);
+  });
+
+  test('空包和不足一帧的字节不能绕过无音频检查', () async {
+    controller.dispose();
+    source = FakePcmSource();
+    var now = DateTime(2026);
+    controller = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => saved,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+      now: () => now,
+    );
+    await controller.setEnabled(true);
+    for (var i = 0; i < 3; i++) {
+      source.stream!.add(Uint8List(0));
+      source.stream!.add(Uint8List.fromList([1]));
+      now = now.add(const Duration(seconds: 2));
+    }
+    // 用注入的时钟推进超时，只需等待一次真实的健康检查，避免
+    // widget test 跨 zone 的设备 Future 影响状态关闭的完成顺序。
+    await Future<void>.delayed(const Duration(milliseconds: 2100));
+    expect(
+      controller.phase,
+      VoiceActivationPhase.error,
+      reason: controller.diagnosticSnapshot().report,
+    );
+    expect(controller.enabled, isFalse);
+    expect(source.active, isFalse);
+    final diagnostic = controller.diagnosticSnapshot();
+    expect(diagnostic.validFrames, 0);
+    expect(diagnostic.emptyPackets, 3);
+    expect(diagnostic.lastFrameAgeMs, isNull);
+  });
+
+  test('诊断仅输出数值与固定状态，不泄漏模板、转写或原生错误', () async {
+    await wake();
+    final diagnostic = controller.diagnosticSnapshot();
+    expect(diagnostic.validFrames, greaterThan(0));
+    expect(diagnostic.wakes, 1);
+    expect(diagnostic.bestDistance, isNotNull);
+    expect(diagnostic.events.length, lessThanOrEqualTo(16));
+    source.feed(phrase());
+    source.feed(silence(65));
+    await flush();
+    final text = controller.transcript!;
+    final report = controller.diagnosticSnapshot().report;
+    expect(report, isNot(contains(text)));
+    expect(report, isNot(contains(saved!)));
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    source.stream!.addError(StateError('private-native-path-and-user-content'));
+    await flush();
+    expect(
+      controller.diagnosticSnapshot().report,
+      isNot(contains('private-native-path-and-user-content')),
+    );
+  });
+
+  testWidgets('诊断最多每 500 ms 刷新且不通知业务监听器，退出后停止刷新', (tester) async {
+    var businessUpdates = 0;
+    var diagnosticUpdates = 0;
+    controller.addListener(() => businessUpdates++);
+    controller.diagnostics.addListener(() => diagnosticUpdates++);
+    controller.setDiagnosticsEnabled(true);
+    final initial = diagnosticUpdates;
+    await tester.pump(const Duration(milliseconds: 499));
+    expect(diagnosticUpdates, initial);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(diagnosticUpdates, initial + 1);
+    expect(businessUpdates, 0);
+    controller.setDiagnosticsEnabled(false);
+    final stopped = diagnosticUpdates;
+    await tester.pump(const Duration(seconds: 2));
+    expect(diagnosticUpdates, stopped);
+  });
+
+  test('重置噪声只在监听时生效，不清除模板或影响指令录音', () async {
+    await controller.setEnabled(true);
+    source.feed(List.filled(250, gain([phrase().first], .045).first));
+    expect(controller.diagnosticSnapshot().noiseFloor, greaterThan(.002));
+    controller.resetNoiseEstimate();
+    expect(controller.diagnosticSnapshot().noiseFloor, .002);
+    expect(source.starts, 1);
+    expect(controller.templates, hasLength(3));
+    source.feed(phrase());
+    expect(wakes, 1);
+    controller.resetNoiseEstimate();
+    expect(controller.phase, VoiceActivationPhase.recording);
+  });
 
   test('载入模板不打开麦克风，待机与反序短语不上传', () async {
     await controller.initialize();

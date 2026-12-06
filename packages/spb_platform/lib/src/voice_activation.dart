@@ -8,7 +8,10 @@ import 'package:flutter/foundation.dart';
 import 'package:record/record.dart';
 import 'package:spb_domain/spb_domain.dart';
 
+import 'voice_activation_diagnostics.dart';
 import 'voice_recorder.dart';
+
+export 'voice_activation_diagnostics.dart';
 
 /// PCM16 little-endian、16 kHz、单声道；可注入文件流或假设备做无头验证。
 abstract interface class PcmAudioSource {
@@ -17,8 +20,20 @@ abstract interface class PcmAudioSource {
   Future<void> dispose();
 }
 
-class RecordPcmAudioSource implements PcmAudioSource {
+/// 可选的设备事件通道，文件流和现有假设备无需实现。
+enum PcmAudioSourceEvent { interrupted, stopped, unsupportedFormat }
+
+abstract interface class PcmAudioEventSource {
+  Stream<PcmAudioSourceEvent> get events;
+}
+
+class RecordPcmAudioSource implements PcmAudioSource, PcmAudioEventSource {
   AudioRecorder? _recorder;
+  StreamSubscription<RecordState>? _states;
+  final _events = StreamController<PcmAudioSourceEvent>.broadcast();
+
+  @override
+  Stream<PcmAudioSourceEvent> get events => _events.stream;
 
   @override
   Future<Stream<Uint8List>> start() async {
@@ -26,6 +41,20 @@ class RecordPcmAudioSource implements PcmAudioSource {
     if (!await recorder.hasPermission()) {
       throw const VoicePermissionDeniedException();
     }
+    await _states?.cancel();
+    _states = recorder.onStateChanged().listen((state) {
+      if (state == RecordState.pause) {
+        _events.add(PcmAudioSourceEvent.interrupted);
+      } else if (state == RecordState.stop) {
+        _events.add(PcmAudioSourceEvent.stopped);
+      }
+    }, onError: (Object _) => _events.add(PcmAudioSourceEvent.stopped));
+    await recorder.setOnConfigChanged((config) {
+      if (config.sampleRate != WakeWordMfcc.sampleRate ||
+          config.numChannels != 1) {
+        _events.add(PcmAudioSourceEvent.unsupportedFormat);
+      }
+    });
     return recorder.startStream(
       const RecordConfig(
         encoder: AudioEncoder.pcm16bits,
@@ -40,12 +69,18 @@ class RecordPcmAudioSource implements PcmAudioSource {
 
   @override
   Future<void> stop() async {
+    await _states?.cancel();
+    _states = null;
+    await _recorder?.setOnConfigChanged(null);
     await _recorder?.stop();
   }
 
   @override
   Future<void> dispose() async {
+    await _states?.cancel();
+    _states = null;
     await _recorder?.dispose();
+    await _events.close();
   }
 }
 
@@ -71,7 +106,10 @@ class VoiceActivationController extends ChangeNotifier {
     required this.transcribe,
     required this.onWake,
     this.foregroundOnly = false,
-  });
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
+
+  final DateTime Function() _now;
 
   final PcmAudioSource source;
   final Future<String?> Function() loadTemplates;
@@ -88,6 +126,7 @@ class VoiceActivationController extends ChangeNotifier {
     if (_disposed || _foreground == value) return;
     _foreground = value;
     if (!value) {
+      _diagnosticEvent('应用进入后台，停止采集');
       await stop();
     } else {
       _notify();
@@ -114,6 +153,7 @@ class VoiceActivationController extends ChangeNotifier {
       phase == VoiceActivationPhase.transcribing;
   int _epoch = 0;
   StreamSubscription<Uint8List>? _subscription;
+  StreamSubscription<PcmAudioSourceEvent>? _sourceEvents;
   Future<void> _deviceTail = Future.value();
   Future<void>? _loading;
   Timer? _watchdog;
@@ -133,6 +173,89 @@ class VoiceActivationController extends ChangeNotifier {
   int _cooldown = 0;
   double _noiseFloor = 0.002;
 
+  // 噪声估计不能把轻声反复吞入并无限抬高门槛；最终仍须通过 DTW。
+  double get _energyThreshold =>
+      math.max(0.008, math.min(0.012, _noiseFloor * 3));
+
+  final ValueNotifier<VoiceActivationDiagnostics> diagnostics = ValueNotifier(
+    const VoiceActivationDiagnostics(),
+  );
+  Timer? _diagnosticsTimer;
+  final _diagnosticEvents = Queue<String>();
+  int _packets = 0;
+  int _emptyPackets = 0;
+  int _validFrames = 0;
+  int _zeroFrames = 0;
+  int _wakes = 0;
+  double _rms = 0;
+  bool _speech = false;
+  double? _distance;
+  double? _bestDistance;
+  String _decision = '监听未开启';
+
+  /// 诊断订阅单独以 2 Hz 刷新，不触发草稿、导航或整个设置页的重建。
+  void setDiagnosticsEnabled(bool enabled) {
+    if (_disposed) return;
+    _diagnosticsTimer?.cancel();
+    _diagnosticsTimer = null;
+    _publishDiagnostics();
+    if (enabled) {
+      _diagnosticsTimer = Timer.periodic(
+        const Duration(milliseconds: 500),
+        (_) => _publishDiagnostics(),
+      );
+    }
+  }
+
+  VoiceActivationDiagnostics diagnosticSnapshot() {
+    final last = _lastAudio;
+    return VoiceActivationDiagnostics(
+      phase: phase.name,
+      enabled: _enabled,
+      foreground: _foreground,
+      templateCount: _templates.length,
+      threshold: threshold,
+      packets: _packets,
+      emptyPackets: _emptyPackets,
+      validFrames: _validFrames,
+      zeroFrames: _zeroFrames,
+      rms: _rms,
+      noiseFloor: _noiseFloor,
+      energyThreshold: _energyThreshold,
+      speech: _speech,
+      distance: _distance,
+      bestDistance: _bestDistance,
+      candidateHits: _candidateHits,
+      wakes: _wakes,
+      lastFrameAgeMs: last == null
+          ? null
+          : _now().difference(last).inMilliseconds,
+      reason: phase == VoiceActivationPhase.listening ? _decision : status,
+      events: List.unmodifiable(_diagnosticEvents),
+    );
+  }
+
+  void _publishDiagnostics() {
+    if (!_disposed) diagnostics.value = diagnosticSnapshot();
+  }
+
+  void _diagnosticEvent(String message) {
+    _diagnosticEvents.add('${_now().toIso8601String()} $message');
+    if (_diagnosticEvents.length > 16) _diagnosticEvents.removeFirst();
+  }
+
+  /// 只在待机时重置，不改变指令录音的终点判断或打开新的麦克风。
+  void resetNoiseEstimate() {
+    if (phase != VoiceActivationPhase.listening) return;
+    _noiseFloor = 0.002;
+    _candidateHits = _speechFrames = _silence = 0;
+    _matcher?.reset();
+    _distance = _bestDistance = null;
+    _decision = '噪声估计已重置，等待唤醒词';
+    _diagnosticEvent('用户重置噪声估计');
+    _publishDiagnostics();
+  }
+
   String get status => switch (phase) {
     VoiceActivationPhase.off => '唤醒监听已关闭',
     VoiceActivationPhase.starting => '正在打开麦克风…',
@@ -141,12 +264,15 @@ class VoiceActivationController extends ChangeNotifier {
     VoiceActivationPhase.recording => '已唤醒，请说出指令；停顿后自动转写',
     VoiceActivationPhase.transcribing => '正在上传指令并转写…',
     VoiceActivationPhase.review => '转写已完成，请检查草稿后发送',
-    VoiceActivationPhase.paused => '手动录音期间暂停唤醒',
+    VoiceActivationPhase.paused => '录音或媒体播放期间暂停唤醒',
     VoiceActivationPhase.error => error ?? '语音唤醒不可用',
   };
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    if (!_disposed) {
+      _publishDiagnostics();
+      notifyListeners();
+    }
   }
 
   Future<void> initialize() => _loading ??= _load();
@@ -210,6 +336,7 @@ class VoiceActivationController extends ChangeNotifier {
         _templates.length < 3) {
       return;
     }
+    if (_enabled) return;
     _enabled = true;
     error = null;
     if (_manualUsers > 0) {
@@ -223,6 +350,7 @@ class VoiceActivationController extends ChangeNotifier {
   void setThreshold(double value) {
     threshold = value.clamp(0.02, 0.14);
     _candidateHits = 0;
+    _diagnosticEvent('调整 DTW 阈值');
     _notify();
   }
 
@@ -252,11 +380,38 @@ class VoiceActivationController extends ChangeNotifier {
     transcript = null;
     _retryAudio = null;
     _resetAudio();
+    _packets = _emptyPackets = _validFrames = _zeroFrames = _wakes = 0;
+    _lastAudio = null;
+    _rms = 0;
+    _speech = false;
+    _bestDistance = null;
+    _decision = '等待有效音频帧';
+    _diagnosticEvent(enrollment ? '开始录制模板' : '开始监听');
     _matcher = WakeWordMatcher(List.of(_templates));
     _notify();
     try {
       await _device(() async {
         if (_disposed || epoch != _epoch) return;
+        if (source case final PcmAudioEventSource eventSource) {
+          _sourceEvents = eventSource.events.listen(
+            (event) {
+              if (_disposed || epoch != _epoch) return;
+              final message = switch (event) {
+                PcmAudioSourceEvent.interrupted =>
+                  '麦克风被系统或音频设备切换暂停，请确认通话、蓝牙及耳机状态后重新开启',
+                PcmAudioSourceEvent.stopped => '麦克风已被系统停止，请重新开启监听',
+                PcmAudioSourceEvent.unsupportedFormat =>
+                  '麦克风实际格式不支持 16 kHz 单声道，请切换输入设备后重新开启',
+              };
+              unawaited(_fail(message));
+            },
+            onError: (Object _) {
+              if (!_disposed && epoch == _epoch) {
+                unawaited(_fail('无法读取麦克风状态，请重新开启监听'));
+              }
+            },
+          );
+        }
         final stream = await source.start();
         if (_disposed || epoch != _epoch) {
           await source.stop();
@@ -265,7 +420,7 @@ class VoiceActivationController extends ChangeNotifier {
         phase = enrollment
             ? VoiceActivationPhase.enrolling
             : VoiceActivationPhase.listening;
-        _lastAudio = DateTime.now();
+        final openedAt = _now();
         _subscription = stream.listen(
           (bytes) {
             if (!_disposed && epoch == _epoch) _accept(bytes);
@@ -280,8 +435,9 @@ class VoiceActivationController extends ChangeNotifier {
           },
         );
         _watchdog = Timer.periodic(const Duration(seconds: 2), (_) {
-          if (_lastAudio != null &&
-              DateTime.now().difference(_lastAudio!) >
+          if (epoch == _epoch &&
+              !_disposed &&
+              _now().difference(_lastAudio ?? openedAt) >
                   const Duration(seconds: 5)) {
             unawaited(_fail('未收到麦克风音频，请检查输入设备后重新开启'));
           }
@@ -307,18 +463,30 @@ class VoiceActivationController extends ChangeNotifier {
     _command = BytesBuilder(copy: false);
     _frames = _silence = _speechFrames = _candidateHits = _cooldown = 0;
     _noiseFloor = 0.002;
+    _distance = null;
   }
 
   void _accept(Uint8List bytes) {
-    _lastAudio = DateTime.now();
+    _packets++;
+    if (bytes.isEmpty) {
+      _emptyPackets++;
+      return;
+    }
+    // 只有完整 20 ms 音频帧才算存活；空包/零碎字节不能续命。
+    // 转写与 review 仍检查流存活，但不保留它们的音频或提取特征。
+    final data = <int>[..._pending, ...bytes];
+    const frameBytes = WakeWordMfcc.frameSamples * 2;
+    final completeFrames = data.length ~/ frameBytes;
+    if (completeFrames > 0) {
+      _lastAudio = _now();
+      _validFrames += completeFrames;
+    }
     if (phase != VoiceActivationPhase.listening &&
         phase != VoiceActivationPhase.enrolling &&
         phase != VoiceActivationPhase.recording) {
+      _pending = data.sublist(completeFrames * frameBytes);
       return;
     }
-    // 插件块边界可以落在 16 位样本中间，不能逐块直接 cast Int16List。
-    final data = <int>[..._pending, ...bytes];
-    const frameBytes = WakeWordMfcc.frameSamples * 2;
     var offset = 0;
     while (offset + frameBytes <= data.length) {
       final raw = Uint8List.fromList(data.sublist(offset, offset + frameBytes));
@@ -346,7 +514,10 @@ class VoiceActivationController extends ChangeNotifier {
       energy += v * v;
     }
     final rms = math.sqrt(energy / pcm.length);
-    final speech = rms > math.max(0.008, _noiseFloor * 3);
+    final speech = rms > _energyThreshold;
+    _rms = rms;
+    _speech = speech;
+    if (energy == 0) _zeroFrames++;
     if (!speech) _noiseFloor = 0.98 * _noiseFloor + 0.02 * math.min(rms, 0.012);
     _frames++;
     if (phase == VoiceActivationPhase.recording) {
@@ -385,12 +556,36 @@ class VoiceActivationController extends ChangeNotifier {
     if (_preRoll.length > 10) _preRoll.removeFirst();
     if (_cooldown > 0) {
       _cooldown--;
+      _decision = '唤醒冷却中';
       return;
     }
+    if (speech) {
+      _speechFrames++;
+      _silence = 0;
+    } else if (++_silence >= 25) {
+      _speechFrames = 0;
+    }
     final match = _matcher!.add(_mfcc.extract(pcm), threshold: threshold);
-    if (_frames % 5 != 0) return;
+    final distance = _matcher!.lastDistance;
+    _distance = distance.isFinite ? distance : null;
+    if (speech && distance.isFinite) {
+      _bestDistance = math.min(_bestDistance ?? double.infinity, distance);
+    }
     _candidateHits = speech && match != null ? _candidateHits + 1 : 0;
-    if (_candidateHits < 2) return;
+    _decision = !speech
+        ? (energy == 0 ? '输入为全零帧，请检查麦克风或系统隐私开关' : '声音未超过能量门槛')
+        : match == null
+        ? (distance.isFinite ? '模板距离未通过阈值' : '等待完整短语的有效匹配路径')
+        : '模板已匹配，正在确认';
+    // 强匹配可在短语的唯一终点确认；普通匹配需连续两个 20 ms 帧。
+    // 两者都要求本段已有至少 200 ms 有声，保留能量与时长防误触发。
+    final strong = match != null && match.distance <= threshold * 0.5;
+    if (!speech || _speechFrames < 10 || (!strong && _candidateHits < 2)) {
+      return;
+    }
+    _wakes++;
+    _decision = '已唤醒';
+    _diagnosticEvent('模板匹配确认，开始指令录音');
     phase = VoiceActivationPhase.recording;
     _command = BytesBuilder(copy: false);
     // 保留 200 ms 缓存，覆盖匹配延迟期间已说出的指令开头。
@@ -404,6 +599,7 @@ class VoiceActivationController extends ChangeNotifier {
     unawaited(
       onWake().catchError((Object _) {
         if (!_disposed && epoch == _epoch) {
+          _diagnosticEvent('打开快速输入页失败');
           error = '无法打开语音输入页，请从快速输入入口打开';
           _notify();
         }
@@ -464,6 +660,7 @@ class VoiceActivationController extends ChangeNotifier {
     final epoch = _epoch;
     phase = VoiceActivationPhase.transcribing;
     error = null;
+    _diagnosticEvent('开始指令转写');
     _notify();
     try {
       final text = (await transcribe(
@@ -479,12 +676,14 @@ class VoiceActivationController extends ChangeNotifier {
       transcriptRevision++;
       _retryAudio = null;
       phase = VoiceActivationPhase.review;
+      _diagnosticEvent('转写完成，等待草稿消费');
       _notify();
     } catch (_) {
       // 音频留在有界内存中供重试，错误在语音面板内展示。
       if (_disposed || epoch != _epoch) return;
       error = '转写失败，请检查网络和服务端语音配置后重试，或取消录音';
       phase = VoiceActivationPhase.error;
+      _diagnosticEvent('指令转写失败，等待重试或取消');
       _notify();
     }
   }
@@ -519,6 +718,7 @@ class VoiceActivationController extends ChangeNotifier {
         ? VoiceActivationPhase.listening
         : VoiceActivationPhase.off;
     error = message;
+    _diagnosticEvent(_enabled ? '返回唤醒监听，进入冷却' : '返回关闭状态');
     _notify();
   }
 
@@ -529,6 +729,7 @@ class VoiceActivationController extends ChangeNotifier {
     transcript = null;
     _retryAudio = null;
     _resetAudio();
+    _diagnosticEvent('录音或媒体播放占用麦克风，暂停唤醒');
     phase = VoiceActivationPhase.paused;
     _notify();
     // 不在 await 后恢复开关，用户在设备关闭期间按「停止」仍然有效。
@@ -540,7 +741,8 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   Future<void> resumeAfterManualRecording() async {
-    if (_manualUsers > 0) _manualUsers--;
+    if (_manualUsers == 0) return;
+    _manualUsers--;
     if (_disposed || _manualUsers > 0) return;
     if (_enabled) {
       await _open(enrollment: false);
@@ -554,8 +756,11 @@ class VoiceActivationController extends ChangeNotifier {
     _watchdog?.cancel();
     _watchdog = null;
     final subscription = _subscription;
+    final events = _sourceEvents;
     _subscription = null;
+    _sourceEvents = null;
     return _device(() async {
+      await events?.cancel();
       await subscription?.cancel();
       await source.stop();
     });
@@ -568,6 +773,7 @@ class VoiceActivationController extends ChangeNotifier {
     _retryAudio = null;
     phase = VoiceActivationPhase.off;
     _resetAudio();
+    _diagnosticEvent('监听与录音已停止');
     _notify();
     try {
       await _closeAudio();
@@ -577,8 +783,11 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   Future<void> _fail(String message) async {
+    // 这里只接受本文件固定的提示，不接收原生错误或用户内容。
+    _diagnosticEvent(message);
+    final epoch = _epoch + 1;
     await stop();
-    if (_disposed) return;
+    if (_disposed || epoch != _epoch) return;
     error = message;
     phase = VoiceActivationPhase.error;
     _notify();
@@ -587,6 +796,8 @@ class VoiceActivationController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _diagnosticsTimer?.cancel();
+    diagnostics.dispose();
     unawaited(stop().then((_) => _device(source.dispose)));
     super.dispose();
   }

@@ -1,7 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
@@ -69,6 +69,58 @@ void main() {
     expect(activation.enrollments, 1);
     await tester.pumpWidget(const SizedBox.shrink());
     activation.dispose();
+  });
+
+  testWidgets('排查面板按需显示数值，可复制且不包含转写正文', (tester) async {
+    final activation = _Activation();
+    await activation.initialize();
+    activation.receive('private-transcript-not-for-diagnostics');
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: VoiceActivationSettingsCard(controller: activation),
+          ),
+        ),
+      ),
+    );
+    expect(find.byKey(const ValueKey('voice-diagnostic-report')), findsNothing);
+    await tester.ensureVisible(find.byKey(const ValueKey('voice-diagnostics')));
+    await tester.tap(find.text('唤醒排查'));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('voice-diagnostic-report')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('有效帧：'), findsOneWidget);
+    final copy = find.byKey(const ValueKey('voice-copy-diagnostics'));
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pump();
+    expect(copied, contains('语音唤醒诊断 v1'));
+    expect(copied, contains('能量门槛'));
+    expect(copied, isNot(contains('private-transcript-not-for-diagnostics')));
+    expect(find.text('已复制唤醒诊断'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    activation.dispose();
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('转写追加到已有草稿，每次只消费一次，必须主动发送', (tester) async {

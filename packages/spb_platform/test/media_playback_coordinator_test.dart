@@ -88,6 +88,29 @@ void main() {
     expect(events.last, 'resume');
   });
 
+  test('异步播放报错先暂停出声再恢复唤醒，迟到错误不释放新租约', () async {
+    final events = <String>[];
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () async => events.add('suspend'),
+      resumeWake: () async => events.add('resume'),
+    );
+    final first = Object();
+    final second = Object();
+    await coordinator.acquire(first, () async => events.add('pause-first'));
+    await coordinator.playbackFailed(first);
+    expect(events, ['suspend', 'pause-first', 'resume']);
+    await coordinator.acquire(second, () async => events.add('pause-second'));
+    await coordinator.playbackFailed(first);
+    expect(events.last, 'suspend', reason: '旧播放器错误不能恢复新播放器占用的麦克风');
+    await coordinator.beginCapture();
+    final count = events.length;
+    await coordinator.playbackFailed(second);
+    expect(events.length, count, reason: '手动录音期间不能因媒体迟到错误恢复唤醒');
+    await coordinator.endCapture();
+    expect(events.last, 'resume');
+    await coordinator.close();
+  });
+
   test('暂停排在启动之后，旧播放器停止不能释放新播放器租约', () async {
     var playing = false;
     var resumed = 0;

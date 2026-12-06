@@ -87,6 +87,14 @@ class MediaPlaybackCoordinator {
     await _release();
   });
 
+  /// 异步播放失败也必须先停止出声，再释放唤醒暂停租约。
+  /// 旧播放器的迟到错误不能中断新播放器或结束正在进行的手动录音。
+  Future<void> playbackFailed(Object owner) => _run(() async {
+    if (!identical(_owner, owner)) return;
+    await _pause?.call();
+    await _release();
+  });
+
   Future<void> _release() async {
     _owner = null;
     _pause = null;
@@ -230,6 +238,12 @@ class MediaKitPlayback extends MediaPlayback {
       _player.stream.error.listen((_) {
         // 不记录底层原始错误（可能包含源 URL 或本地路径）。
         _error = '媒体无法播放，请重试或下载后使用系统播放器打开';
+        unawaited(
+          coordinator.playbackFailed(this).catchError((Object _) {
+            _error = '媒体播放失败，语音唤醒未恢复，请停止播放后在设置中重新启用';
+            _notify();
+          }),
+        );
         _notify();
       }),
     ]);

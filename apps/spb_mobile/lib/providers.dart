@@ -485,10 +485,11 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final sourceFactory = ref.watch(pcmAudioSourceProvider);
   if (sourceFactory == null ||
       ref.watch(externalQuickCaptureProvider) != null ||
-      !ref.watch(authStateProvider).isAuthenticated) {
+      !ref.watch(authStateProvider.select((auth) => auth.isAuthenticated))) {
     return null;
   }
-  final userId = ref.watch(currentUserIdProvider).value;
+  // 同账号的 loading/data 切换不能销毁正在监听的控制器。
+  final userId = ref.watch(currentUserIdProvider.select((user) => user.value));
   if (userId == null || userId.isEmpty) return null;
   final preferences = ref.watch(preferencesStoreProvider);
   final api = ref.watch(speechApiProvider);

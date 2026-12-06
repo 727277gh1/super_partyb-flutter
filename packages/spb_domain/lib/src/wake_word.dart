@@ -169,8 +169,13 @@ class WakeWordMatcher {
   final List<_TemplateDtw> _states;
   int _frameCount = 0;
 
+  /// 当前帧的最小归一化距离；无满足时长限制的路径时为 infinity。
+  /// 距离不是概率，不含任何模板特征，可用于本地诊断。
+  double lastDistance = double.infinity;
+
   void reset() {
     _frameCount = 0;
+    lastDistance = double.infinity;
     for (final state in _states) {
       state.reset();
     }
@@ -182,7 +187,10 @@ class WakeWordMatcher {
     for (final state in _states) {
       best = math.min(best, state.add(features, _frameCount));
     }
-    return _frameCount % 5 == 0 && best <= threshold
+    lastDistance = best;
+    // 每帧已经计算完距离，不能只在 100 ms 栅格上取结果：短模板的
+    // 最佳终点可能只有一帧，丢掉后再要求连续命中会永远无法唤醒。
+    return best <= threshold
         ? WakeWordMatch(distance: best, endFrame: _frameCount)
         : null;
   }

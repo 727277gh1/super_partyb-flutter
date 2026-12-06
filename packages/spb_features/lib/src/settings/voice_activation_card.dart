@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:spb_platform/spb_platform.dart';
 
 /// 显式开启模板监听；模板只存在本机，待机音频不上传。
@@ -99,11 +100,109 @@ class VoiceActivationSettingsCard extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               VoiceActivationControls(controller: controller),
+              const SizedBox(height: 8),
+              _VoiceActivationDiagnosticsPanel(controller: controller),
             ],
           ),
         ),
       );
     },
+  );
+}
+
+class _VoiceActivationDiagnosticsPanel extends StatefulWidget {
+  const _VoiceActivationDiagnosticsPanel({required this.controller});
+  final VoiceActivationController controller;
+
+  @override
+  State<_VoiceActivationDiagnosticsPanel> createState() =>
+      _VoiceActivationDiagnosticsPanelState();
+}
+
+class _VoiceActivationDiagnosticsPanelState
+    extends State<_VoiceActivationDiagnosticsPanel> {
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(covariant _VoiceActivationDiagnosticsPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.setDiagnosticsEnabled(false);
+      widget.controller.setDiagnosticsEnabled(_expanded);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.setDiagnosticsEnabled(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    key: const ValueKey('voice-diagnostics'),
+    tilePadding: EdgeInsets.zero,
+    title: const Text('唤醒排查'),
+    subtitle: const Text('仅显示本地状态和数值，不记录音频、模板特征或转写'),
+    onExpansionChanged: (expanded) {
+      _expanded = expanded;
+      widget.controller.setDiagnosticsEnabled(expanded);
+    },
+    children: [
+      ValueListenableBuilder<VoiceActivationDiagnostics>(
+        valueListenable: widget.controller.diagnostics,
+        builder: (context, diagnostic, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(
+              diagnostic.report,
+              key: const ValueKey('voice-diagnostic-report'),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '距离越小越相似，不是识别概率。先确认有效帧持续增加，再看 RMS 是否超过能量门槛，'
+              '最后看 DTW 距离是否低于阈值。全零帧也可能是真实静音，需结合系统麦克风开关检查。'
+              '采集格式固定为 PCM16 / 16 kHz / 单声道。',
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  key: const ValueKey('voice-copy-diagnostics'),
+                  onPressed: () async {
+                    final report = widget.controller
+                        .diagnosticSnapshot()
+                        .report;
+                    try {
+                      await Clipboard.setData(ClipboardData(text: report));
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(
+                        context,
+                      ).showSnackBar(const SnackBar(content: Text('已复制唤醒诊断')));
+                    } catch (_) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('复制失败，可长按选择诊断文字')),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.copy_outlined),
+                  label: const Text('复制诊断'),
+                ),
+                TextButton(
+                  key: const ValueKey('voice-reset-noise'),
+                  onPressed:
+                      diagnostic.phase == VoiceActivationPhase.listening.name
+                      ? widget.controller.resetNoiseEstimate
+                      : null,
+                  child: const Text('重置噪声估计'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ],
   );
 }
 

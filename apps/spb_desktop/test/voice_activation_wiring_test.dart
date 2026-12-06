@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -30,17 +31,24 @@ class _Auth extends AuthStateNotifier {
 class _Audio implements PcmAudioSource {
   int starts = 0;
   bool disposed = false;
+  StreamController<Uint8List>? _stream;
   @override
   Future<Stream<Uint8List>> start() async {
     starts++;
-    return const Stream.empty();
+    _stream = StreamController<Uint8List>();
+    return _stream!.stream;
   }
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    unawaited(_stream?.close());
+    _stream = null;
+  }
+
   @override
   Future<void> dispose() async {
     disposed = true;
+    await stop();
   }
 }
 
@@ -100,6 +108,17 @@ void main() {
       await first.initialize();
       expect(first.templates, hasLength(3));
       expect(devices.single.starts, 0, reason: '登录与加载模板不应打开麦克风');
+      await first.setEnabled(true);
+      container.invalidate(currentUserIdProvider);
+      await container.read(currentUserIdProvider.future);
+      expect(
+        container.read(voiceActivationProvider),
+        same(first),
+        reason: '同账号身份刷新不能销毁已开启的监听',
+      );
+      expect(first.enabled, isTrue);
+      expect(devices.single.starts, 1);
+      expect(devices.single.disposed, isFalse);
       await first.onWake();
       expect(caps.showWindowCalls.last, WindowRole.quickCapture);
       final text = await first.transcribe(
