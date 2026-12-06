@@ -131,4 +131,31 @@ void main() {
       expect(wires, {'done', 'failed', 'rejected', 'expired', 'unknown'});
     });
   });
+
+  group('commandIdOf', () {
+    test('从合法载荷取标识', () {
+      expect(LocalCapabilityCommand.commandIdOf(const {'id': 'c1'}), 'c1');
+    });
+
+    test('标识存在但其余字段全坏时仍能取到（供回执拒绝）', () {
+      expect(
+        LocalCapabilityCommand.commandIdOf(const {
+          'id': 'c1',
+          'capability': 'shell.run_command',
+        }),
+        'c1',
+      );
+    });
+
+    test('没有标识 / 非字符串 / 空串 → null（不伪造回执）', () {
+      expect(
+        LocalCapabilityCommand.commandIdOf(const <String, Object?>{}),
+        isNull,
+      );
+      expect(LocalCapabilityCommand.commandIdOf(const {'id': 1}), isNull);
+      expect(LocalCapabilityCommand.commandIdOf(const {'id': ''}), isNull);
+      expect(LocalCapabilityCommand.commandIdOf('c1'), isNull);
+      expect(LocalCapabilityCommand.commandIdOf(null), isNull);
+    });
+  });
 }

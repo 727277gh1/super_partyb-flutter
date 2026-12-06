@@ -9,6 +9,7 @@ export 'src/downloaded_file_store.dart';
 export 'src/notification_state_store.dart';
 export 'src/group_cache_store.dart';
 export 'src/outbox_store.dart';
+export 'src/local_capability_grants_store.dart';
 export 'src/preferences_store.dart';
 export 'src/secure_pending_auth_store.dart';
 export 'src/secure_token_store.dart';

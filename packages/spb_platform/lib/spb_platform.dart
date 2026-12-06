@@ -91,6 +91,7 @@ export 'src/overlay_files.dart';
 export 'src/overlay_window_state.dart';
 export 'src/qr_scanner.dart';
 export 'src/session_end.dart';
+export 'src/local_url_opener.dart';
 export 'src/system_open.dart';
 export 'src/voice_activation.dart';
 export 'src/voice_recorder.dart';

@@ -123,6 +123,20 @@ class LocalCapabilityCommand {
   static String? _asString(Object? value) =>
       value is String && value.isNotEmpty ? value : null;
 
+  /// 只取载荷里的指令标识（[tryParse] 失败时仍能回执拒绝）。
+  ///
+  /// ## 为什么需要它
+  ///
+  /// [tryParse] 对未知能力返回 null——这是对的（能力闭集由本机决定），但
+  /// **静默丢弃**是错的：服务端拿不到回执，只能一直重投，用户侧毫无反应。
+  /// 有了标识就能明确回一条 `rejected`，把「这条指令被拒绝」与「设备失联」
+  /// 在服务端区分开。标识本身不是凭证，回执也不产生副作用。
+  static String? commandIdOf(Object? json) {
+    if (json is! Map) return null;
+    final id = json['id'];
+    return id is String && id.isNotEmpty ? id : null;
+  }
+
   static DateTime? _asDate(Object? value) =>
       value is String ? DateTime.tryParse(value)?.toLocal() : null;
 }
