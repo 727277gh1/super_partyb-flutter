@@ -945,6 +945,10 @@ DesktopIntegration._navigateToRole(main) → _router.go('/')   # 把落点顶掉
 音频或取消。停止/登出丢弃缓存并令迟到的 ASR 结果失效。普通麦克风录音优先，
 启动时暂停唤醒，结束后按当时的开关恢复；流中断或收不到音频时停止并提示。
 
+转写结果只回填草稿，由用户主动发送。若后续增加「修改 / 重录 / 发送 /
+取消」的语音控制，仍属客户端交互，不进入服务端 Agent 的本地能力桥接
+（见 [§6.122](local-capabilities.md)）。
+
 桌面端的 Linux PCM 流复用现有 `record_linux` 的 `parecord` 采集，不需要为监听
 启动 `ffmpeg`；普通文件录音的既有系统依赖保持原样。
 
