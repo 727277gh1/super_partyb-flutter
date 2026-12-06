@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件背景：品牌蓝圆角矩形。
+
+  ## 为什么不用主题色引用
+
+  RemoteViews 在**启动器进程**里 inflate，`?attr/colorPrimary` 之类解析的是
+  启动器的主题，结果不可预期。为了和启动器主题无关，颜色写字面值。
+
+  半径 16dp 与 Material 卡片一致；不同桌面把小组件裁成不同形状时（Android
+  12+ 的圆角裁剪由宿主决定），这里只保证内容不被切到。
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#1a5cd7" />
+    <corners android:radius="16dp" />
+</shape>

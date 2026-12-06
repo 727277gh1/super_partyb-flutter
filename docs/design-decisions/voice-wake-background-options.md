@@ -1,8 +1,8 @@
 # 后台 / 息屏语音入口评估
 
-结论：**当前不做后台常驻麦克风监听**。已落地两条低风险入口（静态快捷方式、回前台
-自动恢复监听）；小组件与耳机媒体键不做；麦克风前台服务只在产品接受常驻通知、
-Play 类型申报和「重启后需重新点一次」三个前提后再评估。
+结论：**当前不做后台常驻麦克风监听**。已落地三条低风险入口（静态快捷方式、桌面
+小组件、回前台自动恢复监听）；耳机媒体键不做；麦克风前台服务只在产品接受常驻
+通知、Play 类型申报和「重启后需重新点一次」三个前提后再评估。
 
 本文只记录事实、限制与验收点，不含用户音频、模板或转写内容。
 
@@ -15,7 +15,7 @@ Play 类型申报和「重启后需重新点一次」三个前提后再评估。
 | 分享 / 选中文字进快速输入 | 已实现（`QuickCaptureActivity`，独立临时任务） |
 | **静态快捷方式（长按图标「语音输入」）** | **已实现**：`partyb://voice/command` → 主 Activity → `startVoiceCommand()` |
 | **回前台自动恢复监听（默认关）** | **已实现**：偏好 `voice.resume_on_foreground.v1.{userId}` |
-| 桌面小组件 | 未做 |
+| 桌面小组件（点击进快速输入） | **已实现**：`VoiceCommandWidgetProvider`（2×1，整块可点，同一深链） |
 | 后台 / 息屏常驻监听 | 未做，本评估建议暂不做 |
 | 耳机媒体键 | 未做，建议不做 |
 | 系统级热词（`HotwordDetector`） | 不可用（见 §3） |
@@ -40,8 +40,8 @@ Play 类型申报和「重启后需重新点一次」三个前提后再评估。
   来源：[Responding to media buttons](https://developer.android.com/media/legacy/media-buttons)。
 - **PendingIntent 后台启动收紧**：Android 14 起发送方默认不再传递后台启动特权，
   需 `setPendingIntentBackgroundActivityStartMode()` 显式 opt-in；桌面点击 widget
-  属可见应用发送，正常可用，但不要做「通知 → 中间 Activity → 再启动」的跳板。
-  来源：[Activity security](https://developer.android.com/guide/components/activities/secure-bal)。
+  由可见的启动器发出，本来就在允许范围（这也是小组件点击的标准写法）。受阻的是
+  「通知 → 中间 Activity → 再启动」那类跳板。来源：[Activity security](https://developer.android.com/guide/components/activities/secure-bal)。
 - **Play 前台服务申报**：Android 14+ 需在 Play Console 申报每个前台服务类型并提交
   演示视频；`TYPE_MICROPHONE` 归类为 *Background audio access*，要求视频体现
   「用户主动发起录音」。常驻唤醒词监听是否被接受属政策裁量，不能当既定。
@@ -58,11 +58,15 @@ Play 类型申报和「重启后需重新点一次」三个前提后再评估。
 |---|---|---|---|---|
 | 静态快捷方式 | 否 | 0.5–1 天 | 仅 API 25+ 有长按菜单；部分厂商桌面隐藏 | **已做** |
 | 回前台自动恢复监听 | 否 | 0.5 天 | 需默认关 + 文案说明；只在 `resumed` 生效 | **已做** |
-| 桌面小组件（点击进快速输入） | 否 | 2–3 天（`AppWidgetProvider` + layout + info XML） | 厂商桌面差异、冷启动首帧延迟 | 可做，优先级低于上两条 |
+| 桌面小组件（点击进快速输入） | 否 | 0.5–1 天（`AppWidgetProvider` + layout + info XML，复用同一深链） | 厂商桌面差异、冷启动首帧延迟、需真机验收 | **已做** |
 | 小组件/磁贴点击 → 麦克风前台服务 | 是 | 5–8 天 + 审核 | 常驻通知、Play 类型申报与演示视频、重启后不能自启、OEM 清理、耗电、隐私披露 | 仅在三个前提都被接受后评估 |
 | 常驻通知（无前台服务） | 否 | 1.5–2 天 | 进程死即消失、重启不恢复、可被划掉 → 假入口 | 不做 |
 | 耳机媒体键 | 否（同样需前台服务） | 3–5 天 | 需 MediaSession + `mediaPlayback` 前台服务、抢占音乐键、OEM 行为不一 | 不做 |
 | 系统级热词 | — | — | 第三方不可用（`@SystemApi`） | 排除 |
+
+小组件是「减少点击」而非「后台监听」：它不启动麦克风、不常驻、没有服务或唤醒
+锁，`updatePeriodMillis` 固定为 0（周期刷新只会白白唤醒设备）。真正呼吸式的息屏
+监听仍属于下节的麦克风前台服务方案，与小组件无关。
 
 ## 4. 若要评估麦克风前台服务（决策清单）
 
@@ -96,9 +100,12 @@ Play 类型申报和「重启后需重新点一次」三个前提后再评估。
   test/auth_deeplink_test.dart test/android_shortcut_test.dart)
 ```
 
-快捷方式相关断言覆盖四处一致性：`res/xml/shortcuts.xml` 的 `android:data`、
-manifest 的 intent-filter（scheme/host/path）、`android.app.shortcuts` 元数据、
-Dart `VoiceCommandUri`；任一处漂移都是静默失败，故由测试守卫。
+快捷方式与小组件的断言覆盖多处一致性：`res/xml/shortcuts.xml` 的 `android:data`、
+manifest 的 intent-filter（scheme/host/path）与 `android.app.shortcuts` 元数据、
+Dart `VoiceCommandUri`；小组件另加 manifest receiver 与 `android.appwidget.provider`
+元数据、`initialLayout` 与 Kotlin `R.layout` 一致、`setOnClickPendingIntent` 挂的 id
+在布局里真实存在、`updatePeriodMillis="0"`。任一处漂移都是静默失败（点了没反应 /
+选择器里没有 / 加进去是空白），故由测试守卫。
 
-无头测试不能证明厂商桌面是否展示快捷键、冷启动首帧体验、锁屏后监听是否存活，
-这些必须真机验收。
+无头测试不能证明厂商桌面是否展示快捷键、小组件是否在桌面稳定渲染、冷启动首帧
+体验、锁屏后监听是否存活，这些必须真机验收。

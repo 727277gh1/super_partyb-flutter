@@ -274,6 +274,43 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <!--
+          桌面小组件「语音输入」。
+
+          ## 为什么是静态 receiver 而不是前台服务
+
+          组件的唯一职责是在点击时把 `partyb://voice/command` 交给主 Activity
+          （见 `VoiceCommandWidgetProvider.kt`）。它自己不开麦、不常驻、不
+          订阅任何事件，所以没有服务、没有唤醒锁，也不会被 OEM 的省电策略
+          影响「点了没反应」以外的行为。
+
+          ## exported=false 与显式广播
+
+          系统用**显式** ComponentName 广播 APPWIDGET_UPDATE，因此
+          `exported="false"` 仍然能收到；这样其他应用无法伪造更新、也就无法
+          借我们的 PendingIntent 构造点击。
+
+          ## 三个必须同时存在的声明
+
+          1. `android.appwidget.provider` 元数据 → 没有它组件不进选择器；
+          2. APPWIDGET_UPDATE 的 intent-filter → 没有它收不到更新；
+          3. `res/xml/widget_voice_command_info.xml` 里的 `initialLayout` →
+             没有它组件显示为空（1×1 的透明格子）。
+
+          任一缺失都是静默失败（选择器里没有 / 加进去是空白），由
+          `test/android_shortcut_test.dart` 守卫。
+        -->
+        <receiver
+            android:name=".VoiceCommandWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_voice_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_voice_command_info" />
+        </receiver>
         <!-- 只有系统快捷设置可绑定此服务；点击后在前台临时页读取剪贴板。 -->
         <service
             android:name=".QuickCaptureTileService"
