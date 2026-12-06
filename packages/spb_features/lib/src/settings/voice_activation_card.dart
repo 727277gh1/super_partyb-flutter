@@ -31,10 +31,13 @@ class VoiceActivationSettingsCard extends StatelessWidget {
               ),
               if (controller.foregroundOnly) ...[
                 const SizedBox(height: 8),
-                const Text(
-                  '仅在应用前台监听。切到后台或锁屏会停止监听和未完成的录音、转写；'
-                  '回到前台后需要重新开启。',
-                  key: ValueKey('voice-foreground-help'),
+                Text(
+                  controller.resumeOnForeground
+                      ? '仅在应用前台监听。切到后台或锁屏会停止监听；回到前台会按下面的'
+                            '偏好自动恢复，仍不会在后台录音。'
+                      : '仅在应用前台监听。切到后台或锁屏会停止监听和未完成的录音、转写；'
+                            '回到前台后需要重新开启。',
+                  key: const ValueKey('voice-foreground-help'),
                 ),
               ],
               const SizedBox(height: 8),
@@ -84,6 +87,23 @@ class VoiceActivationSettingsCard extends StatelessWidget {
                     ? controller.setEnabled
                     : null,
               ),
+              if (controller.foregroundOnly) ...[
+                SwitchListTile(
+                  key: const ValueKey('voice-resume-on-foreground'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('回到前台自动恢复监听'),
+                  subtitle: const Text(
+                    '默认关闭。开启后，从后台或锁屏回到应用时会自动重新开启麦克风，'
+                    '不需要再手动点上面的开关；仍不会在后台录音。麦克风开启时系统'
+                    '会显示提醒，不需要时可随时关掉此项。',
+                  ),
+                  // 模板不足或尚未加载时仍可改偏好：它只影响下次回前台的行为。
+                  value: controller.resumeOnForeground,
+                  onChanged: controller.loaded
+                      ? controller.setResumeOnForeground
+                      : null,
+                ),
+              ],
               Text('匹配灵敏度：${controller.threshold.toStringAsFixed(2)}'),
               Slider(
                 key: const ValueKey('voice-sensitivity'),
@@ -180,6 +200,8 @@ class _VoiceActivationDiagnosticsPanelState
                         context,
                       ).showSnackBar(const SnackBar(content: Text('已复制唤醒诊断')));
                     } catch (_) {
+                      // 剪贴板不可用（无窗口/权限受限）时静默降级为手动选择：
+                      // 这里没有可写的存储或日志读者，原文已在面板上可见。
                       if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(content: Text('复制失败，可长按选择诊断文字')),

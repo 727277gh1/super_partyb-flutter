@@ -480,6 +480,26 @@ class VoiceWakeRequest extends Notifier<int> {
   void request() => state++;
 }
 
+/// 快捷入口要求直接录一条语音指令（不需要说唤醒词）。
+///
+/// 和 [voiceWakeRequestProvider] 分开：唤醒是“已经在输入页”，快捷入口还需要
+/// 打开页面并主动开麦，两者的权限与失败表现不同，不能共用同一个计数器。
+final voiceCommandRequestProvider = NotifierProvider<VoiceCommandRequest, int>(
+  VoiceCommandRequest.new,
+);
+
+class VoiceCommandRequest extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void request() => state++;
+
+  /// 消费后归零：避免同一请求在重建时反复开麦。
+  void consume() {
+    if (state != 0) state = 0;
+  }
+}
+
 /// 前台模板唤醒。临时分享 engine 不装配，监听开关不跨重启保存。
 final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final sourceFactory = ref.watch(pcmAudioSourceProvider);
@@ -494,10 +514,14 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final preferences = ref.watch(preferencesStoreProvider);
   final api = ref.watch(speechApiProvider);
   final key = 'voice.wake_templates.v1.$userId';
+  final resumeKey = 'voice.resume_on_foreground.v1.$userId';
   final controller = VoiceActivationController(
     source: sourceFactory(),
     loadTemplates: () => preferences.getString(key),
     saveTemplates: (value) => preferences.setString(key, value),
+    // 回到前台自动恢复监听：仅移动端前台限制有意义，默认关闭。
+    loadAutoResume: () => preferences.getBool(resumeKey, defaultValue: false),
+    saveAutoResume: (value) => preferences.setBool(resumeKey, value: value),
     transcribe: (recording) async => (await api.transcribe(
       audio: recording.bytes,
       filename: recording.filename,
@@ -711,6 +735,9 @@ final authDeepLinkReceiverProvider = Provider<AuthDeepLinkReceiver>((ref) {
     // App 扫码登录深链 → 投递 scene，由根组件的监听器导航到确认页。
     onQrLoginScene: (scene) =>
         ref.read(qrLoginSceneProvider.notifier).set(scene),
+    // 语音输入快捷方式（长按应用图标 / 未来的小组件）→ 由根组件开麦录指令。
+    onVoiceCommand: () =>
+        ref.read(voiceCommandRequestProvider.notifier).request(),
   );
   ref.onDispose(receiver.dispose);
   return receiver;

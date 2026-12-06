@@ -411,6 +411,58 @@ void main() {
     });
   });
 
+  group('AuthDeepLinkReceiver：语音输入快捷入口', () {
+    test('partyb://voice/command 只投递事实，不当作扫码或 OIDC 回调', () async {
+      final source = _FakeDeepLinkSource();
+      final rec = _Recorder();
+      final scenes = <String>[];
+      var commands = 0;
+      final store = await _newStore(pending: _pending());
+      final receiver = AuthDeepLinkReceiver(
+        source: source,
+        onCode: rec.onCode,
+        pendingState: store.consume,
+        onError: rec.onError,
+        onQrLoginScene: scenes.add,
+        onVoiceCommand: () => commands++,
+      );
+
+      await receiver.start();
+      source.controller.add(Uri.parse(VoiceCommandUri.launch));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(commands, 1);
+      expect(scenes, isEmpty);
+      expect(rec.handled, isEmpty, reason: '快捷入口不是授权码');
+      expect(rec.errors, isEmpty);
+      await receiver.dispose();
+      await source.controller.close();
+    });
+
+    test('冷启动快捷入口也投递，其他 path 不误触发', () async {
+      final source = _FakeDeepLinkSource(
+        initial: Uri.parse('partyb://voice/command'),
+      );
+      var commands = 0;
+      final store = await _newStore();
+      final receiver = AuthDeepLinkReceiver(
+        source: source,
+        onCode: (_, _) async => null,
+        pendingState: store.consume,
+        onVoiceCommand: () => commands++,
+      );
+
+      await receiver.start();
+      expect(commands, 1);
+
+      source.controller.add(Uri.parse('partyb://voice/other'));
+      await Future<void>.delayed(Duration.zero);
+      expect(commands, 1, reason: '只接受完全匹配的 path');
+      await receiver.dispose();
+      await source.controller.close();
+    });
+  });
+
   group('mobileSignIn', () {
     OidcConfig config() => const OidcConfig(
       issuer: 'https://app.example.com/idp',

@@ -71,6 +71,70 @@ void main() {
     activation.dispose();
   });
 
+  testWidgets('回前台自动恢复监听开关只在移动端出现，默认关且可切换', (tester) async {
+    final saved = <bool>[];
+    final activation = VoiceActivationController(
+      source: _UnusedAudio(),
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+      foregroundOnly: true,
+      loadAutoResume: () async => false,
+      saveAutoResume: (value) async {
+        saved.add(value);
+      },
+    );
+    await activation.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: VoiceActivationSettingsCard(controller: activation),
+          ),
+        ),
+      ),
+    );
+    final toggle = tester.widget<SwitchListTile>(
+      find.byKey(const ValueKey('voice-resume-on-foreground')),
+    );
+    expect(toggle.value, isFalse);
+    await tester.tap(find.byKey(const ValueKey('voice-resume-on-foreground')));
+    await tester.pumpAndSettle();
+    expect(saved, [true]);
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('voice-resume-on-foreground')),
+          )
+          .value,
+      isTrue,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    activation.dispose();
+  });
+
+  testWidgets('桌面端不展示移动端专属的回前台恢复开关', (tester) async {
+    final activation = _Activation();
+    await activation.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: VoiceActivationSettingsCard(controller: activation),
+          ),
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey('voice-resume-on-foreground')),
+      findsNothing,
+    );
+    expect(find.byKey(const ValueKey('voice-foreground-help')), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    activation.dispose();
+  });
+
   testWidgets('排查面板按需显示数值，可复制且不包含转写正文', (tester) async {
     final activation = _Activation();
     await activation.initialize();

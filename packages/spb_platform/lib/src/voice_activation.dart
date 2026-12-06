@@ -106,6 +106,8 @@ class VoiceActivationController extends ChangeNotifier {
     required this.transcribe,
     required this.onWake,
     this.foregroundOnly = false,
+    this.loadAutoResume,
+    this.saveAutoResume,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
@@ -117,10 +119,20 @@ class VoiceActivationController extends ChangeNotifier {
   final Future<String> Function(VoiceRecording) transcribe;
   final Future<void> Function() onWake;
 
-  /// 移动端只在前台监听；宿主推送可见状态，恢复前台不会自动重开麦克风。
+  /// 移动端只在前台监听；宿主推送可见状态。
+  ///
+  /// 默认为 false 时行为与引入偏好前一致：回前台不会自动开麦，需手动开关。
   final bool foregroundOnly;
   bool _foreground = true;
   bool get foreground => _foreground;
+
+  /// 「回前台自动恢复监听」偏好的读写；不注入时恒为关闭且不可修改。
+  final Future<bool> Function()? loadAutoResume;
+  final Future<void> Function(bool)? saveAutoResume;
+  bool _resumeOnForeground = false;
+
+  /// 用户显式开启的「回前台自动恢复监听」；默认关闭。
+  bool get resumeOnForeground => _resumeOnForeground;
 
   Future<void> setForeground(bool value) async {
     if (_disposed || _foreground == value) return;
@@ -130,7 +142,38 @@ class VoiceActivationController extends ChangeNotifier {
       await stop();
     } else {
       _notify();
+      // 开麦是敏感动作，只有用户显式选择过才自动恢复。
+      if (_resumeOnForeground &&
+          !_enabled &&
+          !busy &&
+          !_editingTemplates &&
+          _manualUsers == 0 &&
+          _templates.length >= 3) {
+        _diagnosticEvent('回到前台，按偏好自动恢复监听');
+        await setEnabled(true);
+      }
     }
+  }
+
+  /// 保存用户选择。开关监听本身仍由 [setEnabled] 负责。
+  Future<void> setResumeOnForeground(bool value) async {
+    if (_disposed || _resumeOnForeground == value) return;
+    final save = saveAutoResume;
+    if (save == null) return;
+    try {
+      await save(value);
+    } catch (_) {
+      // 写入偏好失败（存储不可用）时只把原因展示给用户：错误己在设置卡
+      // 可见，且偏好是配置而非数据，不必回滚或抛出。
+      if (_disposed) return;
+      error = '保存偏好失败，请重试';
+      _notify();
+      return;
+    }
+    if (_disposed) return;
+    _resumeOnForeground = value;
+    _diagnosticEvent(value ? '已开启回前台自动恢复监听' : '已关闭回前台自动恢复监听');
+    _notify();
   }
 
   final _mfcc = WakeWordMfcc();
@@ -166,6 +209,9 @@ class VoiceActivationController extends ChangeNotifier {
   BytesBuilder _command = BytesBuilder(copy: false);
   Uint8List? _retryAudio;
   WakeWordMatcher? _matcher;
+  bool _commandOnly = false;
+  String _noSpeechHint = '未听到完整指令，请重新说唤醒词';
+  String _tooShortHint = '指令太短，请重新说唤醒词';
   int _frames = 0;
   int _silence = 0;
   int _speechFrames = 0;
@@ -261,7 +307,8 @@ class VoiceActivationController extends ChangeNotifier {
     VoiceActivationPhase.starting => '正在打开麦克风…',
     VoiceActivationPhase.enrolling => '请只说一遍唤醒词，然后停顿',
     VoiceActivationPhase.listening => '正在监听唤醒词',
-    VoiceActivationPhase.recording => '已唤醒，请说出指令；停顿后自动转写',
+    VoiceActivationPhase.recording =>
+      _commandOnly ? '正在录制语音指令；停顿后自动转写' : '已唤醒，请说出指令；停顿后自动转写',
     VoiceActivationPhase.transcribing => '正在上传指令并转写…',
     VoiceActivationPhase.review => '转写已完成，请检查草稿后发送',
     VoiceActivationPhase.paused => '录音或媒体播放期间暂停唤醒',
@@ -297,6 +344,12 @@ class VoiceActivationController extends ChangeNotifier {
     } catch (_) {
       // 将损坏模板转成设置页可操作的提示，不打印用户的本地语音特征。
       if (!_disposed) error = '无法读取唤醒模板，请清除后重新录制';
+    }
+    try {
+      _resumeOnForeground = await loadAutoResume?.call() ?? false;
+    } catch (_) {
+      // 偏好读失败不比模板损坏严重：退回默认关闭（不自动开麦）。
+      _resumeOnForeground = false;
     }
     if (_disposed) return;
     loaded = true;
@@ -354,6 +407,29 @@ class VoiceActivationController extends ChangeNotifier {
     _notify();
   }
 
+  /// 从快捷入口（桌面快捷方式 / 小组件）直接录一条指令，不需要唤醒词。
+  ///
+  /// 与唤醒路径的区别：不走 DTW，也不要求模板；录音终点、转写、重试和草稿
+  /// 消费完全复用同一套逻辑。若原本在监听，录完仍回到监听。
+  Future<void> startVoiceCommand() async {
+    await initialize();
+    if (_disposed ||
+        !_foreground ||
+        busy ||
+        _editingTemplates ||
+        _manualUsers > 0) {
+      return;
+    }
+    // 先关掉可能正在运行的监听流，避免两个订阅同时写 _pending。
+    try {
+      await _closeAudio();
+    } catch (_) {
+      // 设备已经不可用；下面的 _open 会再报一次可控提示。
+    }
+    if (_disposed || !_foreground) return;
+    await _open(enrollment: false, command: true);
+  }
+
   Future<void> clearTemplates() async {
     if (_disposed || _editingTemplates) return;
     _editingTemplates = true;
@@ -372,7 +448,7 @@ class VoiceActivationController extends ChangeNotifier {
     }
   }
 
-  Future<void> _open({required bool enrollment}) async {
+  Future<void> _open({required bool enrollment, bool command = false}) async {
     if (_disposed || !_foreground) return;
     final epoch = ++_epoch;
     phase = VoiceActivationPhase.starting;
@@ -380,13 +456,22 @@ class VoiceActivationController extends ChangeNotifier {
     transcript = null;
     _retryAudio = null;
     _resetAudio();
+    _commandOnly = command;
+    _noSpeechHint = command ? '未听到完整指令，请重新开始语音输入' : '未听到完整指令，请重新说唤醒词';
+    _tooShortHint = command ? '指令太短，请重新开始语音输入' : '指令太短，请重新说唤醒词';
     _packets = _emptyPackets = _validFrames = _zeroFrames = _wakes = 0;
     _lastAudio = null;
     _rms = 0;
     _speech = false;
     _bestDistance = null;
     _decision = '等待有效音频帧';
-    _diagnosticEvent(enrollment ? '开始录制模板' : '开始监听');
+    _diagnosticEvent(
+      enrollment
+          ? '开始录制模板'
+          : command
+          ? '快捷入口开始录制指令'
+          : '开始监听',
+    );
     _matcher = WakeWordMatcher(List.of(_templates));
     _notify();
     try {
@@ -419,7 +504,14 @@ class VoiceActivationController extends ChangeNotifier {
         }
         phase = enrollment
             ? VoiceActivationPhase.enrolling
+            : command
+            ? VoiceActivationPhase.recording
             : VoiceActivationPhase.listening;
+        if (command) {
+          // 指令录音从第一个完整帧开始计，命令行不需要前置缓存。
+          _command = BytesBuilder(copy: false);
+          _frames = _silence = _speechFrames = 0;
+        }
         final openedAt = _now();
         _subscription = stream.listen(
           (bytes) {
@@ -531,7 +623,7 @@ class VoiceActivationController extends ChangeNotifier {
       if ((_speechFrames >= 10 && _silence >= 60) || _frames >= 3000) {
         unawaited(finishRecording());
       } else if (_speechFrames < 10 && _frames >= 400) {
-        _returnToListening('未听到完整指令，请重新说唤醒词');
+        _returnToListening(_noSpeechHint);
       }
       return;
     }
@@ -584,6 +676,7 @@ class VoiceActivationController extends ChangeNotifier {
       return;
     }
     _wakes++;
+    _commandOnly = false;
     _decision = '已唤醒';
     _diagnosticEvent('模板匹配确认，开始指令录音');
     phase = VoiceActivationPhase.recording;
@@ -643,7 +736,7 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> finishRecording() async {
     if (phase != VoiceActivationPhase.recording) return;
     if (_speechFrames < 5) {
-      _returnToListening('指令太短，请重新说唤醒词');
+      _returnToListening(_tooShortHint);
       return;
     }
     _retryAudio = _wav(_command.takeBytes());
@@ -708,6 +801,10 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   void _returnToListening([String? message]) {
+    // 快捷入口不是监听会话：结束时必须关麦，否则「录完一条指令」会留下
+    // 一个永远不会再用的麦克风占用（用户看到持续录音提示）。
+    final closeDevice = _commandOnly && !_enabled;
+    _commandOnly = false;
     _command = BytesBuilder(copy: false);
     _retryAudio = null;
     _matcher?.reset();
@@ -720,6 +817,9 @@ class VoiceActivationController extends ChangeNotifier {
     error = message;
     _diagnosticEvent(_enabled ? '返回唤醒监听，进入冷却' : '返回关闭状态');
     _notify();
+    if (closeDevice) {
+      unawaited(_closeAudio().catchError((Object _) {}));
+    }
   }
 
   Future<void> pauseForManualRecording() async {

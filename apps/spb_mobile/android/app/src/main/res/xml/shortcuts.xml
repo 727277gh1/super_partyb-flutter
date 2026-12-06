@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  静态应用快捷方式（Android 7.1 / API 25+）：长按图标 → 「语音输入」。
+
+  ## 为什么走深链而不是直接指定 QuickCaptureActivity
+
+  语音指令需要**主应用的前台界面**：唤醒控制器（`voiceActivationProvider`）
+  只在主 engine 装配，临时分享 engine（`QuickCaptureActivity`）明确不建采集。
+  因此快捷方式落到 `MainActivity`，由 `app_links` 把 `partyb://voice/command`
+  交给 `AuthDeepLinkReceiver`，再由根组件打开输入页并调用
+  `startVoiceCommand()`——与磁贴/分享入口是两条不同路径，不能混用。
+
+  ## 站位符注意
+
+  `android:targetPackage` 必须是**字面值**：清单里的 `${applicationId}`
+  占位符只在 AndroidManifest 中生效，资源 XML 不会被替换。包名与
+  `app/build.gradle.kts` 的 `applicationId` 必须一致，由
+  `test/android_shortcut_test.dart` 守卫生效。
+
+  ## 为什么 data 用自定义 scheme
+
+  静态快捷方式的 `<intent>` 不支持 extras，只能用 action/data 传参；
+  `partyb://voice/command` 也已在 MainActivity 的 intent-filter 中声明。
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_voice_input"
+        android:shortcutDisabledMessage="@string/shortcut_voice_disabled"
+        android:shortcutId="voice_input"
+        android:shortcutLongLabel="@string/shortcut_voice_long"
+        android:shortcutShortLabel="@string/shortcut_voice_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="partyb://voice/command"
+            android:targetClass="com.atjog.spb.spb_mobile.MainActivity"
+            android:targetPackage="com.atjog.spb.spb_mobile" />
+    </shortcut>
+</shortcuts>

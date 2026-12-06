@@ -109,6 +109,54 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('快捷入口请求打开输入页并直接录音，不要求唤醒词', (tester) async {
+    createVoice();
+    await voice.initialize();
+    final harness = await pumpApp(tester, voiceActivation: voice);
+    harness.container.read(voiceCommandRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.overlay,
+    );
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(voice.phase, VoiceActivationPhase.recording);
+    expect(audio.active, isTrue);
+    // 已经在输入页再点一次：不叠页，也不重复开麦。
+    final starts = audio.starts;
+    harness.container.read(voiceCommandRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(audio.starts, starts);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('后台收到快捷入口先挂起，回前台后再开麦', (tester) async {
+    createVoice();
+    await voice.initialize();
+    await voice.setForeground(false);
+    final harness = await pumpApp(tester, voiceActivation: voice);
+    harness.container.read(voiceCommandRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    expect(audio.starts, 0, reason: '不在前台时不能开麦');
+    expect(find.byType(OverlayQuickCapturePage), findsNothing);
+    for (final state in const [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.overlay,
+    );
+    expect(voice.phase, VoiceActivationPhase.recording);
+    expect(audio.starts, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('返回键保护未完成的语音，确认丢弃后停止本次转写', (tester) async {
     createVoice();
     final harness = await pumpApp(tester, voiceActivation: voice);

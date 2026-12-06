@@ -523,6 +523,125 @@ void main() {
     await recorder.dispose();
   });
 
+  test('快捷入口不喊唤醒词也能录指令、转写并等待草稿消费', () async {
+    await controller.initialize();
+    await controller.startVoiceCommand();
+    expect(wakes, 0, reason: '快捷入口不能走唤醒词路径');
+    expect(source.active, isTrue);
+    expect(controller.phase, VoiceActivationPhase.recording);
+    expect(controller.status, contains('正在录制语音指令'));
+    source.feed(phrase());
+    source.feed(silence(65));
+    await flush();
+    expect(uploads, hasLength(1));
+    expect(controller.phase, VoiceActivationPhase.review);
+    expect(controller.transcript, '识别出的指令');
+    expect(controller.enabled, isFalse, reason: '快捷入口不隐式开启监听');
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(source.active, isFalse, reason: '完成指令后必须释放麦克风');
+  });
+
+  test('快捷入口无有效语音时释放设备并使用指令提示', () async {
+    await controller.initialize();
+    await controller.startVoiceCommand();
+    source.feed(silence(400));
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(controller.error, '未听到完整指令，请重新开始语音输入');
+    expect(source.active, isFalse);
+    expect(wakes, 0);
+  });
+
+  test('已在录音、非前台或模板正在编辑时快捷入口不重开麦克风', () async {
+    await controller.initialize();
+    await controller.startVoiceCommand();
+    final starts = source.starts;
+    await controller.startVoiceCommand();
+    expect(source.starts, starts, reason: '忙时不能叠加第二个采集会话');
+    await controller.setForeground(false);
+    await controller.startVoiceCommand();
+    expect(source.active, isFalse);
+    expect(source.starts, starts);
+    await controller.setForeground(true);
+    await controller.startVoiceCommand();
+    expect(source.starts, starts + 1);
+  });
+
+  test('回前台自动恢复监听需显式偏好，默认关闭', () async {
+    await controller.setEnabled(true);
+    await controller.setForeground(false);
+    expect(controller.enabled, isFalse);
+    await controller.setForeground(true);
+    await flush();
+    expect(controller.enabled, isFalse, reason: '未开偏好时不能自动开麦');
+    expect(source.active, isFalse);
+  });
+
+  test('开启偏好后回前台自动恢复监听，并持久化选择', () async {
+    final savedPrefs = <bool>[];
+    controller.dispose();
+    await flush();
+    source = FakePcmSource();
+    controller = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => saved,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {
+        wakes++;
+      },
+      loadAutoResume: () async => true,
+      saveAutoResume: (value) async {
+        savedPrefs.add(value);
+      },
+    );
+    await controller.initialize();
+    expect(controller.resumeOnForeground, isTrue, reason: '偏好必须从存储加载');
+    await controller.setEnabled(true);
+    await controller.setForeground(false);
+    expect(controller.enabled, isFalse);
+    expect(source.active, isFalse);
+    await controller.setForeground(true);
+    await flush();
+    expect(controller.enabled, isTrue);
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(source.active, isTrue);
+    await controller.setResumeOnForeground(false);
+    expect(savedPrefs, [false]);
+    await controller.setForeground(false);
+    await controller.setForeground(true);
+    await flush();
+    expect(controller.enabled, isFalse, reason: '关掉偏好后不能再自动开麦');
+  });
+
+  test('模板不足时即使偏好开启也不在回前台自动开麦', () async {
+    controller.dispose();
+    await flush();
+    source = FakePcmSource();
+    controller = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => jsonEncode([
+        WakeWordTemplate(
+          List.generate(30, (_) => [1.0, ...List.filled(12, 0.0)]),
+        ).toJson(),
+      ]),
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+      loadAutoResume: () async => true,
+      saveAutoResume: (_) async {},
+    );
+    await controller.initialize();
+    expect(controller.templates, hasLength(1));
+    await controller.setForeground(false);
+    await controller.setForeground(true);
+    await flush();
+    expect(controller.enabled, isFalse);
+    expect(source.starts, 0);
+  });
+
   test('流中断清理状态；损坏模板不打开麦克风', () async {
     await controller.setEnabled(true);
     source.stream!.addError(StateError('device disconnected'));

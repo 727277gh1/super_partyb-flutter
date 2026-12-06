@@ -81,6 +81,15 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
     if (initialScene != null && initialScene.isNotEmpty) {
       _openQrLogin(initialScene);
     }
+    // 同理：快捷方式冷启动时 `voiceCommandRequestProvider` 已经有值，
+    // `ref.listen` 不会为初值触发。
+    if (ref.read(voiceCommandRequestProvider) > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        // 冷启动时通常已在前台；若尚未 resumed，请求保持挂起。
+        _openVoiceInput(startCommand: true);
+      });
+    }
     // 离线写队列（issue #30）：与桌面端同构的预热（见 `apps/spb_desktop/lib/app.dart`
     // 同一行的说明）。
     //
@@ -215,19 +224,60 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
       AppLifecycleState.inactive => null,
     };
     if (foreground != null) {
-      unawaited(ref.read(voiceActivationProvider)?.setForeground(foreground));
+      if (foreground) {
+        unawaited(_resumeVoiceForeground());
+      } else {
+        unawaited(ref.read(voiceActivationProvider)?.setForeground(false));
+      }
     }
   }
 
-  void _openVoiceInput() {
-    if (!mounted ||
-        ref.read(voiceActivationProvider)?.foreground != true ||
-        _router.routerDelegate.currentConfiguration.last.matchedLocation ==
-            SpbRoutes.overlay) {
-      return;
+  /// 回前台：先让控制器恢复（可能按偏好自动开麦），再处理挂起的快捷入口请求。
+  ///
+  /// ## 为什么不能直接并发调
+  ///
+  /// 快捷方式把应用从后台拉起来时，`resumed` 与深链到达几乎同时发生：
+  /// 先到的请求会被 `foreground == false` 拦下，而控制器恢复时 `phase`
+  /// 正处于 `starting`（busy），此时 `startVoiceCommand()` 会被前置条件忽略。
+  /// 必须先 await 恢复，再开麦录指令。
+  Future<void> _resumeVoiceForeground() async {
+    final voice = ref.read(voiceActivationProvider);
+    await voice?.setForeground(true);
+    if (!mounted) return;
+    if (ref.read(voiceCommandRequestProvider) > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openVoiceInput(startCommand: true);
+      });
+    }
+  }
+
+  /// 打开（或复用）语音输入页。返回 false 表示当时不在前台，请求未消费。
+  bool _openVoiceInput({bool startCommand = false}) {
+    if (!mounted || ref.read(voiceActivationProvider)?.foreground != true) {
+      return false;
+    }
+    if (startCommand) {
+      ref.read(voiceCommandRequestProvider.notifier).consume();
+    }
+    if (_router.routerDelegate.currentConfiguration.last.matchedLocation ==
+        SpbRoutes.overlay) {
+      // 已经在输入页：快捷入口不叠加第二个页面，直接开始录这一条。
+      if (startCommand) {
+        final voice = ref.read(voiceActivationProvider);
+        if (voice != null) unawaited(voice.startVoiceCommand());
+      }
+      return true;
     }
     // push 保留原页面与表单，输入页关闭后回到唤醒前的位置。
     unawaited(_router.push<void>(SpbRoutes.overlay));
+    if (!startCommand) return true;
+    // 开麦要等输入页挂载后再做：它要监听控制器状态才能显示“正在录音”。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final voice = ref.read(voiceActivationProvider);
+      if (voice != null) unawaited(voice.startVoiceCommand());
+    });
+    return true;
   }
 
   @override
@@ -268,6 +318,11 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
     final voiceActivation = ref.watch(voiceActivationProvider);
     _voiceActivation = voiceActivation;
     ref.listen<int>(voiceWakeRequestProvider, (_, _) => _openVoiceInput());
+    ref.listen<int>(voiceCommandRequestProvider, (_, next) {
+      if (next <= 0) return;
+      // 不在前台时不能消费：回到前台后由 [_resumeVoiceForeground] 再处理。
+      _openVoiceInput(startCommand: true);
+    });
     // 扫码登录深链 → 导航到确认页。
     //
     // ## 为什么导航只在这一个地方

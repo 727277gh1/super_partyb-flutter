@@ -50,6 +50,30 @@ class AppLinksDeepLinkSource implements DeepLinkSource {
   Stream<Uri> uriStream() => _links.uriLinkStream;
 }
 
+/// 语音输入快捷入口的深链（`partyb://voice/command`）。
+///
+/// ## 为什么要单独一个类型
+///
+/// 这是**客户端动作**，不是后端地址：它不像 [OidcCallbackUri] / `QrLoginUri`
+/// 那样与服务器共享契约，因此放在 app 层而不是 `spb_api`。但它必须同时与
+/// `AndroidManifest.xml` 的 intent-filter、`res/xml/shortcuts.xml` 的
+/// `android:data` 保持一致，由 `test/android_shortcut_test.dart` 守卫。
+class VoiceCommandUri {
+  const VoiceCommandUri._();
+
+  static const String scheme = 'partyb';
+  static const String host = 'voice';
+  static const String path = '/command';
+
+  /// 静态快捷方式里写的完整地址；与上面三个常量必须同源。
+  static const String launch = '$scheme://$host$path';
+
+  /// 只接受完全匹配：`partyb://voice` 下的其他 path 属于未来扩展，
+  /// 不应被当成录音指令。
+  static bool matches(Uri uri) =>
+      uri.scheme == scheme && uri.host == host && uri.path == path;
+}
+
 /// OIDC 回调接收器。
 ///
 /// ## 职责
@@ -78,6 +102,7 @@ class AuthDeepLinkReceiver {
     required this.pendingState,
     this.onError,
     this.onQrLoginScene,
+    this.onVoiceCommand,
   });
 
   final DeepLinkSource source;
@@ -118,6 +143,12 @@ class AuthDeepLinkReceiver {
   /// 「点了链接毫无反应」，而去重/鉴权都是路由层的职责。
   final void Function(String scene)? onQrLoginScene;
 
+  /// 收到语音输入快捷入口深链时回调。
+  ///
+  /// 与扫码登录同理，它只投递事实：导航与开麦由根组件完成，接收器不持有
+  /// 路由也不碰控制器。未登录时也照样投递——路由守则会先带去登录页。
+  final void Function()? onVoiceCommand;
+
   StreamSubscription<Uri>? _sub;
 
   /// 开始监听。**幂等**：重复调用不会重复订阅。
@@ -144,6 +175,12 @@ class AuthDeepLinkReceiver {
   }
 
   Future<void> _handle(Uri uri) async {
+    // 语音输入快捷方式：交给根组件打开输入页并直接录音。
+    if (VoiceCommandUri.matches(uri)) {
+      onVoiceCommand?.call();
+      return;
+    }
+
     // App 扫码登录深链：交给上层导航到确认页。它**不是** OIDC 回调，
     // 不能走下面的 token 交换逻辑（scene 不是授权码）。
     if (QrLoginUri.matches(uri)) {

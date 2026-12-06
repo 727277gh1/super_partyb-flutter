@@ -200,6 +200,63 @@ void main() {
     }
   });
 
+  test('回前台自动恢复监听偏好按账号存放，默认关闭', () async {
+    final db = AppDatabase(NativeDatabase.memory());
+    final preferences = PreferencesStore(db);
+    var user = 'user-a';
+    final container = ProviderContainer(
+      overrides: [
+        authStateProvider.overrideWith(_Auth.new),
+        currentUserIdProvider.overrideWith((ref) async => user),
+        preferencesStoreProvider.overrideWithValue(preferences),
+        speechApiProvider.overrideWithValue(_Speech()),
+        pcmAudioSourceProvider.overrideWithValue(_Audio.new),
+      ],
+    );
+    final subscription = container.listen(voiceActivationProvider, (_, _) {});
+    try {
+      final auth = container.read(authStateProvider.notifier) as _Auth;
+      auth.authenticate();
+      await container.read(currentUserIdProvider.future);
+      final first = container.read(voiceActivationProvider)!;
+      await first.initialize();
+      expect(first.resumeOnForeground, isFalse, reason: '默认不能在回前台时自动开麦');
+      await first.setResumeOnForeground(true);
+      expect(first.resumeOnForeground, isTrue);
+      expect(
+        await preferences.getBool(
+          'voice.resume_on_foreground.v1.user-a',
+          defaultValue: false,
+        ),
+        isTrue,
+      );
+      // 同账号刷新后控制器保留，偏好也还在。
+      container.invalidate(currentUserIdProvider);
+      await container.read(currentUserIdProvider.future);
+      expect(container.read(voiceActivationProvider), same(first));
+      expect(first.resumeOnForeground, isTrue);
+      // 换账号：新控制器读自己的键，不能沿用上一个账号的选择。
+      user = 'user-b';
+      container.invalidate(currentUserIdProvider);
+      await container.read(currentUserIdProvider.future);
+      final second = container.read(voiceActivationProvider)!;
+      await second.initialize();
+      expect(second.resumeOnForeground, isFalse);
+      expect(
+        await preferences.getBool(
+          'voice.resume_on_foreground.v1.user-b',
+          defaultValue: false,
+        ),
+        isFalse,
+      );
+    } finally {
+      subscription.close();
+      container.dispose();
+      await Future<void>.delayed(Duration.zero);
+      await db.close();
+    }
+  });
+
   test('临时分享 engine 不创建唤醒设备', () {
     var sources = 0;
     final container = ProviderContainer(
