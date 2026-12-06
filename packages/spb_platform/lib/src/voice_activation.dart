@@ -413,11 +413,16 @@ class VoiceActivationController extends ChangeNotifier {
   /// 消费完全复用同一套逻辑。若原本在监听，录完仍回到监听。
   Future<void> startVoiceCommand() async {
     await initialize();
-    if (_disposed ||
-        !_foreground ||
-        busy ||
-        _editingTemplates ||
-        _manualUsers > 0) {
+    if (_disposed || !_foreground || _editingTemplates || _manualUsers > 0) {
+      return;
+    }
+    // `starting` 可以被打断：它只代表上一次开麦还没返回（例如回前台自动恢复
+    // 监听正在等 `source.start()`）。`_open` 的 epoch 会让旧续体自行退出并
+    // 交还设备，所以这里若按 [busy] 直接返回，用户点了快捷入口就什么也不会
+    // 发生——而那时控制器恰好正忙是常态。
+    if (phase == VoiceActivationPhase.enrolling ||
+        phase == VoiceActivationPhase.recording ||
+        phase == VoiceActivationPhase.transcribing) {
       return;
     }
     // 先关掉可能正在运行的监听流，避免两个订阅同时写 _pending。

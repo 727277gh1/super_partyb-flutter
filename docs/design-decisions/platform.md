@@ -972,8 +972,11 @@ DesktopIntegration._navigateToRole(main) → _router.go('/')   # 把落点顶掉
 「语音输入」）与桌面小组件（2×1，整块可点）都用 `partyb://voice/command` 拉起
 主 Activity，由 `AuthDeepLinkReceiver` 投递事实，根组件打开快速输入页后调用
 `startVoiceCommand()`。该路径不经过 DTW，但复用同一套录音终点、转写、重试与
-草稿消费；未开启监听时录完即释放麦克风，已在监听时结束后回到监听。临时分享
-engine 不装配采集，因此两个入口都不能直接指向 `QuickCaptureActivity`。
+草稿消费；未开启监听时录完即释放麦克风，已在监听时结束后回到监听。`starting`
+（上一次开麦还未返回，通常是回前台自动恢复监听正在等设备）不阻止快捷入口：
+新会话的 epoch 让旧续体自行退出并交还设备，否则用户点了快捷入口、恰好碰上
+控制器忙时什么都录不到。临时分享 engine 不装配采集，因此两个入口都不能直接
+指向 `QuickCaptureActivity`。
 
 小组件本身不开录音、不常驻、不起前台服务：它只在点击时交出一个
 `PendingIntent`（发送方是可见的启动器，不受 Android 14 后台启动收紧影响），

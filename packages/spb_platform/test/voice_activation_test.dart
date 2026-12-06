@@ -554,6 +554,32 @@ void main() {
     expect(wakes, 0);
   });
 
+  test('开麦途中点快捷入口不被丢弃，最终按指令录音', () async {
+    await controller.initialize();
+    // 回前台自动恢复监听正在等设备返回：此时 phase == starting。
+    source.startBarrier = Completer<void>();
+    final enabling = controller.setEnabled(true);
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.starting);
+    final command = controller.startVoiceCommand();
+    await flush();
+    source.startBarrier!.complete();
+    await Future.wait([enabling, command]);
+    await flush();
+    expect(
+      controller.phase,
+      VoiceActivationPhase.recording,
+      reason: '快捷入口必须能插队，否则用户点了没反应',
+    );
+    expect(source.active, isTrue);
+    // 旧会话必须已交还设备：只留一个订阅，指令照旧能录完并上传一次。
+    source.feed(phrase());
+    source.feed(silence(65));
+    await flush();
+    expect(uploads, hasLength(1));
+    expect(controller.transcript, '识别出的指令');
+  });
+
   test('已在录音、非前台或模板正在编辑时快捷入口不重开麦克风', () async {
     await controller.initialize();
     await controller.startVoiceCommand();
