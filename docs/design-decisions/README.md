@@ -149,4 +149,4 @@
 | §6.119 | 模态载体与动效策略（#132）：桌面 dialog / 移动 sheet 判据走主题注入、`popped` ≠ `completed` 的退场时序更正、`SpbMotion`（`animateTo` 不接受零时长故改用 `jumpTo`）、copyFeedback/超时/防抖不归零、按帧采样验证「瞬时到达 vs 仍在途中」（2026-11） | [`ui.md`](ui.md) |
 | §6.120 | 两端工作概览首页，复用对话列表、待确认查询与按工作加载的交付物 | [`architecture.md`](architecture.md#6120-两端工作概览首页) |
 | §6.121 | 桌面与移动端录音模板唤醒：本地 MFCC/DTW、后端 ASR 回填草稿及后续优化 | [`platform.md`](platform.md#6121-桌面录音模板唤醒本地-mfccdtw后端-asr-回填草稿) · [后续优化](platform.md#后续优化先验证当前实现暂不替换模型) |
-| §6.122 | 本地能力与 pigo 技能桥接提案：候选前台只读闭环、跨项目契约及安全/可见性待决项（设计提案，2026-12） | [`local-capabilities.md`](local-capabilities.md) |
+| §6.122 | 本地能力与 pigo 技能桥接提案：候选前台只读闭环、跨项目契约及安全/可见性待决项；语音草稿控制不属于设备桥接（设计提案，2026-12） | [`local-capabilities.md`](local-capabilities.md) |
