@@ -29,10 +29,13 @@ class _FakeSource implements PcmAudioSource {
   @override
   Future<Stream<Uint8List>> start() async {
     starts++;
-    // `sync: true`：取消订阅在 FakeAsync 里同步完成。广播 + 异步投递会让
-    // `subscription.cancel()` 的续体排到只由真实事件循环驱动的队列上，
-    // 于是「重录」在测试里永远等不到关麦完成（生产环境无此问题）。
-    stream = StreamController<Uint8List>(sync: true);
+    // `sync: true` 让取消订阅同步完成；`onCancel` 必须是个**真的** async
+    // 回调，否则 `subscription.cancel()` 返回 SDK 的 `_nullFuture`（在 root
+    // zone 完成的常量 Future），`await` 它的续体会被排到 root 的微任务队列
+    // 上——`testWidgets` 的 FakeAsync 推不动，第二次开麦（「重录」）就永远
+    // 卡在关麦处（生产用真实设备的 Future，无此问题）。给了 `onCancel`，
+    // 取消返回的是本 zone 创建的 Future，pump 才推得动。
+    stream = StreamController<Uint8List>(sync: true, onCancel: () async {});
     return stream!.stream;
   }
 
@@ -132,6 +135,7 @@ void main() {
     VoidCallback? onClose,
     Future<void> Function()? onOpenSettings,
     bool settingsDiscardsDraft = true,
+    VoiceCommandIntent? commandIntent,
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
@@ -140,6 +144,7 @@ void main() {
       onClose: onClose,
       onOpenSettings: onOpenSettings,
       settingsDiscardsDraft: settingsDiscardsDraft,
+      commandIntent: commandIntent,
     ),
   );
 
@@ -250,23 +255,20 @@ void main() {
       await tester.pumpWidget(build());
 
       await enterCommandMode(tester);
+      final starts = source.starts;
       _deliverTranscript(voice, '重录');
-      await tester.pump();
+      // 重录＝丢弃本条结果（不结束采集）＋ 重新开麦。这条链要走两轮
+      // `_device` 串行动作，落地时机由 FakeAsync 的微任务队列决定，故循环到
+      // 真的开麦为止（带上限，免得实现退化时变成死等）。
+      for (var i = 0; i < 40 && source.starts == starts; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
       await tester.pump();
 
-      // ## 这条用例固定的是什么（以及刻意没固定什么）
-      //
-      // 重录＝acknowledge（退出 review、丢弃本条结果）＋ 再次
-      // `startVoiceCommand()`。后者与「按按钮进入命令模式」是**同一个调用**，
-      // 开麦行为由上面那条用例守着（`source.starts == 1`）。
-      //
-      // 这里不打断言重录后的重新开麦：`acknowledgeTranscript` 会走
-      // `_closeAudio` 的 `subscription.cancel()`，其续体在 `testWidgets` 的
-      // FakeAsync 下不随 `pump` 恢复（生产走真实事件循环，无此问题），
-      // 断言它只会得到一条与实现无关的失败。固定的是**用户可见**契约：
-      // 命令词没有变成草稿，页面仍停在命令模式。
+      expect(source.starts, greaterThan(starts), reason: '重录应重新开麦');
       expect(find.text('退出命令模式'), findsOneWidget, reason: '仍在命令模式');
       expect(find.text('重录'), findsNothing, reason: '命令词不得变成草稿');
+      expect(voice.transcript, isNull, reason: '旧结果必须被丢弃，否则会重复重录');
       await stopVoice(tester);
     });
 
@@ -329,6 +331,118 @@ void main() {
       );
       expect(opened, 1);
       await stopVoice(tester);
+    });
+
+    testWidgets('快捷入口意图：挂载即进入命令模式并开麦', (tester) async {
+      createVoice();
+      final intent = VoiceCommandIntent()..request();
+      addTearDown(intent.dispose);
+      await tester.pumpWidget(build(commandIntent: intent));
+      // 意图在 `initState` 里取走，开麦放到首帧后。
+      await tester.pump();
+      await tester.pump();
+
+      expect(intent.pending, isFalse, reason: '请求应被页面取走');
+      expect(source.starts, 1, reason: '命令意图不得只打开页面而不开麦');
+      expect(find.text('退出命令模式'), findsOneWidget, reason: '界面要如实显示命令模式');
+      await stopVoice(tester);
+    });
+
+    testWidgets('快捷入口意图：页面已打开时再请求 → 重新开麦', (tester) async {
+      createVoice();
+      final intent = VoiceCommandIntent();
+      addTearDown(intent.dispose);
+      await tester.pumpWidget(build(commandIntent: intent));
+
+      await enterCommandMode(tester);
+      final starts = source.starts;
+      // 录完一条后再触发一次（用户在小组件上再点一下）。
+      _deliverTranscript(voice, '打开设置');
+      voice.discardTranscript();
+      intent.request();
+      for (var i = 0; i < 40 && source.starts == starts; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pump();
+
+      expect(source.starts, greaterThan(starts), reason: '新意图要重新开麦');
+      await stopVoice(tester);
+    });
+
+    testWidgets('录音自然结束（没拿到结果）→ 退出模式并给出原因', (tester) async {
+      createVoice();
+      await tester.pumpWidget(build());
+
+      await enterCommandMode(tester);
+      expect(find.text('正在听语音命令…'), findsOneWidget);
+
+      // 控制器在无语音/太短/切后台时会自己结束采集，并把原因写进 `error`。
+      voice.error = '未听到完整指令，请重新开始语音输入';
+      unawaited(voice.stop());
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('退出命令模式'), findsNothing, reason: '不该停在已结束的命令模式里');
+      expect(find.text('语音命令'), findsOneWidget);
+      expect(find.text('未听到完整指令，请重新开始语音输入'), findsOneWidget);
+      expect(find.text('正在听语音命令…'), findsNothing);
+    });
+
+    testWidgets('命令录完回到唤醒监听态 → 退出命令模式', (tester) async {
+      createVoice();
+      await tester.pumpWidget(build());
+
+      await enterCommandMode(tester);
+      // 用户本来就开着唤醒监听时，命令采集结束会回到 `listening`
+      //（`_returnToListening` 按 `_enabled` 决定落点），而不是 `off`。
+      voice
+        ..phase = VoiceActivationPhase.listening
+        ..notifyListeners();
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        find.text('退出命令模式'),
+        findsNothing,
+        reason: '回到监听态仍显示命令模式，会让用户以为还在录命令',
+      );
+      expect(find.text('语音命令'), findsOneWidget);
+      await stopVoice(tester);
+    });
+
+    testWidgets('转写失败 → 提示取自控制器，模式保留（可重试）', (tester) async {
+      createVoice();
+      await tester.pumpWidget(build());
+
+      await enterCommandMode(tester);
+      voice
+        ..phase = VoiceActivationPhase.error
+        ..error = '转写失败，请检查网络和服务端语音配置后重试，或取消录音'
+        ..notifyListeners();
+      await tester.pump();
+
+      expect(find.textContaining('转写失败'), findsOneWidget);
+      expect(
+        find.text('退出命令模式'),
+        findsOneWidget,
+        reason: '转写失败仍可重试或取消，不能悄悄退出模式',
+      );
+      await stopVoice(tester);
+    });
+
+    testWidgets('开麦失败（没进入采集相位）→ 退出模式并说明', (tester) async {
+      createVoice();
+      // 不在前台时 `startVoiceCommand` 直接返回：相位停在 off。
+      await voice.setForeground(false);
+      await tester.pumpWidget(build());
+
+      await tester.tap(find.byKey(const ValueKey('overlay-voice-command')));
+      await tester.pump();
+      await tester.pump();
+
+      expect(source.starts, 0, reason: '后台不允许开麦');
+      expect(find.text('语音命令'), findsOneWidget, reason: '不能停在假的开麦状态');
+      expect(find.textContaining('无法开始语音命令录音'), findsOneWidget);
     });
 
     testWidgets('按「退出命令模式」放弃本条，草稿不受影响', (tester) async {

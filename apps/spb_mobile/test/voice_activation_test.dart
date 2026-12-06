@@ -122,12 +122,23 @@ void main() {
     expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
     expect(voice.phase, VoiceActivationPhase.recording);
     expect(audio.active, isTrue);
-    // 已经在输入页再点一次：不叠页，也不重复开麦。
+    // 页面**自己**进入命令模式：否则麦克风在录「命令」而界面按听写渲染，
+    // 用户说「打开设置」会被当成正文追加（这是本用例最初的缺陷）。
+    expect(find.text('退出命令模式'), findsOneWidget);
+    // 已经在输入页再点一次：不叠页，也不重复开麦（当前正在录音）。
     final starts = audio.starts;
     harness.container.read(voiceCommandRequestProvider.notifier).request();
     await tester.pumpAndSettle();
     expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
     expect(audio.starts, starts);
+    // 命令真的被分派：说「返回」走页面自己的返回语义（无草稿直接关）。
+    voice
+      ..phase = VoiceActivationPhase.review
+      ..transcript = '返回'
+      ..transcriptRevision = voice.transcriptRevision + 1
+      ..notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.byType(OverlayQuickCapturePage), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

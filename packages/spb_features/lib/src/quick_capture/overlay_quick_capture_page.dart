@@ -104,6 +104,7 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.initialFiles = const [],
     this.initialError,
     this.voiceActivation,
+    this.commandIntent,
     this.onOpenSettings,
     this.settingsDiscardsDraft = true,
     this.fillController,
@@ -114,6 +115,16 @@ class OverlayQuickCapturePage extends StatefulWidget {
   final QuickCaptureFillController? fillController;
   final ValueNotifier<bool>? fillMode;
   final VoiceActivationController? voiceActivation;
+
+  /// 宿主投递「请开始一条语音命令」的通道（快捷方式 / 桌面小组件用）。
+  ///
+  /// ## 为什么快捷入口必须经过本页
+  ///
+  /// 命令模式是**页面**的状态：哪一帧显示什么提示、结束后草稿怎么办、哪条
+  /// 转写算命令。若宿主直接调控制器开麦，录的是「命令」而界面按听写渲染，
+  /// 用户说的一句「打开设置」会被当成正文追加（既没执行，也是伪造内容）。
+  /// 故快捷入口只投递意图，由本页统一开麦、渲染与收尾。
+  final VoiceCommandIntent? commandIntent;
 
   /// 打开设置页。null 表示本宿主没有设置页可达（如临时分享 engine）。
   ///
@@ -252,6 +263,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 识别，且只处理一条：执行完成即退出（见 `_dispatchVoiceCommand`）。
   bool _commandMode = false;
 
+  /// 命令模式的采集是否**已经真的开始过**（离开 `off` 至少一次）。
+  ///
+  /// ## 为什么要单独记这个（不能只看 `phase == off`）
+  ///
+  /// `_startCommandMode` 里开麦是异步的，`off` 是它的起点；只按 `off` 判断
+  /// 「采集结束了」会在开麦前的帧上误退模式。反过来，录音自然结束（无语音、
+  /// 太短、切后台、设备中断）时相位也是 `off`，不退出的话界面会一直宣称
+  /// 「正在听…」，而麦克风早已关闭——用户对着空气说话，这是最坏的失败。
+  /// 故用「见过 active 相位」作为已开始的证据，再按 `off` 判结束。
+  bool _commandArmed = false;
+
   @override
   void initState() {
     super.initState();
@@ -264,7 +286,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     widget.fillController?.addListener(_onFillChanged);
     widget.fillMode?.addListener(_onFillChanged);
     widget.voiceActivation?.addListener(_onVoiceChanged);
+    widget.commandIntent?.addListener(_onCommandIntent);
     _onVoiceChanged();
+    if ((widget.commandIntent?.pending ?? false)) {
+      // 快捷入口可能比页面早到（冷启动、后台挂起后回前台）。放到首帧后执行：
+      // `_startCommandMode` 会 setState，且在 initState 内开麦会让首帧渲染
+      // 与采集启动互相等待。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onCommandIntent();
+      });
+    }
     if (widget.initialFiles.isNotEmpty) {
       _loadingInitialFiles = true;
       _addFiles(widget.initialFiles).whenComplete(() {
@@ -289,6 +320,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       oldWidget.voiceActivation?.removeListener(_onVoiceChanged);
       widget.voiceActivation?.addListener(_onVoiceChanged);
       _onVoiceChanged();
+    }
+    if (oldWidget.commandIntent != widget.commandIntent) {
+      // 宿主换了通道（测试与重新装配）时把未消费的请求从旧通道上摘下来，
+      // 否则旧通道会一直保留 pending，下一次挂载被误判成新请求。
+      oldWidget.commandIntent?.removeListener(_onCommandIntent);
+      widget.commandIntent?.addListener(_onCommandIntent);
     }
   }
 
@@ -323,12 +360,56 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         _dispatchVoiceCommand(voice!, text);
         return;
       }
+      if (_commandMode && _commandCaptureEnded(voice)) {
+        // 采集在拿到结果前就结束了：退出模式，并把控制器写下的原因显示出来。
+        // 不退出去的话界面会一直宣称「正在听…」，而麦克风已经关了。
+        _exitCommandMode(voice?.error ?? '语音命令已结束，请重新开始', HintKind.warn);
+        return;
+      }
       if (!_busy && !_fillBusy && text != null && text.isNotEmpty) {
         _appendVoiceText(text);
         voice!.acknowledgeTranscript(voice.transcriptRevision);
       }
       setState(() {});
     });
+  }
+
+  /// 命令采集是否已**开始过**，或已**在没有结果的情况下结束**。
+  ///
+  /// 两个动作都是对 [_commandArmed] 的维护，故合并在一处，免得两个调用点
+  /// 记住不同的顺序。`review` 不在此列：那是结果已到、等待分派的相位。
+  bool _commandCaptureEnded(VoiceActivationController? voice) {
+    final phase = voice?.phase;
+    if (phase == VoiceActivationPhase.starting ||
+        phase == VoiceActivationPhase.recording ||
+        phase == VoiceActivationPhase.transcribing) {
+      _commandArmed = true;
+      return false;
+    }
+    // 还没开始过：`off` 只是开麦前的起点，不能当成结束。
+    if (!_commandArmed) return false;
+    // 转写失败但音频还在（`canRetry`）：保留模式，否则同时丢掉重试入口。
+    if (phase == VoiceActivationPhase.error && (voice?.canRetry ?? false)) {
+      return false;
+    }
+    // 其余都表示这一轮命令采集已经结束：
+    // - `off`：没开监听时的正常收尾（无语音、太短、取消、切后台）；
+    // - `listening`：用户本来就开着唤醒监听，命令录完会回到监听态；
+    // - `error` / `paused`：麦克风失败或被他方占用。
+    // 不退出的话界面会一直宣称「正在听语音命令…」，而采集早已不在。
+    return phase == VoiceActivationPhase.off ||
+        phase == VoiceActivationPhase.listening ||
+        phase == VoiceActivationPhase.error ||
+        phase == VoiceActivationPhase.paused;
+  }
+
+  /// 宿主投递了新意图（快捷方式、桌面小组件，或已打开页面再点一次）。
+  void _onCommandIntent() {
+    final intent = widget.commandIntent;
+    if (intent == null || !intent.take()) return;
+    if (!mounted) return;
+    // 已在命令模式（例如刚录完一条又在录）时按「重录」处理：重新开麦，不叠状态。
+    unawaited(_startCommandMode());
   }
 
   /// 进入命令模式并开麦录一条。
@@ -355,6 +436,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
     setState(() {
       _commandMode = true;
+      _commandArmed = false;
       _hint = null;
     });
 
@@ -364,19 +446,22 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
     await voice.startVoiceCommand();
     if (!mounted || !_commandMode) return;
-    // 开麦失败（权限被拒 / 设备被占 / 后台）时 `startVoiceCommand` 不抛异常，
-    // 只能从相位看出来。不退出去的话，用户会停留在一个没有麦克风的
-    // 「命令模式」里，以为自己在说话。
-    if (voice.phase == VoiceActivationPhase.error) {
-      setState(() {
-        _commandMode = false;
-        _hint = Hint(voice.error ?? '无法开始语音命令录音', HintKind.warn);
-      });
+    // 开麦是异步的，且失败时**不抛异常**（权限被拒 / 设备被占 / 已切后台 /
+    // 有未结束的手动录音）。只能从相位看出来：没进入采集相位就退出去，否则
+    // 用户会停留在一个没有麦克风的「命令模式」里，以为自己在说话。
+    final started =
+        voice.phase == VoiceActivationPhase.starting ||
+        voice.phase == VoiceActivationPhase.recording;
+    if (!started) {
+      _exitCommandMode(voice.error ?? '无法开始语音命令录音，请检查麦克风权限后重试', HintKind.warn);
     }
   }
 
   /// 退出命令模式（不触碰草稿，也不执行命令）。
-  void _exitCommandMode([String? message]) {
+  ///
+  /// [kind] 区分「用户主动取消」（信息）与「采集意外结束」（警告）：后者必须
+  /// 让用户知道语音没被听到，前者原因用户自己清楚。
+  void _exitCommandMode([String? message, HintKind kind = HintKind.info]) {
     final voice = widget.voiceActivation;
     if (voice?.phase == VoiceActivationPhase.recording ||
         voice?.canRetry == true) {
@@ -385,7 +470,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     if (!mounted) return;
     setState(() {
       _commandMode = false;
-      _hint = message == null ? null : Hint(message, HintKind.info);
+      _commandArmed = false;
+      _hint = message == null ? null : Hint(message, kind);
     });
   }
 
@@ -398,15 +484,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 而重复执行在这里意味着重复跳页、重复弹确认框。
   void _dispatchVoiceCommand(VoiceActivationController voice, String text) {
     final result = matchVoiceCommand(text);
-    voice.acknowledgeTranscript(voice.transcriptRevision);
 
     final command = result.command;
     if (command == null) {
       // 没识别到命令时**不能装作成功**：把文本当草稿保留（用户还能改字再发），
       // 并说明为何没有动作。若直接丢弃，用户说了一句长话却发现输入框是空的。
+      voice.acknowledgeTranscript(voice.transcriptRevision);
       _appendVoiceText(text);
       setState(() {
         _commandMode = false;
+        _commandArmed = false;
         _hint = Hint(
           result.ambiguous ? '这条语音可能对应多个命令，已作为草稿保留' : '没有识别到可用命令，已作为草稿保留',
           HintKind.info,
@@ -415,17 +502,27 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       return;
     }
 
+    // ## 为什么消费转写由每条命令自己负责
+    //
+    // 重录要在**同一条采集会话**里继续录，其余三条都结束会话。在入口统一
+    // `acknowledgeTranscript` 会把重录也打成 `off`（那是"结束"信号），接着
+    // 再开麦就成了「先回 off 再开」——页面会把中间那个 `off` 当成「录音自然
+    // 结束」而退出模式。故重录走 `discardTranscript`：只丢结果、不结束会话。
     switch (command) {
       case VoiceCommand.openSettings:
+        voice.acknowledgeTranscript(voice.transcriptRevision);
         unawaited(_openSettingsFromVoice());
       case VoiceCommand.goBack:
+        voice.acknowledgeTranscript(voice.transcriptRevision);
         setState(() => _commandMode = false);
         // 复用系统返回键的同一套语义（有草稿时弹框确认）。
         unawaited(_handleSystemBack());
       case VoiceCommand.rerecord:
-        // 重录只是再开一条，不清草稿、也不退出命令模式。
+        voice.discardTranscript();
+        _commandArmed = false;
         unawaited(_startCommandMode());
       case VoiceCommand.cancel:
+        voice.acknowledgeTranscript(voice.transcriptRevision);
         _exitCommandMode('已取消语音命令');
     }
   }
@@ -467,6 +564,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   @override
   void dispose() {
+    // 页面临走时收回未消费的意图：否则下一次（听写）挂载会把它当成新请求。
+    widget.commandIntent?.clear();
+    widget.commandIntent?.removeListener(_onCommandIntent);
     widget.fillController?.removeListener(_onFillChanged);
     widget.fillMode?.removeListener(_onFillChanged);
     if (_fillBusy) widget.fillController?.cancel();
@@ -484,13 +584,25 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   ///
   /// 「可拖入文件」只在真的支持拖拽时才出现：手机上写着这句而实际没有
   /// 拖拽，用户会试着拖、发现没反应。
-  String get _hintText =>
-      widget.hintText ??
-      (_fillMode
-          ? '描述要填入的内容…'
-          : _commandMode
-          ? '正在听语音命令…'
-          : (widget.dragDrop.isSupported ? '说点什么…（可拖入文件）' : '说点什么…'));
+  String get _hintText {
+    final explicit = widget.hintText;
+    if (explicit != null) return explicit;
+    if (_fillMode) return '描述要填入的内容…';
+    if (_commandMode) {
+      // 命令模式下的提示要跟着**控制器相位**走：只在录音/开麦时承诺
+      // 「正在听」，转写时说明在等结果，失败时把控制器的原因显示出来。
+      // 固定写「正在听语音命令…」会让用户在麦克风已关闭时继续说话。
+      final voice = widget.voiceActivation;
+      return switch (voice?.phase) {
+        VoiceActivationPhase.recording ||
+        VoiceActivationPhase.starting => '正在听语音命令…',
+        VoiceActivationPhase.transcribing => '正在转写语音命令…',
+        VoiceActivationPhase.error => voice?.error ?? '语音命令转写失败，可重试或取消',
+        _ => '正在听语音命令…',
+      };
+    }
+    return widget.dragDrop.isSupported ? '说点什么…（可拖入文件）' : '说点什么…';
+  }
 
   /// 是否有未提交的内容（文本或附件）。
   ///
@@ -793,6 +905,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 本页只负责「用户要关」，怎么关由宿主决定（与「取消」按钮同一出口）。
   void _close() {
     _commandMode = false;
+    _commandArmed = false;
     if (_hasPendingVoice) {
       // 返回意味着丢弃本次语音；停止使在途 ASR 失效，不能离页后再回填。
       unawaited(widget.voiceActivation?.stop());

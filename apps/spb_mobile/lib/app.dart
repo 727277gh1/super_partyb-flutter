@@ -234,12 +234,12 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
 
   /// 回前台：先让控制器恢复（可能按偏好自动开麦），再处理挂起的快捷入口请求。
   ///
-  /// ## 为什么不能直接并发调
+  /// ## 为什么必须等恢复完成
   ///
-  /// 快捷方式把应用从后台拉起来时，`resumed` 与深链到达几乎同时发生：
-  /// 先到的请求会被 `foreground == false` 拦下，而控制器恢复时 `phase`
-  /// 正处于 `starting`（busy），此时 `startVoiceCommand()` 会被前置条件忽略。
-  /// 必须先 await 恢复，再开麦录指令。
+  /// 快捷方式把应用从后台拉起来时，`resumed` 与深链到达几乎同时发生：先到的
+  /// 请求会被 `foreground == false` 拦下，而控制器恢复时 `phase` 正处于
+  /// `starting`（busy），那时投给页面的命令意图也会因「设备忙」被忽略。
+  /// 先 await 恢复，再让页面开麦。
   Future<void> _resumeVoiceForeground() async {
     final voice = ref.read(voiceActivationProvider);
     await voice?.setForeground(true);
@@ -252,31 +252,30 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
   }
 
   /// 打开（或复用）语音输入页。返回 false 表示当时不在前台，请求未消费。
+  ///
+  /// ## 开麦交给页面，这里只投意图
+  ///
+  /// 命令模式是页面的状态：提示文案跟着控制器相位、结束时怎么收尾、转写该
+  /// 分派成命令还是追加成草稿。app 若自己调 `startVoiceCommand()`，录的是
+  /// 命令而界面按听写渲染——用户说「打开设置」会被当成正文。故这里只投
+  /// [voiceCommandIntentProvider]，页面挂载（或已挂载）时自己取走并开麦。
   bool _openVoiceInput({bool startCommand = false}) {
     if (!mounted || ref.read(voiceActivationProvider)?.foreground != true) {
       return false;
     }
     if (startCommand) {
+      // 计数器只表示「有入口请求」，用于前台/后台时机的判定与挂起；命令
+      // 本身的投递由下面的意图对象完成，页面取走后不会重复消费。
       ref.read(voiceCommandRequestProvider.notifier).consume();
+      ref.read(voiceCommandIntentProvider).request();
     }
     if (_router.routerDelegate.currentConfiguration.last.matchedLocation ==
         SpbRoutes.overlay) {
-      // 已经在输入页：快捷入口不叠加第二个页面，直接开始录这一条。
-      if (startCommand) {
-        final voice = ref.read(voiceActivationProvider);
-        if (voice != null) unawaited(voice.startVoiceCommand());
-      }
+      // 已经在输入页：不叠第二个页面，意图已投递，页面会直接再录一条。
       return true;
     }
     // push 保留原页面与表单，输入页关闭后回到唤醒前的位置。
     unawaited(_router.push<void>(SpbRoutes.overlay));
-    if (!startCommand) return true;
-    // 开麦要等输入页挂载后再做：它要监听控制器状态才能显示“正在录音”。
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final voice = ref.read(voiceActivationProvider);
-      if (voice != null) unawaited(voice.startVoiceCommand());
-    });
     return true;
   }
 

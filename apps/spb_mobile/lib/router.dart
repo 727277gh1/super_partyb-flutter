@@ -3526,6 +3526,9 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       // 移动端用 `push` 压一层设置页，本页（连同草稿）仍在栈上，
       // 故声明「打开设置不会弄丢草稿」，不弹无意义的丢弃确认框。
       settingsDiscardsDraft: false,
+      // 快捷入口（长按图标 / 桌面小组件）投来的「录一条语音命令」意图：
+      // 由本页开麦并负责整个命令模式，见 `VoiceCommandIntent` 的说明。
+      commandIntent: ref.watch(voiceCommandIntentProvider),
       onOpenSettings: () async {
         if (!context.mounted) return;
         // `push` 的 Future 在设置页 pop 时才完成，等它会把命令模式挂到用户返回为止。

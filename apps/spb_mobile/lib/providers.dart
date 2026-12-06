@@ -2954,3 +2954,16 @@ Future<int?> _readSinceDays(PreferencesStore prefs) async {
   }
   return parsed > 0 ? parsed : null;
 }
+
+/// 快捷入口（长按图标 / 桌面小组件）投给快速输入页的「录一条语音命令」意图。
+///
+/// ## 为什么不让 app 直接调控制器开麦
+///
+/// 命令模式是输入页的状态（提示文案、结束收尾、把转写分派成命令还是正文）。
+/// app 若自己开麦，页面会按听写渲染：用户说「打开设置」，结果被追加成草稿。
+/// 于是入口只投意图，页面自己开麦并负责模式；见 `VoiceCommandIntent` 的说明。
+final voiceCommandIntentProvider = Provider<VoiceCommandIntent>((ref) {
+  final intent = VoiceCommandIntent();
+  ref.onDispose(intent.dispose);
+  return intent;
+});

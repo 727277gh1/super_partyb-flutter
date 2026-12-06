@@ -22,7 +22,12 @@
 /// 本文件只做「文本 → 命令」的纯函数映射（无 Flutter、无路由、无副作用），
 /// 于是它可以被无头单测穷举；执行由页面/宿主负责。若把两者写在一起，测试
 /// 就得拉起整棵 widget 树才能验证「哪个词算命令」。
+///
+/// 文件里唯一的非纯函数部分是本文件末尾的 [VoiceCommandIntent]：它只是
+/// 「有新请求了」的通知，不含识别与执行，也不依赖 Riverpod、路由或页面。
 library;
+
+import 'package:flutter/foundation.dart';
 
 /// 首批支持的语音命令。
 ///
@@ -167,4 +172,49 @@ VoiceCommandMatch matchVoiceCommand(String raw) {
     hit = entry.key;
   }
   return VoiceCommandMatch._(command: hit, normalized: normalized);
+}
+
+/// 宿主 → 快速输入页的「请开始一条语音命令」请求。
+///
+/// ## 为什么要一个对象，而不是让宿主直接调控制器
+///
+/// 命令模式是**页面**的状态（哪一帧显示什么提示、退出后草稿怎么办）。若快捷
+/// 入口绕开页面直接调 `VoiceActivationController.startVoiceCommand()`，麦克
+/// 风在录「命令」，而页面仍按听写渲染——同一句话会被追加成草稿而不是被分派
+/// （这正是移动端小组件入口曾经的行为）。把意图投给页面，页面成为唯一的
+/// 状态负责人：它自己开麦、自己渲染模式、自己在结束时收尾。
+///
+/// ## 为什么是「取走」而不是计数器
+///
+/// 请求可能比页面早到（冷启动、后台挂起后回前台）：那时页面还不存在，
+/// 计数器无从比较，只能靠「有未消费的请求」表达。页面挂载时 [take] 一次，
+/// 就同时覆盖了「先请求后打开」和「已打开再请求」两种时序，不存在
+/// 「页面挂载时把已有计数当成新请求」的误判（那会让一次听写唤醒误进命令模式）。
+class VoiceCommandIntent extends ChangeNotifier {
+  bool _pending = false;
+
+  /// 是否有页面尚未取走的请求。
+  bool get pending => _pending;
+
+  /// 标记「接下来打开（或已打开的）输入页要直接录一条语音命令」。
+  ///
+  /// 只标脏不携带内容：命令永远是「下一条转写」，没有参数可传。
+  void request() {
+    if (_pending) return;
+    _pending = true;
+    notifyListeners();
+  }
+
+  /// 页面取走请求。没有请求时返回 false（调用方据此决定是否进入命令模式）。
+  bool take() {
+    if (!_pending) return false;
+    // 不 notify：消费本身不应再触发监听器，否则会重入 [request] 的监听方。
+    _pending = false;
+    return true;
+  }
+
+  /// 放弃请求（页面关闭时调用，避免一个没人消费的请求在下一次挂载时生效）。
+  void clear() {
+    _pending = false;
+  }
 }

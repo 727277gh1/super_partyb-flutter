@@ -789,6 +789,20 @@ class VoiceActivationController extends ChangeNotifier {
   bool get canRetry =>
       _retryAudio != null && phase == VoiceActivationPhase.error;
 
+  /// 丢弃本次结果但**不结束**当前采集会话。
+  ///
+  /// 与 [acknowledgeTranscript] 的区别是收尾方式：那个把相位打回监听/关闭，
+  /// 用于「这条结果已经变成草稿」；这里只清掉结果，用于「同一条会话还要继续
+  /// 录」（如语音命令的「重录」）——若也走 acknowledge，相位会先落到 `off`
+  /// 再重新开麦，这段时间页面无从判断是「用户要重录」还是「录音自然结束」。
+  ///
+  /// 不清 `transcriptRevision`：页面已处理该版本，重复消费由调用方负责。
+  void discardTranscript() {
+    if (transcript == null) return;
+    transcript = null;
+    _notify();
+  }
+
   /// 草稿已消费后再恢复监听，避免页面尚未显示时被下一次唤醒覆盖。
   void acknowledgeTranscript(int revision) {
     if (revision != transcriptRevision ||
