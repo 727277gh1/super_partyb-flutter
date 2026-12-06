@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:spb_design/spb_design.dart';
+import 'package:spb_data/spb_data.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_platform/spb_platform.dart';
 
@@ -84,6 +85,11 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
   /// 托盘提示的订阅（同步在途状态变化时重推）。
   ProviderSubscription<bool>? _syncInFlightSub;
   ProviderSubscription<AsyncValue<int>>? _noticeUnreadSub;
+  ProviderSubscription<AsyncValue<String>>? _localCapabilityUserSub;
+  ProviderSubscription<AuthState>? _localCapabilityAuthSub;
+  ProviderSubscription<bool>? _localCapabilityFocusSub;
+  String? _localCapabilityUserId;
+  Future<void> _localCapabilitySerial = Future<void>.value();
 
   /// 认证状态的订阅（登录/登出时武装或暂停自动同步）。
   ProviderSubscription<AuthState>? _authSub;
@@ -105,6 +111,7 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
     ref.read(outboxQueueProvider);
     _installNotifications();
     _installAutoSync();
+    _installLocalCapabilities();
     // 移动端的能力是 NoopDesktopCapabilities，attach 会自行跳过。
     // 但移动端连 spb_desktop 都不该走，故这里只在桌面端接线。
     final caps = ref.read(desktopCapabilitiesProvider);
@@ -127,6 +134,78 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
             ref.read(syncLocalRootProvider).value?.trim().isNotEmpty ?? false,
       )..attach();
       _installTrayTooltip(caps);
+    }
+  }
+
+  void _installLocalCapabilities() {
+    final bridge = ref.read(localCapabilityPromptBridgeProvider);
+    bridge.openSettings = () => _router.go(SpbRoutes.settings);
+    bridge.openSearch = (query) => _router.go(
+      Uri(path: SpbRoutes.search, queryParameters: {'q': query}).toString(),
+    );
+    bridge.present = (call) async {
+      final context = _router.routerDelegate.navigatorKey.currentContext;
+      if (context == null) return null;
+      return showLocalCapabilityConfirmation(context, call: call);
+    };
+    _localCapabilityUserSub = ref.listenManual<AsyncValue<String>>(
+      currentUserIdProvider,
+      (_, next) {
+        if (!next.isLoading && next.hasValue) {
+          unawaited(_activateLocalCapabilities(next.requireValue));
+        }
+      },
+    );
+    _localCapabilityAuthSub = ref.listenManual<AuthState>(authStateProvider, (
+      _,
+      next,
+    ) {
+      if (next.isUnauthenticated) unawaited(_revokeLocalCapabilities());
+    });
+    _localCapabilityFocusSub = ref.listenManual<bool>(
+      windowFocusedProvider,
+      (_, focused) => unawaited(
+        ref.read(localCapabilityRuntimeManagerProvider).setForeground(focused),
+      ),
+    );
+    final user = ref.read(currentUserIdProvider);
+    if (!user.isLoading && user.hasValue) {
+      unawaited(_activateLocalCapabilities(user.requireValue));
+    }
+  }
+
+  Future<void> _activateLocalCapabilities(String userId) {
+    final operation = _localCapabilitySerial.then(
+      (_) => _activateLocalCapabilitiesNow(userId),
+    );
+    _localCapabilitySerial = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  Future<void> _activateLocalCapabilitiesNow(String userId) async {
+    try {
+      final previous = _localCapabilityUserId;
+      final manager = ref.read(localCapabilityRuntimeManagerProvider);
+      if (previous != null && previous != userId) {
+        await manager.revoke(previous);
+      }
+      _localCapabilityUserId = userId;
+      final grants = await LocalCapabilityGrantsStore.forUser(
+        ref.read(preferencesStoreProvider),
+        userId,
+      ).read();
+      await manager.reconcile(userId, grants);
+    } on Object catch (error) {
+      debugPrint('本地能力前台协调未能启动：${error.runtimeType}');
+    }
+  }
+
+  Future<void> _revokeLocalCapabilities() async {
+    await _localCapabilitySerial;
+    final userId = _localCapabilityUserId;
+    _localCapabilityUserId = null;
+    if (userId != null) {
+      await ref.read(localCapabilityRuntimeManagerProvider).revoke(userId);
     }
   }
 
@@ -315,6 +394,13 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
     }
     _syncInFlightSub?.close();
     _noticeUnreadSub?.close();
+    _localCapabilityUserSub?.close();
+    _localCapabilityAuthSub?.close();
+    _localCapabilityFocusSub?.close();
+    final bridge = ref.read(localCapabilityPromptBridgeProvider);
+    bridge.present = null;
+    bridge.openSettings = null;
+    bridge.openSearch = null;
     _authSub?.close();
     _trayTooltip?.dispose();
     _integration?.detach();

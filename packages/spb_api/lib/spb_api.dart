@@ -14,6 +14,7 @@ export 'src/endpoint_health_interceptor.dart';
 export 'src/goal_api.dart';
 export 'src/habit_api.dart';
 export 'src/http_client.dart';
+export 'src/local_capability_api.dart';
 export 'src/loopback_redirect_server.dart';
 export 'src/miniapp_api.dart';
 export 'src/notices_api.dart';

@@ -2952,6 +2952,746 @@ class PreferencesCompanion extends UpdateCompanion<PreferenceRow> {
   }
 }
 
+class $LocalCapabilityLedgerRowsTable extends LocalCapabilityLedgerRows
+    with TableInfo<$LocalCapabilityLedgerRowsTable, LocalCapabilityLedgerRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $LocalCapabilityLedgerRowsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _userIdMeta = const VerificationMeta('userId');
+  @override
+  late final GeneratedColumn<String> userId = GeneratedColumn<String>(
+    'user_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _deviceIdMeta = const VerificationMeta(
+    'deviceId',
+  );
+  @override
+  late final GeneratedColumn<String> deviceId = GeneratedColumn<String>(
+    'device_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _callIdMeta = const VerificationMeta('callId');
+  @override
+  late final GeneratedColumn<String> callId = GeneratedColumn<String>(
+    'call_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _fingerprintMeta = const VerificationMeta(
+    'fingerprint',
+  );
+  @override
+  late final GeneratedColumn<String> fingerprint = GeneratedColumn<String>(
+    'fingerprint',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _commandJsonMeta = const VerificationMeta(
+    'commandJson',
+  );
+  @override
+  late final GeneratedColumn<String> commandJson = GeneratedColumn<String>(
+    'command_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _leaseIdMeta = const VerificationMeta(
+    'leaseId',
+  );
+  @override
+  late final GeneratedColumn<String> leaseId = GeneratedColumn<String>(
+    'lease_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _stateMeta = const VerificationMeta('state');
+  @override
+  late final GeneratedColumn<String> state = GeneratedColumn<String>(
+    'state',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _resultStatusMeta = const VerificationMeta(
+    'resultStatus',
+  );
+  @override
+  late final GeneratedColumn<String> resultStatus = GeneratedColumn<String>(
+    'result_status',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _resultDetailMeta = const VerificationMeta(
+    'resultDetail',
+  );
+  @override
+  late final GeneratedColumn<String> resultDetail = GeneratedColumn<String>(
+    'result_detail',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _receiptUploadedMeta = const VerificationMeta(
+    'receiptUploaded',
+  );
+  @override
+  late final GeneratedColumn<bool> receiptUploaded = GeneratedColumn<bool>(
+    'receipt_uploaded',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("receipt_uploaded" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _leaseExpiresAtMeta = const VerificationMeta(
+    'leaseExpiresAt',
+  );
+  @override
+  late final GeneratedColumn<int> leaseExpiresAt = GeneratedColumn<int>(
+    'lease_expires_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+    'updated_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    userId,
+    deviceId,
+    callId,
+    fingerprint,
+    commandJson,
+    leaseId,
+    state,
+    resultStatus,
+    resultDetail,
+    receiptUploaded,
+    leaseExpiresAt,
+    updatedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'local_capability_ledger_rows';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<LocalCapabilityLedgerRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('user_id')) {
+      context.handle(
+        _userIdMeta,
+        userId.isAcceptableOrUnknown(data['user_id']!, _userIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_userIdMeta);
+    }
+    if (data.containsKey('device_id')) {
+      context.handle(
+        _deviceIdMeta,
+        deviceId.isAcceptableOrUnknown(data['device_id']!, _deviceIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_deviceIdMeta);
+    }
+    if (data.containsKey('call_id')) {
+      context.handle(
+        _callIdMeta,
+        callId.isAcceptableOrUnknown(data['call_id']!, _callIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_callIdMeta);
+    }
+    if (data.containsKey('fingerprint')) {
+      context.handle(
+        _fingerprintMeta,
+        fingerprint.isAcceptableOrUnknown(
+          data['fingerprint']!,
+          _fingerprintMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_fingerprintMeta);
+    }
+    if (data.containsKey('command_json')) {
+      context.handle(
+        _commandJsonMeta,
+        commandJson.isAcceptableOrUnknown(
+          data['command_json']!,
+          _commandJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_commandJsonMeta);
+    }
+    if (data.containsKey('lease_id')) {
+      context.handle(
+        _leaseIdMeta,
+        leaseId.isAcceptableOrUnknown(data['lease_id']!, _leaseIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_leaseIdMeta);
+    }
+    if (data.containsKey('state')) {
+      context.handle(
+        _stateMeta,
+        state.isAcceptableOrUnknown(data['state']!, _stateMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_stateMeta);
+    }
+    if (data.containsKey('result_status')) {
+      context.handle(
+        _resultStatusMeta,
+        resultStatus.isAcceptableOrUnknown(
+          data['result_status']!,
+          _resultStatusMeta,
+        ),
+      );
+    }
+    if (data.containsKey('result_detail')) {
+      context.handle(
+        _resultDetailMeta,
+        resultDetail.isAcceptableOrUnknown(
+          data['result_detail']!,
+          _resultDetailMeta,
+        ),
+      );
+    }
+    if (data.containsKey('receipt_uploaded')) {
+      context.handle(
+        _receiptUploadedMeta,
+        receiptUploaded.isAcceptableOrUnknown(
+          data['receipt_uploaded']!,
+          _receiptUploadedMeta,
+        ),
+      );
+    }
+    if (data.containsKey('lease_expires_at')) {
+      context.handle(
+        _leaseExpiresAtMeta,
+        leaseExpiresAt.isAcceptableOrUnknown(
+          data['lease_expires_at']!,
+          _leaseExpiresAtMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_leaseExpiresAtMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {userId, deviceId, callId};
+  @override
+  LocalCapabilityLedgerRow map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return LocalCapabilityLedgerRow(
+      userId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}user_id'],
+      )!,
+      deviceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}device_id'],
+      )!,
+      callId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}call_id'],
+      )!,
+      fingerprint: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}fingerprint'],
+      )!,
+      commandJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}command_json'],
+      )!,
+      leaseId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}lease_id'],
+      )!,
+      state: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}state'],
+      )!,
+      resultStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}result_status'],
+      ),
+      resultDetail: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}result_detail'],
+      )!,
+      receiptUploaded: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}receipt_uploaded'],
+      )!,
+      leaseExpiresAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}lease_expires_at'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at'],
+      )!,
+    );
+  }
+
+  @override
+  $LocalCapabilityLedgerRowsTable createAlias(String alias) {
+    return $LocalCapabilityLedgerRowsTable(attachedDatabase, alias);
+  }
+}
+
+class LocalCapabilityLedgerRow extends DataClass
+    implements Insertable<LocalCapabilityLedgerRow> {
+  final String userId;
+  final String deviceId;
+  final String callId;
+  final String fingerprint;
+  final String commandJson;
+  final String leaseId;
+  final String state;
+  final String? resultStatus;
+  final String resultDetail;
+  final bool receiptUploaded;
+  final int leaseExpiresAt;
+  final int updatedAt;
+  const LocalCapabilityLedgerRow({
+    required this.userId,
+    required this.deviceId,
+    required this.callId,
+    required this.fingerprint,
+    required this.commandJson,
+    required this.leaseId,
+    required this.state,
+    this.resultStatus,
+    required this.resultDetail,
+    required this.receiptUploaded,
+    required this.leaseExpiresAt,
+    required this.updatedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['user_id'] = Variable<String>(userId);
+    map['device_id'] = Variable<String>(deviceId);
+    map['call_id'] = Variable<String>(callId);
+    map['fingerprint'] = Variable<String>(fingerprint);
+    map['command_json'] = Variable<String>(commandJson);
+    map['lease_id'] = Variable<String>(leaseId);
+    map['state'] = Variable<String>(state);
+    if (!nullToAbsent || resultStatus != null) {
+      map['result_status'] = Variable<String>(resultStatus);
+    }
+    map['result_detail'] = Variable<String>(resultDetail);
+    map['receipt_uploaded'] = Variable<bool>(receiptUploaded);
+    map['lease_expires_at'] = Variable<int>(leaseExpiresAt);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  LocalCapabilityLedgerRowsCompanion toCompanion(bool nullToAbsent) {
+    return LocalCapabilityLedgerRowsCompanion(
+      userId: Value(userId),
+      deviceId: Value(deviceId),
+      callId: Value(callId),
+      fingerprint: Value(fingerprint),
+      commandJson: Value(commandJson),
+      leaseId: Value(leaseId),
+      state: Value(state),
+      resultStatus: resultStatus == null && nullToAbsent
+          ? const Value.absent()
+          : Value(resultStatus),
+      resultDetail: Value(resultDetail),
+      receiptUploaded: Value(receiptUploaded),
+      leaseExpiresAt: Value(leaseExpiresAt),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory LocalCapabilityLedgerRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return LocalCapabilityLedgerRow(
+      userId: serializer.fromJson<String>(json['userId']),
+      deviceId: serializer.fromJson<String>(json['deviceId']),
+      callId: serializer.fromJson<String>(json['callId']),
+      fingerprint: serializer.fromJson<String>(json['fingerprint']),
+      commandJson: serializer.fromJson<String>(json['commandJson']),
+      leaseId: serializer.fromJson<String>(json['leaseId']),
+      state: serializer.fromJson<String>(json['state']),
+      resultStatus: serializer.fromJson<String?>(json['resultStatus']),
+      resultDetail: serializer.fromJson<String>(json['resultDetail']),
+      receiptUploaded: serializer.fromJson<bool>(json['receiptUploaded']),
+      leaseExpiresAt: serializer.fromJson<int>(json['leaseExpiresAt']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'userId': serializer.toJson<String>(userId),
+      'deviceId': serializer.toJson<String>(deviceId),
+      'callId': serializer.toJson<String>(callId),
+      'fingerprint': serializer.toJson<String>(fingerprint),
+      'commandJson': serializer.toJson<String>(commandJson),
+      'leaseId': serializer.toJson<String>(leaseId),
+      'state': serializer.toJson<String>(state),
+      'resultStatus': serializer.toJson<String?>(resultStatus),
+      'resultDetail': serializer.toJson<String>(resultDetail),
+      'receiptUploaded': serializer.toJson<bool>(receiptUploaded),
+      'leaseExpiresAt': serializer.toJson<int>(leaseExpiresAt),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  LocalCapabilityLedgerRow copyWith({
+    String? userId,
+    String? deviceId,
+    String? callId,
+    String? fingerprint,
+    String? commandJson,
+    String? leaseId,
+    String? state,
+    Value<String?> resultStatus = const Value.absent(),
+    String? resultDetail,
+    bool? receiptUploaded,
+    int? leaseExpiresAt,
+    int? updatedAt,
+  }) => LocalCapabilityLedgerRow(
+    userId: userId ?? this.userId,
+    deviceId: deviceId ?? this.deviceId,
+    callId: callId ?? this.callId,
+    fingerprint: fingerprint ?? this.fingerprint,
+    commandJson: commandJson ?? this.commandJson,
+    leaseId: leaseId ?? this.leaseId,
+    state: state ?? this.state,
+    resultStatus: resultStatus.present ? resultStatus.value : this.resultStatus,
+    resultDetail: resultDetail ?? this.resultDetail,
+    receiptUploaded: receiptUploaded ?? this.receiptUploaded,
+    leaseExpiresAt: leaseExpiresAt ?? this.leaseExpiresAt,
+    updatedAt: updatedAt ?? this.updatedAt,
+  );
+  LocalCapabilityLedgerRow copyWithCompanion(
+    LocalCapabilityLedgerRowsCompanion data,
+  ) {
+    return LocalCapabilityLedgerRow(
+      userId: data.userId.present ? data.userId.value : this.userId,
+      deviceId: data.deviceId.present ? data.deviceId.value : this.deviceId,
+      callId: data.callId.present ? data.callId.value : this.callId,
+      fingerprint: data.fingerprint.present
+          ? data.fingerprint.value
+          : this.fingerprint,
+      commandJson: data.commandJson.present
+          ? data.commandJson.value
+          : this.commandJson,
+      leaseId: data.leaseId.present ? data.leaseId.value : this.leaseId,
+      state: data.state.present ? data.state.value : this.state,
+      resultStatus: data.resultStatus.present
+          ? data.resultStatus.value
+          : this.resultStatus,
+      resultDetail: data.resultDetail.present
+          ? data.resultDetail.value
+          : this.resultDetail,
+      receiptUploaded: data.receiptUploaded.present
+          ? data.receiptUploaded.value
+          : this.receiptUploaded,
+      leaseExpiresAt: data.leaseExpiresAt.present
+          ? data.leaseExpiresAt.value
+          : this.leaseExpiresAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LocalCapabilityLedgerRow(')
+          ..write('userId: $userId, ')
+          ..write('deviceId: $deviceId, ')
+          ..write('callId: $callId, ')
+          ..write('fingerprint: $fingerprint, ')
+          ..write('commandJson: $commandJson, ')
+          ..write('leaseId: $leaseId, ')
+          ..write('state: $state, ')
+          ..write('resultStatus: $resultStatus, ')
+          ..write('resultDetail: $resultDetail, ')
+          ..write('receiptUploaded: $receiptUploaded, ')
+          ..write('leaseExpiresAt: $leaseExpiresAt, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    userId,
+    deviceId,
+    callId,
+    fingerprint,
+    commandJson,
+    leaseId,
+    state,
+    resultStatus,
+    resultDetail,
+    receiptUploaded,
+    leaseExpiresAt,
+    updatedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is LocalCapabilityLedgerRow &&
+          other.userId == this.userId &&
+          other.deviceId == this.deviceId &&
+          other.callId == this.callId &&
+          other.fingerprint == this.fingerprint &&
+          other.commandJson == this.commandJson &&
+          other.leaseId == this.leaseId &&
+          other.state == this.state &&
+          other.resultStatus == this.resultStatus &&
+          other.resultDetail == this.resultDetail &&
+          other.receiptUploaded == this.receiptUploaded &&
+          other.leaseExpiresAt == this.leaseExpiresAt &&
+          other.updatedAt == this.updatedAt);
+}
+
+class LocalCapabilityLedgerRowsCompanion
+    extends UpdateCompanion<LocalCapabilityLedgerRow> {
+  final Value<String> userId;
+  final Value<String> deviceId;
+  final Value<String> callId;
+  final Value<String> fingerprint;
+  final Value<String> commandJson;
+  final Value<String> leaseId;
+  final Value<String> state;
+  final Value<String?> resultStatus;
+  final Value<String> resultDetail;
+  final Value<bool> receiptUploaded;
+  final Value<int> leaseExpiresAt;
+  final Value<int> updatedAt;
+  final Value<int> rowid;
+  const LocalCapabilityLedgerRowsCompanion({
+    this.userId = const Value.absent(),
+    this.deviceId = const Value.absent(),
+    this.callId = const Value.absent(),
+    this.fingerprint = const Value.absent(),
+    this.commandJson = const Value.absent(),
+    this.leaseId = const Value.absent(),
+    this.state = const Value.absent(),
+    this.resultStatus = const Value.absent(),
+    this.resultDetail = const Value.absent(),
+    this.receiptUploaded = const Value.absent(),
+    this.leaseExpiresAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  LocalCapabilityLedgerRowsCompanion.insert({
+    required String userId,
+    required String deviceId,
+    required String callId,
+    required String fingerprint,
+    required String commandJson,
+    required String leaseId,
+    required String state,
+    this.resultStatus = const Value.absent(),
+    this.resultDetail = const Value.absent(),
+    this.receiptUploaded = const Value.absent(),
+    required int leaseExpiresAt,
+    required int updatedAt,
+    this.rowid = const Value.absent(),
+  }) : userId = Value(userId),
+       deviceId = Value(deviceId),
+       callId = Value(callId),
+       fingerprint = Value(fingerprint),
+       commandJson = Value(commandJson),
+       leaseId = Value(leaseId),
+       state = Value(state),
+       leaseExpiresAt = Value(leaseExpiresAt),
+       updatedAt = Value(updatedAt);
+  static Insertable<LocalCapabilityLedgerRow> custom({
+    Expression<String>? userId,
+    Expression<String>? deviceId,
+    Expression<String>? callId,
+    Expression<String>? fingerprint,
+    Expression<String>? commandJson,
+    Expression<String>? leaseId,
+    Expression<String>? state,
+    Expression<String>? resultStatus,
+    Expression<String>? resultDetail,
+    Expression<bool>? receiptUploaded,
+    Expression<int>? leaseExpiresAt,
+    Expression<int>? updatedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (userId != null) 'user_id': userId,
+      if (deviceId != null) 'device_id': deviceId,
+      if (callId != null) 'call_id': callId,
+      if (fingerprint != null) 'fingerprint': fingerprint,
+      if (commandJson != null) 'command_json': commandJson,
+      if (leaseId != null) 'lease_id': leaseId,
+      if (state != null) 'state': state,
+      if (resultStatus != null) 'result_status': resultStatus,
+      if (resultDetail != null) 'result_detail': resultDetail,
+      if (receiptUploaded != null) 'receipt_uploaded': receiptUploaded,
+      if (leaseExpiresAt != null) 'lease_expires_at': leaseExpiresAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  LocalCapabilityLedgerRowsCompanion copyWith({
+    Value<String>? userId,
+    Value<String>? deviceId,
+    Value<String>? callId,
+    Value<String>? fingerprint,
+    Value<String>? commandJson,
+    Value<String>? leaseId,
+    Value<String>? state,
+    Value<String?>? resultStatus,
+    Value<String>? resultDetail,
+    Value<bool>? receiptUploaded,
+    Value<int>? leaseExpiresAt,
+    Value<int>? updatedAt,
+    Value<int>? rowid,
+  }) {
+    return LocalCapabilityLedgerRowsCompanion(
+      userId: userId ?? this.userId,
+      deviceId: deviceId ?? this.deviceId,
+      callId: callId ?? this.callId,
+      fingerprint: fingerprint ?? this.fingerprint,
+      commandJson: commandJson ?? this.commandJson,
+      leaseId: leaseId ?? this.leaseId,
+      state: state ?? this.state,
+      resultStatus: resultStatus ?? this.resultStatus,
+      resultDetail: resultDetail ?? this.resultDetail,
+      receiptUploaded: receiptUploaded ?? this.receiptUploaded,
+      leaseExpiresAt: leaseExpiresAt ?? this.leaseExpiresAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (userId.present) {
+      map['user_id'] = Variable<String>(userId.value);
+    }
+    if (deviceId.present) {
+      map['device_id'] = Variable<String>(deviceId.value);
+    }
+    if (callId.present) {
+      map['call_id'] = Variable<String>(callId.value);
+    }
+    if (fingerprint.present) {
+      map['fingerprint'] = Variable<String>(fingerprint.value);
+    }
+    if (commandJson.present) {
+      map['command_json'] = Variable<String>(commandJson.value);
+    }
+    if (leaseId.present) {
+      map['lease_id'] = Variable<String>(leaseId.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<String>(state.value);
+    }
+    if (resultStatus.present) {
+      map['result_status'] = Variable<String>(resultStatus.value);
+    }
+    if (resultDetail.present) {
+      map['result_detail'] = Variable<String>(resultDetail.value);
+    }
+    if (receiptUploaded.present) {
+      map['receipt_uploaded'] = Variable<bool>(receiptUploaded.value);
+    }
+    if (leaseExpiresAt.present) {
+      map['lease_expires_at'] = Variable<int>(leaseExpiresAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LocalCapabilityLedgerRowsCompanion(')
+          ..write('userId: $userId, ')
+          ..write('deviceId: $deviceId, ')
+          ..write('callId: $callId, ')
+          ..write('fingerprint: $fingerprint, ')
+          ..write('commandJson: $commandJson, ')
+          ..write('leaseId: $leaseId, ')
+          ..write('state: $state, ')
+          ..write('resultStatus: $resultStatus, ')
+          ..write('resultDetail: $resultDetail, ')
+          ..write('receiptUploaded: $receiptUploaded, ')
+          ..write('leaseExpiresAt: $leaseExpiresAt, ')
+          ..write('updatedAt: $updatedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -2963,6 +3703,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $CachedEventsTable cachedEvents = $CachedEventsTable(this);
   late final $OutboxEntriesTable outboxEntries = $OutboxEntriesTable(this);
   late final $PreferencesTable preferences = $PreferencesTable(this);
+  late final $LocalCapabilityLedgerRowsTable localCapabilityLedgerRows =
+      $LocalCapabilityLedgerRowsTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -2976,6 +3718,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     cachedEvents,
     outboxEntries,
     preferences,
+    localCapabilityLedgerRows,
   ];
 }
 
@@ -4545,6 +5288,370 @@ typedef $$PreferencesTableProcessedTableManager =
       PreferenceRow,
       PrefetchHooks Function()
     >;
+typedef $$LocalCapabilityLedgerRowsTableCreateCompanionBuilder =
+    LocalCapabilityLedgerRowsCompanion Function({
+      required String userId,
+      required String deviceId,
+      required String callId,
+      required String fingerprint,
+      required String commandJson,
+      required String leaseId,
+      required String state,
+      Value<String?> resultStatus,
+      Value<String> resultDetail,
+      Value<bool> receiptUploaded,
+      required int leaseExpiresAt,
+      required int updatedAt,
+      Value<int> rowid,
+    });
+typedef $$LocalCapabilityLedgerRowsTableUpdateCompanionBuilder =
+    LocalCapabilityLedgerRowsCompanion Function({
+      Value<String> userId,
+      Value<String> deviceId,
+      Value<String> callId,
+      Value<String> fingerprint,
+      Value<String> commandJson,
+      Value<String> leaseId,
+      Value<String> state,
+      Value<String?> resultStatus,
+      Value<String> resultDetail,
+      Value<bool> receiptUploaded,
+      Value<int> leaseExpiresAt,
+      Value<int> updatedAt,
+      Value<int> rowid,
+    });
+
+class $$LocalCapabilityLedgerRowsTableFilterComposer
+    extends Composer<_$AppDatabase, $LocalCapabilityLedgerRowsTable> {
+  $$LocalCapabilityLedgerRowsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get callId => $composableBuilder(
+    column: $table.callId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get fingerprint => $composableBuilder(
+    column: $table.fingerprint,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get commandJson => $composableBuilder(
+    column: $table.commandJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get leaseId => $composableBuilder(
+    column: $table.leaseId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get resultStatus => $composableBuilder(
+    column: $table.resultStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get resultDetail => $composableBuilder(
+    column: $table.resultDetail,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get receiptUploaded => $composableBuilder(
+    column: $table.receiptUploaded,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get leaseExpiresAt => $composableBuilder(
+    column: $table.leaseExpiresAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$LocalCapabilityLedgerRowsTableOrderingComposer
+    extends Composer<_$AppDatabase, $LocalCapabilityLedgerRowsTable> {
+  $$LocalCapabilityLedgerRowsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get userId => $composableBuilder(
+    column: $table.userId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get deviceId => $composableBuilder(
+    column: $table.deviceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get callId => $composableBuilder(
+    column: $table.callId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get fingerprint => $composableBuilder(
+    column: $table.fingerprint,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get commandJson => $composableBuilder(
+    column: $table.commandJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get leaseId => $composableBuilder(
+    column: $table.leaseId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get resultStatus => $composableBuilder(
+    column: $table.resultStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get resultDetail => $composableBuilder(
+    column: $table.resultDetail,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get receiptUploaded => $composableBuilder(
+    column: $table.receiptUploaded,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get leaseExpiresAt => $composableBuilder(
+    column: $table.leaseExpiresAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$LocalCapabilityLedgerRowsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $LocalCapabilityLedgerRowsTable> {
+  $$LocalCapabilityLedgerRowsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get userId =>
+      $composableBuilder(column: $table.userId, builder: (column) => column);
+
+  GeneratedColumn<String> get deviceId =>
+      $composableBuilder(column: $table.deviceId, builder: (column) => column);
+
+  GeneratedColumn<String> get callId =>
+      $composableBuilder(column: $table.callId, builder: (column) => column);
+
+  GeneratedColumn<String> get fingerprint => $composableBuilder(
+    column: $table.fingerprint,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get commandJson => $composableBuilder(
+    column: $table.commandJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get leaseId =>
+      $composableBuilder(column: $table.leaseId, builder: (column) => column);
+
+  GeneratedColumn<String> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+
+  GeneratedColumn<String> get resultStatus => $composableBuilder(
+    column: $table.resultStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get resultDetail => $composableBuilder(
+    column: $table.resultDetail,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get receiptUploaded => $composableBuilder(
+    column: $table.receiptUploaded,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get leaseExpiresAt => $composableBuilder(
+    column: $table.leaseExpiresAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$LocalCapabilityLedgerRowsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $LocalCapabilityLedgerRowsTable,
+          LocalCapabilityLedgerRow,
+          $$LocalCapabilityLedgerRowsTableFilterComposer,
+          $$LocalCapabilityLedgerRowsTableOrderingComposer,
+          $$LocalCapabilityLedgerRowsTableAnnotationComposer,
+          $$LocalCapabilityLedgerRowsTableCreateCompanionBuilder,
+          $$LocalCapabilityLedgerRowsTableUpdateCompanionBuilder,
+          (
+            LocalCapabilityLedgerRow,
+            BaseReferences<
+              _$AppDatabase,
+              $LocalCapabilityLedgerRowsTable,
+              LocalCapabilityLedgerRow
+            >,
+          ),
+          LocalCapabilityLedgerRow,
+          PrefetchHooks Function()
+        > {
+  $$LocalCapabilityLedgerRowsTableTableManager(
+    _$AppDatabase db,
+    $LocalCapabilityLedgerRowsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$LocalCapabilityLedgerRowsTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$LocalCapabilityLedgerRowsTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$LocalCapabilityLedgerRowsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> userId = const Value.absent(),
+                Value<String> deviceId = const Value.absent(),
+                Value<String> callId = const Value.absent(),
+                Value<String> fingerprint = const Value.absent(),
+                Value<String> commandJson = const Value.absent(),
+                Value<String> leaseId = const Value.absent(),
+                Value<String> state = const Value.absent(),
+                Value<String?> resultStatus = const Value.absent(),
+                Value<String> resultDetail = const Value.absent(),
+                Value<bool> receiptUploaded = const Value.absent(),
+                Value<int> leaseExpiresAt = const Value.absent(),
+                Value<int> updatedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => LocalCapabilityLedgerRowsCompanion(
+                userId: userId,
+                deviceId: deviceId,
+                callId: callId,
+                fingerprint: fingerprint,
+                commandJson: commandJson,
+                leaseId: leaseId,
+                state: state,
+                resultStatus: resultStatus,
+                resultDetail: resultDetail,
+                receiptUploaded: receiptUploaded,
+                leaseExpiresAt: leaseExpiresAt,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String userId,
+                required String deviceId,
+                required String callId,
+                required String fingerprint,
+                required String commandJson,
+                required String leaseId,
+                required String state,
+                Value<String?> resultStatus = const Value.absent(),
+                Value<String> resultDetail = const Value.absent(),
+                Value<bool> receiptUploaded = const Value.absent(),
+                required int leaseExpiresAt,
+                required int updatedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => LocalCapabilityLedgerRowsCompanion.insert(
+                userId: userId,
+                deviceId: deviceId,
+                callId: callId,
+                fingerprint: fingerprint,
+                commandJson: commandJson,
+                leaseId: leaseId,
+                state: state,
+                resultStatus: resultStatus,
+                resultDetail: resultDetail,
+                receiptUploaded: receiptUploaded,
+                leaseExpiresAt: leaseExpiresAt,
+                updatedAt: updatedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$LocalCapabilityLedgerRowsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $LocalCapabilityLedgerRowsTable,
+      LocalCapabilityLedgerRow,
+      $$LocalCapabilityLedgerRowsTableFilterComposer,
+      $$LocalCapabilityLedgerRowsTableOrderingComposer,
+      $$LocalCapabilityLedgerRowsTableAnnotationComposer,
+      $$LocalCapabilityLedgerRowsTableCreateCompanionBuilder,
+      $$LocalCapabilityLedgerRowsTableUpdateCompanionBuilder,
+      (
+        LocalCapabilityLedgerRow,
+        BaseReferences<
+          _$AppDatabase,
+          $LocalCapabilityLedgerRowsTable,
+          LocalCapabilityLedgerRow
+        >,
+      ),
+      LocalCapabilityLedgerRow,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -4565,4 +5672,9 @@ class $AppDatabaseManager {
       $$OutboxEntriesTableTableManager(_db, _db.outboxEntries);
   $$PreferencesTableTableManager get preferences =>
       $$PreferencesTableTableManager(_db, _db.preferences);
+  $$LocalCapabilityLedgerRowsTableTableManager get localCapabilityLedgerRows =>
+      $$LocalCapabilityLedgerRowsTableTableManager(
+        _db,
+        _db.localCapabilityLedgerRows,
+      );
 }

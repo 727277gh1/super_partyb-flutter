@@ -25,6 +25,7 @@ import 'background_notifications.dart';
 import 'biometric_gate.dart';
 import 'qr_scanner.dart';
 import 'wechat_open_sdk.dart';
+import 'local_capability_runtime.dart';
 
 /// 移动端没有桌面能力，恒为空实现。
 ///
@@ -34,6 +35,25 @@ import 'wechat_open_sdk.dart';
 final desktopCapabilitiesProvider = Provider<DesktopCapabilities>((ref) {
   return const NoopDesktopCapabilities();
 });
+
+final localCapabilityPromptBridgeProvider =
+    Provider<LocalCapabilityPromptBridge>(
+      (ref) => LocalCapabilityPromptBridge(),
+    );
+
+final localCapabilityRuntimeManagerProvider =
+    Provider<LocalCapabilityRuntimeManager>((ref) {
+      final manager = LocalCapabilityRuntimeManager(
+        api: LocalCapabilityApi(ref.watch(dioProvider)),
+        identities: LocalCapabilityDeviceStore(),
+        ledger: LocalCapabilityLedgerStore(ref.watch(appDatabaseProvider)),
+        preferences: ref.watch(preferencesStoreProvider),
+        bridge: ref.watch(localCapabilityPromptBridgeProvider),
+        openUrl: (uri) => launchUrl(uri, mode: LaunchMode.externalApplication),
+      );
+      ref.onDispose(() => unawaited(manager.dispose()));
+      return manager;
+    });
 
 /// 本地通知发送能力（issue #21）。
 ///

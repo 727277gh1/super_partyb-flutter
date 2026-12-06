@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:spb_core/spb_core.dart';
 
 import 'package:spb_platform/spb_platform.dart';
 
@@ -847,6 +848,31 @@ void main() {
     test('三平台枚举值互不相等（switch 穷举的前提）', () {
       expect(HostPlatform.values.toSet().length, HostPlatform.values.length);
     });
+  });
+
+  test('系统打开失败日志不记录 URL query 凭据', () async {
+    const secret = 'query-secret-456';
+    const url = 'https://example.com/open?token=$secret';
+    final oldSink = SpbLog.configure(sink: const NullLogSink());
+    SpbLog.clearRecentLogs();
+    throwThis = const ProcessException('xdg-open', [url]);
+    try {
+      await spawnSystemOpen(
+        url,
+        platform: HostPlatform.linux,
+        runner: fakeRunner(),
+      );
+      final logs = SpbLog.recentLogs
+          .map((record) => record.format())
+          .join('\n');
+      expect(logs, contains('https://example.com/[REDACTED]'));
+      expect(logs, isNot(contains(secret)));
+      expect(logs, isNot(contains(url)));
+    } finally {
+      throwThis = null;
+      SpbLog.clearRecentLogs();
+      SpbLog.configure(sink: oldSink);
+    }
   });
 
   test('SystemProcessRunner 真实 spawn 一个不存在的命令 → 抛 ProcessException', () async {

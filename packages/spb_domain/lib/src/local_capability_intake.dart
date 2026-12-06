@@ -75,8 +75,33 @@ class LocalCapabilityIntake {
       return '未知能力标识，已拒绝执行';
     }
     final userId = payload['user_id'];
-    if (userId == null || (userId is String && userId.isEmpty)) {
+    if (userId is! String || userId.trim().isEmpty) {
       return '指令缺少归属用户，已拒绝执行';
+    }
+    final deviceId = payload['device_id'];
+    if (deviceId is! String || deviceId.trim().isEmpty) {
+      return '指令缺少目标设备，已拒绝执行';
+    }
+    final turnId = payload['turn_id'];
+    if (turnId is! String || turnId.trim().isEmpty) {
+      return '指令缺少 turn 归属，已拒绝执行';
+    }
+    final expiresAt = payload['expires_at'];
+    if (expiresAt is! String || DateTime.tryParse(expiresAt) == null) {
+      return '指令缺少有效期限，已拒绝执行';
+    }
+    if (payload.containsKey('created_at')) {
+      final createdAt = payload['created_at'];
+      if (createdAt is! String || DateTime.tryParse(createdAt) == null) {
+        return '指令时间格式不合法，已拒绝执行';
+      }
+    }
+    final args = payload['args'];
+    if (payload.containsKey('args') && args is! Map) {
+      return '指令参数格式不合法，已拒绝执行';
+    }
+    if (args is Map && args.keys.any((key) => key is! String)) {
+      return '指令参数格式不合法，已拒绝执行';
     }
     return '指令格式不合法，已拒绝执行';
   }

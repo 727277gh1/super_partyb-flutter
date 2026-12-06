@@ -1,21 +1,13 @@
 /// 指令去重与**结果未知不重跑**的本机账本。
 ///
-/// 服务端按「至少一次」投递（网络抖动、回执丢失、设备重连都会让同一条指令
-/// 再来一次）。设备端必须自己记住哪些指令已经处理过，否则「打开浏览器」会
-/// 在用户已经看到一个窗口后再开一个。
-///
-/// ## 为什么未知结果要单独记账
-///
-/// 副作用可能已经发生、但本机没能确认（进程被杀、浏览器启动结果不可判定）。
-/// 这时重跑有风险，报成功是撒谎。账本因此保留 `unknown`，后续同一指令再投递
-/// 时直接返回原来那条 `unknown`，既不重跑也不改写成 done。
-///
-/// ## 为什么账本是不落盘的（当前）
-///
-/// 进程内去重挡得住短时间的重投；跨重启的幂等需要持久化，而那属于契约里的
-/// 「恢复语义」——服务端真源确定后再接，先把纯逻辑与不变量立起来。
+/// 重投时同时比较指令标识和完整 payload 指纹：相同内容重放原结论，不同内容
+/// 使用同一 ID 则明确拒绝。此类用于执行器的进程内去重；生产 coordinator 还会
+/// 使用 `spb_data` SQLite 持久账本，跨重启语义见 coordinator 与 Go API 契约。
 library;
 
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:spb_models/spb_models.dart';
 
 /// 领取一条指令时账本给出的结论。
@@ -26,8 +18,11 @@ enum LocalCapabilityClaim {
   /// 该指令此前已有结论，返回原结果，不重跑副作用。
   settled,
 
-  /// 同一条指令正在执行中（并发重投）。
+  /// 同一条指令正在执行中（相同 payload 的并发重投）。
   inFlight,
+
+  /// 同一 ID 对应不同 payload。
+  payloadConflict,
 
   /// 已过期，不执行。
   expired,
@@ -42,52 +37,118 @@ class LocalCapabilityClaimResult {
   final LocalCapabilityResult? previous;
 }
 
+class _SettledEntry {
+  const _SettledEntry(this.fingerprint, this.result);
+
+  final String fingerprint;
+  final LocalCapabilityResult result;
+}
+
 /// 有界的指令账本（按插入序淘汰最旧记录）。
 class LocalCapabilityLedger {
   LocalCapabilityLedger({this.capacity = 500})
     : assert(capacity > 0, '账本容量必须为正数');
 
   /// 保留多少条已结论记录。超出的按插入序淘汰。
-  ///
-  /// 有界是刻意的：设备的服务端指令是无限的，账本无限增长就是内存泄漏。
   final int capacity;
 
-  final Map<String, LocalCapabilityResult> _settled =
-      <String, LocalCapabilityResult>{};
-  final Set<String> _inFlight = <String>{};
+  final Map<String, _SettledEntry> _settled = <String, _SettledEntry>{};
+  final Map<String, String> _inFlight = <String, String>{};
 
-  /// 领取 [command]：打印「现在可以执行吗」，可以时同时登记为在途。
+  static String fingerprintOf(LocalCapabilityCommand command) =>
+      sha256.convert(utf8.encode(_fingerprint(command))).toString();
+
+  /// 领取 [command]：检查 ID/payload 一致性、过期边界并登记在途。
   LocalCapabilityClaimResult claim(
     LocalCapabilityCommand command, {
     required DateTime now,
   }) {
+    final fingerprint = _fingerprint(command);
     final previous = _settled[command.id];
     if (previous != null) {
-      return LocalCapabilityClaimResult(LocalCapabilityClaim.settled, previous);
+      return LocalCapabilityClaimResult(
+        previous.fingerprint == fingerprint
+            ? LocalCapabilityClaim.settled
+            : LocalCapabilityClaim.payloadConflict,
+        previous.result,
+      );
     }
-    if (_inFlight.contains(command.id)) {
-      return const LocalCapabilityClaimResult(LocalCapabilityClaim.inFlight);
+    final runningFingerprint = _inFlight[command.id];
+    if (runningFingerprint != null) {
+      return LocalCapabilityClaimResult(
+        runningFingerprint == fingerprint
+            ? LocalCapabilityClaim.inFlight
+            : LocalCapabilityClaim.payloadConflict,
+      );
     }
     final expiresAt = command.expiresAt;
-    if (expiresAt != null && now.isAfter(expiresAt)) {
+    if (expiresAt != null && !now.isBefore(expiresAt)) {
       return const LocalCapabilityClaimResult(LocalCapabilityClaim.expired);
     }
-    _inFlight.add(command.id);
+    _inFlight[command.id] = fingerprint;
     return const LocalCapabilityClaimResult(LocalCapabilityClaim.claimed);
   }
 
   /// 记录结论并释放「在途」标记。
-  void settle(LocalCapabilityResult result) {
-    _inFlight.remove(result.commandId);
-    _settled[result.commandId] = result;
+  void settle(LocalCapabilityCommand command, LocalCapabilityResult result) {
+    _inFlight.remove(command.id);
+    _settled[command.id] = _SettledEntry(_fingerprint(command), result);
     while (_settled.length > capacity) {
       _settled.remove(_settled.keys.first);
     }
   }
 
   /// 该指令已记录的结论（没有则 null）。
-  LocalCapabilityResult? resultFor(String commandId) => _settled[commandId];
+  LocalCapabilityResult? resultFor(String commandId) =>
+      _settled[commandId]?.result;
 
   /// 当前在途条数（诊断用；正常执行完应回到 0）。
   int get inFlightCount => _inFlight.length;
+}
+
+String _fingerprint(LocalCapabilityCommand command) => jsonEncode(<Object?>[
+  command.capability.wire,
+  command.userId,
+  command.deviceId,
+  command.turnId,
+  _canonicalize(command.args),
+  command.createdAt?.toUtc().toIso8601String(),
+  command.expiresAt?.toUtc().toIso8601String(),
+]);
+
+Object? _canonicalize(Object? value) {
+  if (value == null || value is bool || value is String) return value;
+  if (value is num) {
+    return value is double && !value.isFinite
+        ? <String, Object?>{'non_finite_number': value.toString()}
+        : value;
+  }
+  if (value is DateTime) {
+    return <String, Object?>{'date': value.toUtc().toIso8601String()};
+  }
+  if (value is Map) {
+    final entries =
+        value.entries
+            .map(
+              (entry) => MapEntry<String, Object?>(
+                '${entry.key}',
+                _canonicalize(entry.value),
+              ),
+            )
+            .toList()
+          ..sort((a, b) => a.key.compareTo(b.key));
+    return <String, Object?>{
+      'map': <Object?>[
+        for (final entry in entries) <Object?>[entry.key, entry.value],
+      ],
+    };
+  }
+  if (value is Iterable) {
+    return <String, Object?>{
+      'list': <Object?>[for (final item in value) _canonicalize(item)],
+    };
+  }
+  // 非 JSON 对象不会由协议解析器产生；按类型隔离，不能因为其 toString() 含敏感
+  // 内容而把原值放进日志或错误信息。
+  return <String, Object?>{'unsupported_type': value.runtimeType.toString()};
 }

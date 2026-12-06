@@ -38,6 +38,7 @@ class SearchPage extends StatefulWidget {
     super.key,
     required this.search,
     this.onOpenHit,
+    this.initialQuery = '',
     this.debounce = const Duration(milliseconds: 300),
   });
 
@@ -49,6 +50,9 @@ class SearchPage extends StatefulWidget {
   /// 页面**不做路由**：跳转目标由调用方决定（桌面端是 `/chat/:groupId`，
   /// 移动端将来可能换成 push 一个新页面）。为 null 时条目不可点。
   final void Function(ChatSearchHit hit)? onOpenHit;
+
+  /// 首次打开时由本地能力导航预填；不会自动提交查询。
+  final String initialQuery;
 
   /// 输入防抖时长。
   ///
@@ -96,6 +100,20 @@ class _SearchPageState extends State<SearchPage> {
   bool _searched = false;
 
   SpbError? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.text = widget.initialQuery;
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialQuery != widget.initialQuery) {
+      _controller.text = widget.initialQuery;
+    }
+  }
 
   @override
   void dispose() {

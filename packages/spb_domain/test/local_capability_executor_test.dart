@@ -1,3 +1,4 @@
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:test/test.dart';
@@ -13,19 +14,21 @@ void main() {
     LocalCapability.appOpenSettings,
     LocalCapability.appOpenSearch,
   });
+  final validExpiry = DateTime.utc(2099, 1, 1);
 
   late List<String> opened;
   late List<String> navigated;
   late List<String> searches;
   late bool openerResult;
   late bool openerThrows;
+  late String openerError;
   late bool navigateThrows;
 
   /// 每个用例自带账本，避免用例之间共享去重状态。
   LocalCapabilityExecutor build({
     LocalCapabilityPolicy policy = const LocalCapabilityPolicy(grants: grants),
     String userId = 'u1',
-    String? deviceId,
+    String? deviceId = 'd1',
     LocalCapabilityLedger? ledger,
   }) => LocalCapabilityExecutor(
     policy: policy,
@@ -33,7 +36,7 @@ void main() {
     currentUserId: userId,
     currentDeviceId: deviceId,
     openUrl: (url) async {
-      if (openerThrows) throw StateError('spawn failed');
+      if (openerThrows) throw StateError(openerError);
       if (!openerResult) return false;
       opened.add(url.toString());
       return true;
@@ -52,13 +55,16 @@ void main() {
     String url, {
     String id = 'c1',
     String userId = 'u1',
-    String? deviceId,
+    String? deviceId = 'd1',
+    DateTime? expiresAt,
   }) => LocalCapabilityCommand(
     id: id,
     capability: LocalCapability.systemOpenUrl,
     userId: userId,
     deviceId: deviceId,
+    turnId: 't1',
     args: <String, Object?>{'url': url},
+    expiresAt: expiresAt ?? validExpiry,
   );
 
   setUp(() {
@@ -67,6 +73,7 @@ void main() {
     searches = <String>[];
     openerResult = true;
     openerThrows = false;
+    openerError = 'spawn failed';
     navigateThrows = false;
   });
 
@@ -77,29 +84,35 @@ void main() {
       openUrl('https://example.com/a?b=1'),
     );
     expect(urlResult.status, LocalCapabilityStatus.done);
-    expect(urlResult.detail, '已用默认浏览器打开');
+    expect(urlResult.detail, '已发起打开链接请求');
     expect(opened, ['https://example.com/a?b=1']);
 
     final settings = await executor.execute(
-      const LocalCapabilityCommand(
+      LocalCapabilityCommand(
         id: 'c2',
         capability: LocalCapability.appOpenSettings,
         userId: 'u1',
+        deviceId: 'd1',
+        turnId: 't1',
+        expiresAt: validExpiry,
       ),
     );
     expect(settings.status, LocalCapabilityStatus.done);
     expect(navigated, ['settings']);
 
     final search = await executor.execute(
-      const LocalCapabilityCommand(
+      LocalCapabilityCommand(
         id: 'c3',
         capability: LocalCapability.appOpenSearch,
         userId: 'u1',
+        deviceId: 'd1',
+        turnId: 't1',
+        expiresAt: validExpiry,
         args: <String, Object?>{'query': '  季度报告 '},
       ),
     );
     expect(search.status, LocalCapabilityStatus.done);
-    expect(search.detail, '已在搜索页执行查询');
+    expect(search.detail, '已发起搜索页导航');
     expect(searches, ['季度报告']);
   });
 
@@ -155,7 +168,91 @@ void main() {
 
     final result = await executor.execute(openUrl('https://example.com'));
     expect(result.status, LocalCapabilityStatus.failed);
-    expect(result.detail, '系统未能打开该链接');
+    expect(result.detail, '系统未能发起打开链接请求');
+  });
+
+  test('缺失本机或命令设备身份、turn、期限均失败关闭', () async {
+    final noCurrentDevice = await build(deviceId: null)
+        .execute(openUrl('https://example.com'));
+    expect(noCurrentDevice.status, LocalCapabilityStatus.rejected);
+
+    final noTargetDevice = await build().execute(
+      openUrl('https://example.com', deviceId: null),
+    );
+    expect(noTargetDevice.status, LocalCapabilityStatus.rejected);
+
+    final noTurn = await build().execute(
+      LocalCapabilityCommand(
+        id: 'no-turn',
+        capability: LocalCapability.systemOpenUrl,
+        userId: 'u1',
+        deviceId: 'd1',
+        args: const <String, Object?>{'url': 'https://example.com'},
+        expiresAt: validExpiry,
+      ),
+    );
+    expect(noTurn.status, LocalCapabilityStatus.rejected);
+
+    final noExpiry = await build().execute(
+      const LocalCapabilityCommand(
+        id: 'no-expiry',
+        capability: LocalCapability.systemOpenUrl,
+        userId: 'u1',
+        deviceId: 'd1',
+        turnId: 't1',
+        args: <String, Object?>{'url': 'https://example.com'},
+      ),
+    );
+    expect(noExpiry.status, LocalCapabilityStatus.rejected);
+    expect(opened, isEmpty);
+  });
+
+  test('相同指令 ID 携带不同 payload 时拒绝且不覆盖原结论', () async {
+    final executor = build();
+    final original = openUrl('https://example.com/first');
+    final collision = openUrl('https://example.com/second');
+
+    final done = await executor.execute(original);
+    final rejected = await executor.execute(collision);
+    final replay = await executor.execute(original);
+
+    expect(done.status, LocalCapabilityStatus.done);
+    expect(rejected.status, LocalCapabilityStatus.rejected);
+    expect(rejected.detail, contains('不同内容'));
+    expect(replay.status, LocalCapabilityStatus.done);
+    expect(opened, ['https://example.com/first']);
+  });
+
+  test('期限到达边界即过期', () async {
+    final executor = build();
+    final expiry = DateTime(2026, 3, 1, 12);
+    final result = await executor.execute(
+      openUrl('https://example.com', expiresAt: expiry),
+      now: expiry,
+    );
+    expect(result.status, LocalCapabilityStatus.expired);
+    expect(opened, isEmpty);
+  });
+
+  test('打开链接异常日志不得包含 URL query 凭据', () async {
+    const secret = 'query-secret-123';
+    final oldSink = SpbLog.configure(sink: const NullLogSink());
+    SpbLog.clearRecentLogs();
+    openerError = 'https://example.com/open?token=$secret';
+    openerThrows = true;
+    try {
+      final result = await build().execute(
+        openUrl('https://example.com/open?token=$secret'),
+      );
+      expect(result.status, LocalCapabilityStatus.unknown);
+      final logs = SpbLog.recentLogs
+          .map((record) => record.format())
+          .join('\n');
+      expect(logs, isNot(contains(secret)));
+    } finally {
+      SpbLog.clearRecentLogs();
+      SpbLog.configure(sink: oldSink);
+    }
   });
 
   test('应用内导航抛异常 → failed（没跳转成就是没跳转）', () async {
@@ -163,10 +260,13 @@ void main() {
     navigateThrows = true;
 
     final result = await executor.execute(
-      const LocalCapabilityCommand(
+      LocalCapabilityCommand(
         id: 'c1',
         capability: LocalCapability.appOpenSettings,
         userId: 'u1',
+        deviceId: 'd1',
+        turnId: 't1',
+        expiresAt: validExpiry,
       ),
     );
     expect(result.status, LocalCapabilityStatus.failed);
@@ -200,24 +300,20 @@ void main() {
     final executor = build();
     final now = DateTime(2026, 3, 1, 12);
 
-    final result = await executor.execute(
-      LocalCapabilityCommand(
-        id: 'c1',
-        capability: LocalCapability.systemOpenUrl,
-        userId: 'u1',
-        args: const <String, Object?>{'url': 'https://example.com'},
-        expiresAt: DateTime(2026, 3, 1, 11, 59),
-      ),
-      now: now,
+    final command = LocalCapabilityCommand(
+      id: 'c1',
+      capability: LocalCapability.systemOpenUrl,
+      userId: 'u1',
+      deviceId: 'd1',
+      turnId: 't1',
+      args: const <String, Object?>{'url': 'https://example.com'},
+      expiresAt: DateTime(2026, 3, 1, 11, 59),
     );
+    final result = await executor.execute(command, now: now);
     expect(result.status, LocalCapabilityStatus.expired);
     expect(opened, isEmpty);
 
-    // 过期结论已记账：即便再投递一次（此时已"没过期"的时钟）也不执行。
-    final again = await executor.execute(
-      openUrl('https://example.com'),
-      now: now,
-    );
+    final again = await executor.execute(command, now: now);
     expect(again.status, LocalCapabilityStatus.expired);
     expect(opened, isEmpty);
   });
@@ -229,6 +325,8 @@ void main() {
         id: 'c1',
         capability: LocalCapability.systemOpenUrl,
         userId: 'u1',
+        deviceId: 'd1',
+        turnId: 't1',
         args: const <String, Object?>{'url': 'https://example.com'},
         expiresAt: DateTime(2026, 3, 1, 12, 5),
       ),

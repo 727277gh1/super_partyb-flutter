@@ -193,13 +193,18 @@ Future<bool> spawnSystemOpen(
       if (native == null) {
         // 不把未归一化的路径递给 explorer：它解析不了时会静默打开「文档」
         // （用户以为应用坏了），而失败本该显式。
-        SpbLog.warn('Windows 打开目标无法归一化为原生路径，跳过', {'target': target});
+        SpbLog.warn('Windows 打开目标无法归一化为原生路径，跳过', {
+          'target': _safeTargetForLog(target),
+        });
         return false;
       }
       exe = 'explorer';
       args = [native];
     case HostPlatform.other:
-      SpbLog.warn('当前平台不支持打开目标', {'target': target, 'platform': platform.name});
+      SpbLog.warn('当前平台不支持打开目标', {
+        'target': _safeTargetForLog(target),
+        'platform': platform.name,
+      });
       return false;
   }
 
@@ -209,7 +214,7 @@ Future<bool> spawnSystemOpen(
         !_successExitCodes(platform).contains(result.exitCode)) {
       SpbLog.warn('系统打开命令返回非成功退出码', {
         'exe': exe,
-        'target': target,
+        'target': _safeTargetForLog(target),
         'exit': result.exitCode,
         'platform': platform.name,
       });
@@ -221,11 +226,26 @@ Future<bool> spawnSystemOpen(
     // xdg-open）。这是**预期内**的降级路径，故用 warn 而非 error。
     SpbLog.warn('系统打开命令 spawn 异常', {
       'exe': exe,
-      'target': target,
-      'error': '$e',
+      'target': _safeTargetForLog(target),
+      'error_type': e.runtimeType.toString(),
     });
     return false;
   }
+}
+
+/// URL 的路径/query/fragment 可能携带一次性凭据；日志只保留 scheme 和 host。
+/// 对无法解析但看似 URI 的输入完全打码，避免错误路径泄漏原始参数。
+String _safeTargetForLog(String target) {
+  final uri = Uri.tryParse(target);
+  if (uri?.hasScheme == true) {
+    if (uri!.host.isEmpty) return '${uri.scheme}:[REDACTED]';
+    final port = uri.hasPort ? ':${uri.port}' : '';
+    return '${uri.scheme}://${uri.host}$port/[REDACTED]';
+  }
+  if (RegExp(r'^[A-Za-z][A-Za-z0-9+.-]*:').hasMatch(target)) {
+    return '[REDACTED_URI]';
+  }
+  return target;
 }
 
 /// 在系统文件管理器中**定位**（选中）[path] 这个文件或目录。

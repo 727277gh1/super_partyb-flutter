@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
+import 'package:spb_data/spb_data.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -354,8 +355,10 @@ List<RouteBase> buildDesktopRoutes() {
         ),
         GoRoute(
           path: 'search',
-          pageBuilder: (context, state) =>
-              desktopPage(state, const _SearchPage()),
+          pageBuilder: (context, state) => desktopPage(
+            state,
+            _SearchPage(initialQuery: state.uri.queryParameters['q'] ?? ''),
+          ),
         ),
         GoRoute(
           path: 'confirmations',
@@ -656,12 +659,15 @@ class _HomePage extends ConsumerWidget {
 /// 点击命中项跳转到该消息所属的对话——这是搜索的核心用途：找到「那句话」
 /// 然后回到它的上下文里继续。
 class _SearchPage extends ConsumerWidget {
-  const _SearchPage();
+  const _SearchPage({this.initialQuery = ''});
+
+  final String initialQuery;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SearchPage(
       search: ref.watch(searchChatProvider),
+      initialQuery: initialQuery,
       onOpenHit: (hit) => context.go(
         // 带上 turn 锚点：命中的就是**某一轮**，跳到会话内那一轮而不是只切会话。
         // 目标轮不在首屏已加载区间时，对话页会提示「不在已加载范围」
@@ -3342,7 +3348,29 @@ class _SettingsPage extends ConsumerWidget {
       //
       // 用 `context.mounted` 而非 `State.mounted`：这里是 `ConsumerWidget`
       // 的 `build` 闭包，捕获的是 `BuildContext` 而非 State。
+      loadLocalCapabilityGrants: () async {
+        final userId = await ref.read(currentUserIdProvider.future);
+        return (await LocalCapabilityGrantsStore.forUser(
+          ref.read(preferencesStoreProvider),
+          userId,
+        ).read()).capabilities;
+      },
+      saveLocalCapabilityGrant: (capability, enabled) async {
+        final userId = await ref.read(currentUserIdProvider.future);
+        final grants = await LocalCapabilityGrantsStore.forUser(
+          ref.read(preferencesStoreProvider),
+          userId,
+        ).setEnabled(capability, enabled: enabled);
+        await ref
+            .read(localCapabilityRuntimeManagerProvider)
+            .reconcile(userId, grants);
+        return grants.capabilities;
+      },
       onSignOut: () async {
+        final userId = ref.read(currentUserIdProvider).value;
+        if (userId != null) {
+          await ref.read(localCapabilityRuntimeManagerProvider).revoke(userId);
+        }
         await ref.read(authControllerProvider).signOut();
         if (context.mounted) context.go(SpbRoutes.login);
       },

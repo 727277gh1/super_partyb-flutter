@@ -98,6 +98,14 @@ class LocalCapabilityPolicy {
         '当前设备未授权能力：${command.capability.wire}',
       );
     }
+    final allowedArgs = switch (command.capability) {
+      LocalCapability.systemOpenUrl => const <String>{'url'},
+      LocalCapability.appOpenSettings => const <String>{},
+      LocalCapability.appOpenSearch => const <String>{'query'},
+    };
+    if (command.args.keys.any((key) => !allowedArgs.contains(key))) {
+      return const LocalCapabilityPlanRejected('指令包含未知参数，已拒绝执行');
+    }
     switch (command.capability) {
       case LocalCapability.systemOpenUrl:
         return _planOpenUrl(command.args['url']);

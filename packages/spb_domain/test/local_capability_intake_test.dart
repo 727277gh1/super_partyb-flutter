@@ -55,6 +55,7 @@ void main() {
       'user_id': 'u1',
       'device_id': 'd1',
       'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
       'args': <String, Object?>{'url': 'https://example.com/a'},
     });
 
@@ -116,11 +117,116 @@ void main() {
       'id': 'c4',
       'capability': 'app.open_settings',
       'user_id': 'u2',
+      'device_id': 'd1',
+      'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
     });
 
     expect(result!.status, LocalCapabilityStatus.rejected);
     expect(result.detail, '指令不属于当前登录用户，已拒绝执行');
     expect(settingsOpened, 0);
+  });
+
+  test('缺少设备、turn、有效期限或参数类型错误均回拒绝回执', () async {
+    final intake = LocalCapabilityIntake(
+      executor: executor(
+        const LocalCapabilityGrants({LocalCapability.systemOpenUrl}),
+      ),
+    );
+    const base = <String, Object?>{
+      'capability': 'system.open_url',
+      'user_id': 'u1',
+      'device_id': 'd1',
+      'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
+      'args': <String, Object?>{'url': 'https://example.com'},
+    };
+
+    final missingDevice = await intake.receive(
+      <String, Object?>{...base, 'id': 'missing-device'}..remove('device_id'),
+    );
+    expect(missingDevice!.status, LocalCapabilityStatus.rejected);
+    expect(missingDevice.detail, contains('目标设备'));
+
+    final missingTurn = await intake.receive(
+      <String, Object?>{...base, 'id': 'missing-turn'}..remove('turn_id'),
+    );
+    expect(missingTurn!.status, LocalCapabilityStatus.rejected);
+    expect(missingTurn.detail, contains('turn'));
+
+    final invalidExpiry = await intake.receive(<String, Object?>{
+      ...base,
+      'id': 'invalid-expiry',
+      'expires_at': 'not-a-date',
+    });
+    expect(invalidExpiry!.status, LocalCapabilityStatus.rejected);
+    expect(invalidExpiry.detail, contains('有效期限'));
+
+    final invalidArgs = await intake.receive(<String, Object?>{
+      ...base,
+      'id': 'invalid-args',
+      'args': 'url=https://example.com',
+    });
+    expect(invalidArgs!.status, LocalCapabilityStatus.rejected);
+    expect(invalidArgs.detail, contains('参数格式'));
+    expect(openedUrls, isEmpty);
+  });
+
+  test('未知参数通过 command ID 回拒绝，不执行 handler', () async {
+    final intake = LocalCapabilityIntake(
+      executor: executor(
+        const LocalCapabilityGrants({LocalCapability.appOpenSettings}),
+      ),
+    );
+    final result = await intake.receive(const <String, Object?>{
+      'id': 'unknown-arg',
+      'capability': 'app.open_settings',
+      'user_id': 'u1',
+      'device_id': 'd1',
+      'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
+      'args': <String, Object?>{'unexpected': true},
+    });
+
+    expect(result!.commandId, 'unknown-arg');
+    expect(result.status, LocalCapabilityStatus.rejected);
+    expect(result.detail, contains('未知参数'));
+    expect(settingsOpened, 0);
+  });
+
+  test('同一指令 ID 携带不同 payload 时拒绝且不重放旧结果', () async {
+    final intake = LocalCapabilityIntake(
+      executor: executor(
+        const LocalCapabilityGrants({LocalCapability.systemOpenUrl}),
+      ),
+    );
+    const firstPayload = <String, Object?>{
+      'id': 'collision',
+      'capability': 'system.open_url',
+      'user_id': 'u1',
+      'device_id': 'd1',
+      'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
+      'args': <String, Object?>{'url': 'https://example.com/first'},
+    };
+    const changedPayload = <String, Object?>{
+      'id': 'collision',
+      'capability': 'system.open_url',
+      'user_id': 'u1',
+      'device_id': 'd1',
+      'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
+      'args': <String, Object?>{'url': 'https://example.com/second'},
+    };
+
+    expect(
+      (await intake.receive(firstPayload))!.status,
+      LocalCapabilityStatus.done,
+    );
+    final collision = await intake.receive(changedPayload);
+    expect(collision!.status, LocalCapabilityStatus.rejected);
+    expect(collision.detail, contains('不同内容'));
+    expect(openedUrls, hasLength(1));
   });
 
   test('没有标识的载荷返回 null，不伪造回执', () async {
@@ -157,6 +263,9 @@ void main() {
       'id': 'c6',
       'capability': 'system.open_url',
       'user_id': 'u1',
+      'device_id': 'd1',
+      'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
       'args': <String, Object?>{'url': 'https://example.com/once'},
     };
 
@@ -177,6 +286,9 @@ void main() {
       'id': 'c7',
       'capability': 'app.open_settings',
       'user_id': 'u1',
+      'device_id': 'd1',
+      'turn_id': 't1',
+      'expires_at': '2099-01-01T00:00:00Z',
     };
 
     final first = await intake.receive(payload);

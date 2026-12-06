@@ -57,6 +57,14 @@ producer/consumers/actions`（`entries`），以及用户动作表（`actions`�
   `dispatch_stage` 的分阶段语义见 §5.4.1。
 - **顺序保证**：目录声明的是「有哪些」，不是「按什么序到达」。
 
+### local-capability-call-contract.json
+
+该手写 fixture 镜像 PartyB Go API 的设备 claim DTO 与技能查询结果 DTO，由
+`packages/spb_models/test/local_capability_test.dart` 校验解析。真源是姊妹仓
+`apps/go-api/docs/local-capability-device-call-protocol.md`；字段变更须同一工作中
+更新 Go 测试、此 fixture、客户端模型与 `docs/api-contract.md`。fixture 只含假 ID、
+演示 HTTPS URL 和非敏感状态，不含凭据。它不是 codegen 输入，也不从线上运行时拉取。
+
 ### notification-contract.json
 
 由 Go `internal/notices/contract_test.go` 从 DTO 与通知能力矩阵生成，刷新命令为

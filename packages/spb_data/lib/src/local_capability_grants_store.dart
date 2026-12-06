@@ -1,14 +1,8 @@
 /// 本地能力的**授权持久化**：用户逐项开启的授权必须活过重启。
 ///
-/// ## 为什么授权要落盘，而账本不落盘
-///
-/// 两者失效的代价不对称：
-///
-/// - 授权丢失 → 交易性变紧（能力全关），用户要重新开一次。安全，只是烦。
-/// - 账本丢失 → 变松（旧指令可能被重跑），是安全缺口。
-///
-/// 所以这里只做「授权」这一半的持久化，跨重启幂等仍要等服务端的恢复语义
-/// （见 §6.122 的缺口清单），不靠本地文件假装已经解决。
+/// 授权按用户 ID 命名空间隔离、默认全关；生产执行去重另由
+/// `LocalCapabilityLedgerStore` 提供 SQLite 持久账本。此 store 用现有偏好表存放
+/// 不含凭据的 grants，并由 app 在登出、切账号或撤销时清除对应账号授权。
 ///
 /// ## 为什么用 `PreferencesStore` 而不是新表
 ///
@@ -24,17 +18,27 @@ import 'package:spb_models/spb_models.dart';
 import 'preferences_store.dart';
 
 /// 授权集合的读写。
-class LocalCapabilityGrantsStore {
-  LocalCapabilityGrantsStore(this._prefs);
+class LocalCapabilityGrantsStore
+    implements LocalCapabilityAuthorizationRevoker {
+  LocalCapabilityGrantsStore(this._prefs, {this.userId});
 
-  /// 存储键（单个键存一串逗号分隔的能力标识）。
+  /// Legacy unbound preference key. Account-aware callers should use [forUser].
   static const String key = 'local_capability_grants';
 
+  static LocalCapabilityGrantsStore forUser(
+    PreferencesStore prefs,
+    String userId,
+  ) => LocalCapabilityGrantsStore(prefs, userId: userId);
+
   final PreferencesStore _prefs;
+  final String? userId;
+
+  String get _storageKey =>
+      userId == null ? key : '$key.user.${Uri.encodeComponent(userId!)}';
 
   /// 读当前授权；从未设置过时是**空授权**（默认全关）。
   Future<LocalCapabilityGrants> read() async {
-    final raw = await _prefs.getString(key);
+    final raw = await _prefs.getString(_storageKey);
     if (raw == null || raw.isEmpty) {
       return const LocalCapabilityGrants.none();
     }
@@ -77,12 +81,17 @@ class LocalCapabilityGrantsStore {
   Future<LocalCapabilityGrants> revokeAll() =>
       _write(const <LocalCapability>{});
 
+  @override
+  Future<void> revokeAllForUser(String userId) async {
+    await _prefs.setString('$key.user.${Uri.encodeComponent(userId)}', '');
+  }
+
   Future<LocalCapabilityGrants> _write(
     Set<LocalCapability> capabilities,
   ) async {
     // 按标识排序：同一集合永远得到同一字符串，便于对拍与排查。
     final wires = capabilities.map((c) => c.wire).toList()..sort();
-    await _prefs.setString(key, wires.join(','));
+    await _prefs.setString(_storageKey, wires.join(','));
     return LocalCapabilityGrants(capabilities);
   }
 }

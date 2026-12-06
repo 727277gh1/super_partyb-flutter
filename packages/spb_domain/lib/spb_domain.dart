@@ -7,9 +7,11 @@ library;
 
 export 'src/background_check.dart';
 export 'src/confirmation_notification_inbox.dart';
+export 'src/local_capability_coordinator.dart';
 export 'src/local_capability_executor.dart';
 export 'src/local_capability_intake.dart';
 export 'src/local_capability_ledger.dart';
+export 'src/local_capability_persistence.dart';
 export 'src/local_capability_policy.dart';
 
 // 导出的领域类型（barrel 文件，便于检索与确认公共 API 面）：

@@ -21,6 +21,7 @@ import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 
 import 'auth_loopback.dart';
+import 'local_capability_runtime.dart';
 
 /// 桌面能力 Provider。
 ///
@@ -32,6 +33,25 @@ import 'auth_loopback.dart';
 final desktopCapabilitiesProvider = Provider<DesktopCapabilities>((ref) {
   return const NoopDesktopCapabilities();
 });
+
+final localCapabilityPromptBridgeProvider =
+    Provider<LocalCapabilityPromptBridge>(
+      (ref) => LocalCapabilityPromptBridge(),
+    );
+
+final localCapabilityRuntimeManagerProvider =
+    Provider<LocalCapabilityRuntimeManager>((ref) {
+      final manager = LocalCapabilityRuntimeManager(
+        api: LocalCapabilityApi(ref.watch(dioProvider)),
+        identities: LocalCapabilityDeviceStore(),
+        ledger: LocalCapabilityLedgerStore(ref.watch(appDatabaseProvider)),
+        preferences: ref.watch(preferencesStoreProvider),
+        bridge: ref.watch(localCapabilityPromptBridgeProvider),
+        openUrl: const SystemUrlOpener().call,
+      );
+      ref.onDispose(() => unawaited(manager.dispose()));
+      return manager;
+    });
 
 /// 桌面生成填入任务随登录身份重建，不能把旧账号的回复交给新账号的输入框。
 final quickCaptureFillProvider = Provider<QuickCaptureFillController?>((ref) {

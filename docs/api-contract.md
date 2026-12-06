@@ -298,7 +298,52 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 
 `support_case_reply` 本阶段只支持持久站内通知，data 为 `case_ref/message_id`，不携带回复正文；相同事件重投保留首次内容和已读状态。Flutter 跳转 `/settings?case_ref=...`，Webapp 跳转支持工单页。此类型不触发操作系统通知、Web Push、小程序或 IM 推送。样本与 PWA 共用 `packages/spb_models/fixtures/notification-contract.json`。服务端真源为 `internal/server/support_cases.go`、`internal/support` 和 `internal/notices`。
 
+### 5.2.3 本地能力设备调用（PartyB pigo ↔ SPBF）
+
+真源：`super_partyb/apps/go-api/docs/local-capability-device-call-protocol.md`；实现位于 Go API 的 `local_capability_devices.go` / `local_capability_calls.go`。本节为 Flutter 镜像契约，服务端字段、scope 和状态变更以 Go 实现为准。能力仅有 `system.open_url`、`app.open_settings`、`app.open_search`；不是通用 shell、HTTP 客户端、应用启动器或文件接口。
+
+**身份分层**：用户登录态只管理设备；调用技能只用 `X-API-Key`；设备轮询只用 `X-Local-Capability-Credential`。不要在同一设备请求里混入 Cookie、Bearer、`X-User-ID` 或 API Key。设备 ID 只是标识。客户端每次动作仍需向用户展示具体参数并逐次确认，长期 grants 不代替单次确认；设备只在前台主动领取，不承诺后台唤醒。
+
+#### 设备注册与撤销（登录态）
+
+| 方法 | 路径 | 认证 / 作用 |
+|---|---|---|
+| POST | `/me/local-capability/devices` | 当前用户登录态；`Idempotency-Key` + `{"name":"…","platform":"linux|macos|windows|android|ios"}`；首次 201 返回 device DTO 与一次性 `spbd1_` credential，幂等重放 200 不重发 credential |
+| GET | `/me/local-capability/devices` | 当前用户设备列表，不含 credential/hash |
+| POST | `/me/local-capability/devices/:device_id/credential` | 轮换凭据；立即使旧凭据失效，返回新的一次性凭据 |
+| DELETE | `/me/local-capability/devices/:device_id` | 撤销设备并使凭据失效；pending/claimed 调用变 canceled，confirmed 调用变 unknown |
+
+credential 只保存在客户端安全存储；丢失时走显式轮换。API Key 不可管理设备。客户端身份 DTO 的 `userId` 来自登录会话，不能信任服务端 payload 里的用户字段。
+
+#### 技能创建 / 查询 / 取消（专属 API Key）
+
+| 方法 | 路径 | Scope | 语义 |
+|---|---|---|---|
+| POST | `/open/local-capabilities/calls` | `local_capabilities:write` | `Idempotency-Key` 为 16–128 可见 ASCII；body 含 `device_id/group_id/turn_id/capability/args`；新建 201，完全相同重放 200，相同键异 payload 409 |
+| GET | `/open/local-capabilities/calls/:call_id?wait_ms=0..20000` | `local_capabilities:read` | 按 key owner 隔离，返回持久状态 / result / 原 `turn_id`；最多等待 20 秒 |
+| POST | `/open/local-capabilities/calls/:call_id/cancel` | `local_capabilities:write` | pending/claimed 可取消；confirmed 及终态 409，不声称撤销已派发副作用 |
+
+服务端 owner 只从已验证 API Key 获取；目标设备必须仍属该 owner。`turn_id` 必须是同一 owner/group 的 running **direct app turn**（`source=direct` 且 channel 为空）；bridge / IM 群聊来源禁止创建，返回 404。无有效设备 / turn 不泄露归属，亦返回 404。新签发的自动执行 Key 有 `local_capabilities:read_write`；scope 不会通过自愈静默添加到存量 Key。路径 egress 只放行 `/open/local-capabilities/calls` 及其子路径，不能据此放开其它 `/open/*`。
+
+参数是闭集：`system.open_url` 只接受无 userinfo 的绝对 HTTPS `url`，最多 2048 UTF-8 bytes；`app.open_settings` 的 args 必须为空；`app.open_search` 只接受 trim 后 1–200 字符的 `query`。请求 body ≤8 KiB，args ≤4 KiB，回执 message ≤512 字符；调用存续 5 分钟，每用户最多 20 个未终结调用。设备 args 以 AES-GCM 加密存储，数据库和普通日志不落明文 URL/query。
+
+#### 设备领取 / 决策 / 回执（设备凭据）
+
+| 方法 | 路径 | Body / 返回 |
+|---|---|---|
+| POST | `/api/local-capabilities/device/calls/claim` | 仅 `X-Local-Capability-Credential`；`{"limit":1..10}`，默认 5；返回 `{"calls":[device DTO...]}` |
+| GET | `/api/local-capabilities/device/calls/:call_id` | 同设备恢复状态与完整 args；其它设备不可读 |
+| POST | `/api/local-capabilities/device/calls/:call_id/decision` | `{"lease_id":"…","decision":"accepted|rejected","message":"…"}` |
+| POST | `/api/local-capabilities/device/calls/:call_id/receipt` | `{"lease_id":"…","status":"done|failed|unknown","message":"…"}`；同一 lease 同回执幂等 |
+
+设备 DTO 的 snake_case 字段包括 `id/device_id/group_id/turn_id/capability/args/status/lease_id/lease_expires_at/expires_at/claim_count/created_at`，可含 `decision/result`。lease 45 秒、最多不超过调用 expiry。未确认 claimed lease 到期后可重新领取；confirmed 不重投，无法判定副作用时转 unknown；相同 lease 的迟到 done/failed 可以收敛 unknown。客户端执行前先持久化 executing；崩溃恢复只能上报 unknown，不重放动作。设备或 turn 撤权/终态会把未确认调用取消、已确认调用设 unknown。
+
+状态闭集为 `pending/claimed/confirmed/rejected/done/failed/unknown/expired/canceled`。只有 `done` 是设备本地 handler 的成功回执，不等于用户完成后续网页/搜索行为；`pending/claimed/confirmed` 不是成功；`unknown` 表示副作用可能已发生，不得自动重试。拒绝为 rejected。客户端 GET 使用原 call_id 查询，状态 DTO 带原 turn_id；**不增加 chatbus / SSE 事件**，技能依赖当前命令输出读取状态并返回当前 pigo turn。
+
+错误：400 参数/结构错误；401 设备 credential 或 Key 无效；403 缺 scope；404 不存在或归属不符；409 幂等 / 状态冲突；429 速率或未终结调用上限；503 通用服务失败。失败时不得绕过 scope 或改用任意 API。模型是否选择技能并非确定性保证，当前链路也不支持 bridge/IM 群聊触发。
+
 ### 5.3 响应格式
+
 
 Go API 返回**裸 JSON**（如 `{items: [...]}`），**不是** Python 时代的 `{success, data, error}` 包装。
 

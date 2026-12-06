@@ -5,9 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import 'package:spb_design/spb_design.dart';
+import 'package:spb_data/spb_data.dart';
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_features/spb_features.dart'
-    show AuthState, NoticeBanner, VoiceActivationIndicator;
+    show
+        AuthState,
+        NoticeBanner,
+        VoiceActivationIndicator,
+        showLocalCapabilityConfirmation;
 import 'package:spb_platform/spb_platform.dart';
 
 import 'providers.dart';
@@ -67,6 +72,10 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
   NotificationForegroundBridge? _foregroundBridge;
   ProviderSubscription<AuthState>? _notificationAuthSubscription;
   ProviderSubscription<int>? _notificationSessionSubscription;
+  ProviderSubscription<AsyncValue<String>>? _localCapabilityUserSub;
+  ProviderSubscription<AuthState>? _localCapabilityAuthSub;
+  String? _localCapabilityUserId;
+  Future<void> _localCapabilitySerial = Future<void>.value();
   Future<void> _notificationPolling = Future<void>.value();
   VoiceActivationController? _voiceActivation;
 
@@ -99,6 +108,73 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
     if (ref.read(externalQuickCaptureProvider) == null) {
       ref.read(outboxQueueProvider);
       _installNotifications();
+      _installLocalCapabilities();
+    }
+  }
+
+  void _installLocalCapabilities() {
+    final bridge = ref.read(localCapabilityPromptBridgeProvider);
+    bridge.openSettings = () => _router.go(SpbRoutes.settings);
+    bridge.openSearch = (query) => _router.go(
+      Uri(path: SpbRoutes.search, queryParameters: {'q': query}).toString(),
+    );
+    bridge.present = (call) async {
+      final context = _router.routerDelegate.navigatorKey.currentContext;
+      if (context == null) return null;
+      return showLocalCapabilityConfirmation(context, call: call);
+    };
+    _localCapabilityUserSub = ref.listenManual<AsyncValue<String>>(
+      currentUserIdProvider,
+      (_, next) {
+        if (!next.isLoading && next.hasValue) {
+          unawaited(_activateLocalCapabilities(next.requireValue));
+        }
+      },
+    );
+    _localCapabilityAuthSub = ref.listenManual<AuthState>(authStateProvider, (
+      _,
+      next,
+    ) {
+      if (next.isUnauthenticated) unawaited(_revokeLocalCapabilities());
+    });
+    final user = ref.read(currentUserIdProvider);
+    if (!user.isLoading && user.hasValue) {
+      unawaited(_activateLocalCapabilities(user.requireValue));
+    }
+  }
+
+  Future<void> _activateLocalCapabilities(String userId) {
+    final operation = _localCapabilitySerial.then(
+      (_) => _activateLocalCapabilitiesNow(userId),
+    );
+    _localCapabilitySerial = operation.catchError((Object _) {});
+    return operation;
+  }
+
+  Future<void> _activateLocalCapabilitiesNow(String userId) async {
+    try {
+      final previous = _localCapabilityUserId;
+      final manager = ref.read(localCapabilityRuntimeManagerProvider);
+      if (previous != null && previous != userId) {
+        await manager.revoke(previous);
+      }
+      _localCapabilityUserId = userId;
+      final grants = await LocalCapabilityGrantsStore.forUser(
+        ref.read(preferencesStoreProvider),
+        userId,
+      ).read();
+      await manager.reconcile(userId, grants);
+    } on Object catch (error) {
+      debugPrint('本地能力前台协调未能启动：${error.runtimeType}');
+    }
+  }
+
+  Future<void> _revokeLocalCapabilities() async {
+    await _localCapabilitySerial;
+    final userId = _localCapabilityUserId;
+    _localCapabilityUserId = null;
+    if (userId != null) {
+      await ref.read(localCapabilityRuntimeManagerProvider).revoke(userId);
     }
   }
 
@@ -224,6 +300,11 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
       AppLifecycleState.inactive => null,
     };
     if (foreground != null) {
+      unawaited(
+        ref
+            .read(localCapabilityRuntimeManagerProvider)
+            .setForeground(foreground),
+      );
       if (foreground) {
         unawaited(_resumeVoiceForeground());
       } else {
@@ -285,6 +366,12 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
     unawaited(_voiceActivation?.stop());
     _notificationAuthSubscription?.close();
     _notificationSessionSubscription?.close();
+    _localCapabilityUserSub?.close();
+    _localCapabilityAuthSub?.close();
+    final bridge = ref.read(localCapabilityPromptBridgeProvider);
+    bridge.present = null;
+    bridge.openSettings = null;
+    bridge.openSearch = null;
     _foregroundBridge?.dispose();
     final observer = _lifecycleObserver;
     if (observer != null) WidgetsBinding.instance.removeObserver(observer);

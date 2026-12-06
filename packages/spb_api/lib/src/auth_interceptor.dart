@@ -123,13 +123,30 @@ class AuthInterceptor extends Interceptor {
     RequestInterceptorHandler handler,
   ) async {
     try {
-      final token = await tokenProvider();
-      if (token != null && token.isNotEmpty) {
-        options.headers['Authorization'] = 'Bearer $token';
-      }
-      final override = userHeaderOverride;
-      if (override != null && override.isNotEmpty) {
-        options.headers['X-User-ID'] = override;
+      final skipSessionAuth = options.extra['spb_skip_session_auth'] == true;
+      if (skipSessionAuth) {
+        const sessionHeaders = <String>{
+          'authorization',
+          'proxy-authorization',
+          'cookie',
+          'x-user-id',
+          'x-api-key',
+        };
+        final inheritedHeaders = options.headers.keys
+            .where((key) => sessionHeaders.contains(key.toLowerCase()))
+            .toList();
+        for (final key in inheritedHeaders) {
+          options.headers.remove(key);
+        }
+      } else {
+        final token = await tokenProvider();
+        if (token != null && token.isNotEmpty) {
+          options.headers['Authorization'] = 'Bearer $token';
+        }
+        final override = userHeaderOverride;
+        if (override != null && override.isNotEmpty) {
+          options.headers['X-User-ID'] = override;
+        }
       }
       handler.next(options);
     } catch (e) {
@@ -142,6 +159,12 @@ class AuthInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
+    final skipSessionAuth =
+        err.requestOptions.extra['spb_skip_session_auth'] == true;
+    if (skipSessionAuth) {
+      handler.next(_normalizeAuthError(err));
+      return;
+    }
     final status = err.response?.statusCode;
 
     // 只有 401 值得刷新：403 是「已认证但无权限」，刷新 token 也变不出权限。

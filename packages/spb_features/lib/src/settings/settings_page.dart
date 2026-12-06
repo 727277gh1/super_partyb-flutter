@@ -16,6 +16,7 @@ import '../sync/sync_run_section.dart';
 import '../sync/workspace_sync_reviews_section.dart';
 import 'notification_subscriptions_card.dart';
 import 'downloaded_files_card.dart';
+import 'local_capability_widgets.dart';
 import 'notice_center_card.dart';
 import 'support_cases_card.dart';
 import 'user_preferences_card.dart';
@@ -233,6 +234,8 @@ class SettingsPage extends StatefulWidget {
     this.todoChanges,
     this.initialTab = SettingsTab.general,
     this.onSignOut,
+    this.loadLocalCapabilityGrants,
+    this.saveLocalCapabilityGrant,
     this.onOpenDirectory,
     this.onOpenMyTurns,
     this.loadLaunchAtStartup,
@@ -394,6 +397,10 @@ class SettingsPage extends StatefulWidget {
   ///
   /// 为 null 时不展示（保持「无认证」的用法，与其余可选注入一致）。
   final Future<void> Function()? onSignOut;
+
+  /// 本地能力逐项授权（仅在登录态宿主注入）。
+  final LoadLocalCapabilityGrants? loadLocalCapabilityGrants;
+  final SaveLocalCapabilityGrant? saveLocalCapabilityGrant;
 
   /// 读取「开机自启」当前状态。
   ///
@@ -2021,6 +2028,14 @@ class _SettingsPageState extends State<SettingsPage>
             children: [
               // 账号区标题只出现一次：扫一扫（若可接）与退出登录同属「账号」，
               // 分开各写一个 SectionTitle 会让这一小节出现两个同名标题。
+              if (widget.loadLocalCapabilityGrants != null &&
+                  widget.saveLocalCapabilityGrant != null) ...[
+                const SizedBox(height: SpbSpacing.lg),
+                LocalCapabilitySettingsCard(
+                  load: widget.loadLocalCapabilityGrants!,
+                  save: widget.saveLocalCapabilityGrant!,
+                ),
+              ],
               if (widget.onScanQr != null || widget.onSignOut != null) ...[
                 const SizedBox(height: SpbSpacing.lg),
                 const SectionTitle('账号', highlight: true),

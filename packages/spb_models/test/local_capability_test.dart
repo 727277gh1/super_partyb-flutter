@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:spb_models/spb_models.dart';
 import 'package:test/test.dart';
 
@@ -7,6 +10,29 @@ import 'package:test/test.dart';
 /// 服务端下发的 `capability` 当闭集用，一旦列表被悄悄扩成「解析成功即为
 /// 可执行」，任何字符串都能变成动作。因此未知标识的断言比正常解析更重要。
 void main() {
+  group('Go API 协议 fixture', () {
+    test('设备领取与技能查询响应字段可由同一手写 DTO 解析', () {
+      final fixture = jsonDecode(
+        File('fixtures/local-capability-call-contract.json').readAsStringSync(),
+      ) as Map<String, dynamic>;
+      final claimed = LocalCapabilityDeviceCall.fromJson(
+        Map<String, dynamic>.from(fixture['device_claimed'] as Map),
+      );
+      final command = claimed.toCommand(trustedUserId: 'u-contract');
+      expect(claimed.state, LocalCapabilityCallState.claimed);
+      expect(claimed.deviceId, 'lcd_0123456789abcdef0123456789abcdef');
+      expect(command?.turnId, 't-contract');
+      expect(command?.args['url'], 'https://example.com/docs');
+
+      final result = LocalCapabilityDeviceCall.fromJson(
+        Map<String, dynamic>.from(fixture['open_result'] as Map),
+      );
+      expect(result.state, LocalCapabilityCallState.done);
+      expect(result.result?.status, LocalCapabilityStatus.done);
+      expect(result.result?.detail, '已派发系统打开请求');
+    });
+  });
+
   group('能力标识闭集', () {
     test('三个已开放能力可双向解析', () {
       for (final capability in LocalCapability.values) {
@@ -89,18 +115,51 @@ void main() {
       expect(LocalCapabilityCommand.tryParse(null), isNull);
     });
 
-    test('args 缺失/非 map 时为空集合，expires_at 非法时为空', () {
-      final command = LocalCapabilityCommand.tryParse(<String, Object?>{
+    test('缺少设备/turn/期限、日期非法或 args 类型错误均拒绝', () {
+      const base = <String, Object?>{
         'id': 'c1',
         'capability': 'app.open_settings',
         'user_id': 'u1',
-        'args': 'url=https://example.com',
-        'expires_at': 'not-a-date',
-      })!;
-      expect(command.args, isEmpty);
-      expect(command.expiresAt, isNull);
-      expect(command.deviceId, isNull);
-      expect(command.turnId, isNull);
+        'device_id': 'd1',
+        'turn_id': 't1',
+        'expires_at': '2099-01-01T00:00:00Z',
+      };
+      expect(LocalCapabilityCommand.tryParse(base), isNotNull);
+      expect(
+        LocalCapabilityCommand.tryParse(<String, Object?>{
+          ...base,
+          'device_id': null,
+        }),
+        isNull,
+      );
+      expect(
+        LocalCapabilityCommand.tryParse(<String, Object?>{
+          ...base,
+          'turn_id': '',
+        }),
+        isNull,
+      );
+      expect(
+        LocalCapabilityCommand.tryParse(<String, Object?>{
+          ...base,
+          'expires_at': 'not-a-date',
+        }),
+        isNull,
+      );
+      expect(
+        LocalCapabilityCommand.tryParse(<String, Object?>{
+          ...base,
+          'args': 'url=https://example.com',
+        }),
+        isNull,
+      );
+      expect(
+        LocalCapabilityCommand.tryParse(<String, Object?>{
+          ...base,
+          'args': <Object, Object?>{1: 'bad-key'},
+        }),
+        isNull,
+      );
     });
   });
 
@@ -109,12 +168,12 @@ void main() {
       const done = LocalCapabilityResult(
         commandId: 'c1',
         status: LocalCapabilityStatus.done,
-        detail: '已用默认浏览器打开',
+        detail: '已发起打开链接请求',
       );
       expect(done.toJson(), <String, Object?>{
         'command_id': 'c1',
         'status': 'done',
-        'detail': '已用默认浏览器打开',
+        'detail': '已发起打开链接请求',
       });
       expect(done.isTerminal, isTrue);
 

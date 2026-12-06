@@ -13,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
+import 'package:spb_data/spb_data.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -405,7 +406,8 @@ List<RouteBase> buildMobileRoutes() {
         ),
         GoRoute(
           path: 'search',
-          builder: (context, state) => const _SearchPage(),
+          builder: (context, state) =>
+              _SearchPage(initialQuery: state.uri.queryParameters['q'] ?? ''),
         ),
         GoRoute(
           path: 'confirmations',
@@ -786,12 +788,15 @@ class _PendingConfirmationsPageState
 /// 搜索结果继续看下一条。用 `go` 会替换整个栈，返回直接跳回对话列表，
 /// 用户得重新搜一次。
 class _SearchPage extends ConsumerWidget {
-  const _SearchPage();
+  const _SearchPage({this.initialQuery = ''});
+
+  final String initialQuery;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return SearchPage(
       search: ref.watch(searchChatProvider),
+      initialQuery: initialQuery,
       onOpenHit: (hit) => context.push(
         // 带上 turn 锚点：命中的就是**某一轮**，跳到会话内那一轮而不是只切会话。
         SpbRoutes.chat(hit.groupId, turn: hit.turnId),
@@ -1118,7 +1123,29 @@ class _SettingsTab extends ConsumerWidget {
       // 到登录页（实测：删掉 `context.go` 后测试依然全绿）。保留它是为了把
       // 「登出后去哪」写在调用点，而不必跳去守卫确认。`context.mounted` 让它在
       // 页面已移除时安静跳过。理由详见桌面端同名注释。
+      loadLocalCapabilityGrants: () async {
+        final userId = await ref.read(currentUserIdProvider.future);
+        return (await LocalCapabilityGrantsStore.forUser(
+          ref.read(preferencesStoreProvider),
+          userId,
+        ).read()).capabilities;
+      },
+      saveLocalCapabilityGrant: (capability, enabled) async {
+        final userId = await ref.read(currentUserIdProvider.future);
+        final grants = await LocalCapabilityGrantsStore.forUser(
+          ref.read(preferencesStoreProvider),
+          userId,
+        ).setEnabled(capability, enabled: enabled);
+        await ref
+            .read(localCapabilityRuntimeManagerProvider)
+            .reconcile(userId, grants);
+        return grants.capabilities;
+      },
       onSignOut: () async {
+        final userId = ref.read(currentUserIdProvider).value;
+        if (userId != null) {
+          await ref.read(localCapabilityRuntimeManagerProvider).revoke(userId);
+        }
         await ref.read(authControllerProvider).signOut();
         if (context.mounted) context.go(SpbRoutes.login);
       },

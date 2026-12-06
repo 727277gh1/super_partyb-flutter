@@ -302,11 +302,30 @@ class OutboxEntries extends Table {
 @DataClassName('PreferenceRow')
 class Preferences extends Table {
   TextColumn get key => text()();
-
   TextColumn get value => text()();
 
   @override
   Set<Column> get primaryKey => {key};
+}
+
+@DataClassName('LocalCapabilityLedgerRow')
+class LocalCapabilityLedgerRows extends Table {
+  TextColumn get userId => text()();
+  TextColumn get deviceId => text()();
+  TextColumn get callId => text()();
+  TextColumn get fingerprint => text()();
+  TextColumn get commandJson => text()();
+  TextColumn get leaseId => text()();
+  TextColumn get state => text()();
+  TextColumn get resultStatus => text().nullable()();
+  TextColumn get resultDetail => text().withDefault(const Constant(''))();
+  BoolColumn get receiptUploaded =>
+      boolean().withDefault(const Constant(false))();
+  IntColumn get leaseExpiresAt => integer()();
+  IntColumn get updatedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {userId, deviceId, callId};
 }
 // coverage:ignore-end
 
@@ -334,6 +353,7 @@ class Preferences extends Table {
     CachedEvents,
     OutboxEntries,
     Preferences,
+    LocalCapabilityLedgerRows,
   ],
 )
 class AppDatabase extends _$AppDatabase {
@@ -341,7 +361,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 9;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -361,6 +381,10 @@ class AppDatabase extends _$AppDatabase {
     // 版本 6 → 7：cached_events 增加 user_id 并纳入主键（离线 timeline 按账号
     // 隔离）。v4/v5/v6 库走 addColumn；<v4 的库在第 4 步已按新 schema 建表，
     // 因此用 else-if 避免重复加列。旧行默认空串，不会被真实 userId 读到。
+    //
+    // 版本 7 → 8：增加按用户与设备隔离的本地能力持久执行账本。
+    //
+    // 版本 8 → 9：记录 lease 结果回执是否已由服务端确认，断线后只重传未确认回执。
     onUpgrade: (m, from, to) async {
       if (from < 2) {
         await m.addColumn(syncedFiles, syncedFiles.contentHash);
@@ -388,6 +412,14 @@ class AppDatabase extends _$AppDatabase {
       }
       if (from < 6) {
         await m.createTable(syncFailures);
+      }
+      if (from < 8) {
+        await m.createTable(localCapabilityLedgerRows);
+      } else if (from < 9) {
+        await m.addColumn(
+          localCapabilityLedgerRows,
+          localCapabilityLedgerRows.receiptUploaded,
+        );
       }
       // **不要**用 m.createAll() 兜底：那会重建全部表、丢用户已有的同步状态。
       //

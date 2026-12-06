@@ -1,0 +1,31 @@
+{
+  "device_claimed": {
+    "id": "lcc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "device_id": "lcd_0123456789abcdef0123456789abcdef",
+    "group_id": "g-contract",
+    "turn_id": "t-contract",
+    "capability": "system.open_url",
+    "args": {
+      "url": "https://example.com/docs"
+    },
+    "status": "claimed",
+    "decision": "",
+    "lease_id": "lcc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "lease_expires_at": "2027-01-01T12:00:45Z",
+    "expires_at": "2027-01-01T12:05:00Z",
+    "claim_count": 1,
+    "created_at": "2027-01-01T12:00:00Z"
+  },
+  "open_result": {
+    "id": "lcc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "device_id": "lcd_0123456789abcdef0123456789abcdef",
+    "turn_id": "t-contract",
+    "status": "done",
+    "created_at": "2027-01-01T12:00:00Z",
+    "expires_at": "2027-01-01T12:05:00Z",
+    "result": {
+      "status": "done",
+      "message": "已派发系统打开请求"
+    }
+  }
+}

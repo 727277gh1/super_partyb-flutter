@@ -1,9 +1,9 @@
 /// 设备本地能力：服务端 → 设备的**指令**与设备 → 服务端的**回执**。
 ///
-/// 状态：**契约候选**。PartyB 尚未提供设备指令与回执的真实接口（见
-/// `docs/design-decisions/local-capabilities.md` §6.122），故本文件的字段名
-/// 是客户端侧的镜像草稿，不是服务端真源。真源一旦确定，改这里而不是到处
-/// 拼字符串。
+/// 状态：Go API 与 Flutter 已有正式、对齐的设备调用契约，服务端真源见姊妹仓
+/// `apps/go-api/docs/local-capability-device-call-protocol.md`，客户端字段镜像见
+/// `docs/api-contract.md` §5.2.3。该模型用于受信任身份上下文下的 DTO 校验；
+/// `user_id` 不会覆盖调用方注入的 `trustedUserId`。
 ///
 /// ## 为什么能力是闭集枚举，而不是自由字符串
 ///
@@ -18,8 +18,8 @@
 /// ## 为什么没有 shell / 任意应用启动 / 读写文件
 ///
 /// 这三类是「输入即任意代码」的形状：参数无法用 schema 收敛，只能靠执行时
-/// 审批。首批范围定为「打开网页」与「应用内导航」，副作用可见、可撤销、
-/// 幂等（同一指令重复执行与执行一次的效果相同）。
+/// 审批。首批范围定为「打开网页」与「应用内导航」，动作结果有限且不保证可逆；
+/// 持久执行账本与同 lease 回执用于防止不确定重投时再次触发副作用。
 library;
 
 /// 首批开放给对话调用的本地能力。
@@ -77,10 +77,10 @@ class LocalCapabilityCommand {
   /// 指令归属的用户（服务端按可信认证上下文填充，客户端只用来核对）。
   final String userId;
 
-  /// 目标设备。null 表示「服务端未指定」（契约未定前的兼容形态）。
+  /// 目标设备。解析和执行时都要求非空，缺失时拒绝，不把它当作「任意设备」。
   final String? deviceId;
 
-  /// 触发这条指令的 turn，用于回执关联与服务端审计。
+  /// 触发这条指令的 turn，用于回执关联与服务端审计；实际执行要求非空。
   final String? turnId;
 
   /// 能力参数。**内容按 [capability] 而定**，由执行器的校验层逐项检查。
@@ -88,40 +88,76 @@ class LocalCapabilityCommand {
 
   final DateTime? createdAt;
 
-  /// 过期时间。设备离线太久时，一条陈旧指令不该在几天后被突然执行。
+  /// 过期时间。解析和执行时都要求有效期限；到达期限的瞬间即视为过期。
   final DateTime? expiresAt;
 
-  /// 宽松解析：字段缺失返回 null 而不是抛异常。
-  ///
-  /// 指令来自服务端，而契约尚未冻结；解析失败的正确结果是**拒绝这条指令**
-  /// （记录后回执拒绝），不是让整个下拉循环崩掉。
-  static LocalCapabilityCommand? tryParse(Object? json) {
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'capability': capability.wire,
+    'user_id': userId,
+    if (deviceId != null) 'device_id': deviceId,
+    if (turnId != null) 'turn_id': turnId,
+    'args': args,
+    if (createdAt != null) 'created_at': createdAt!.toUtc().toIso8601String(),
+    if (expiresAt != null) 'expires_at': expiresAt!.toUtc().toIso8601String(),
+  };
+
+  /// 严格解析调用载荷。缺失归属/期限或字段类型不合法时返回 null，供 intake
+  /// 以原始 command ID 生成拒绝回执，而不是把损坏字段降级成默认值。
+  static LocalCapabilityCommand? tryParse(
+    Object? json, {
+    String? trustedUserId,
+  }) {
     if (json is! Map) return null;
-    final id = json['id'];
-    final userId = json['user_id'];
-    if (id is! String || id.isEmpty) return null;
-    if (userId is! String || userId.isEmpty) return null;
+    final payloadUserId = _requiredString(json['user_id']);
+    final trustedUser = _requiredString(trustedUserId);
+    if (payloadUserId != null &&
+        trustedUser != null &&
+        payloadUserId != trustedUser) {
+      return null;
+    }
+    final id = _requiredString(json['id']);
+    final userId = payloadUserId ?? trustedUser;
+    final deviceId = _requiredString(json['device_id']);
+    final turnId = _requiredString(json['turn_id']);
+    if (id == null || userId == null || deviceId == null || turnId == null) {
+      return null;
+    }
     final capability = LocalCapability.fromWire(json['capability']);
     if (capability == null) return null;
+
+    final expiresAt = _parseDate(json['expires_at']);
+    if (expiresAt == null) return null;
+    DateTime? createdAt;
+    if (json.containsKey('created_at')) {
+      createdAt = _parseDate(json['created_at']);
+      if (createdAt == null) return null;
+    }
+
     final rawArgs = json['args'];
+    if (json.containsKey('args') && rawArgs is! Map) return null;
+    if (rawArgs is Map && rawArgs.keys.any((key) => key is! String)) {
+      return null;
+    }
     return LocalCapabilityCommand(
       id: id,
       capability: capability,
       userId: userId,
-      deviceId: _asString(json['device_id']),
-      turnId: _asString(json['turn_id']),
+      deviceId: deviceId,
+      turnId: turnId,
       args: rawArgs is Map
           ? <String, Object?>{
-              for (final entry in rawArgs.entries) '${entry.key}': entry.value,
+              for (final entry in rawArgs.entries)
+                entry.key as String: entry.value,
             }
           : const <String, Object?>{},
-      createdAt: _asDate(json['created_at']),
-      expiresAt: _asDate(json['expires_at']),
+      createdAt: createdAt,
+      expiresAt: expiresAt,
     );
   }
 
-  static String? _asString(Object? value) =>
-      value is String && value.isNotEmpty ? value : null;
+  static String? _requiredString(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value : null;
 
   /// 只取载荷里的指令标识（[tryParse] 失败时仍能回执拒绝）。
   ///
@@ -134,21 +170,20 @@ class LocalCapabilityCommand {
   static String? commandIdOf(Object? json) {
     if (json is! Map) return null;
     final id = json['id'];
-    return id is String && id.isNotEmpty ? id : null;
+    return id is String && id.trim().isNotEmpty ? id : null;
   }
 
-  static DateTime? _asDate(Object? value) =>
+  static DateTime? _parseDate(Object? value) =>
       value is String ? DateTime.tryParse(value)?.toLocal() : null;
 }
 
 /// 一条指令的结局。
 ///
-/// [unknown] 是**独立的一态**，不是 [failed] 的变体：设备执行到一半断了、
-/// 回执丢了、或者本机压根没能确认浏览器是否真的打开过——此时「做过没做过」
-/// 不可知。把它当失败会让服务端重试，把用户已经看到的窗口再打开一遍；把它
-/// 当成功会在审计里留下一条假的完成记录。
+/// [unknown] 表示服务端尚未得到最终结论（[isTerminal] 为 false）；但本机账本会
+/// 将它作为「本次执行不可安全重试」的已结算结果保存。同一 payload 重投时必须
+/// 重放 unknown，不得再次触发可能已经发生的副作用。
 enum LocalCapabilityStatus {
-  /// 已执行且确认发出。
+  /// 已执行且确认发出请求。
   done('done'),
 
   /// 确定失败（能力未授权之外的原因，如系统拒绝打开链接）。
@@ -168,7 +203,274 @@ enum LocalCapabilityStatus {
   final String wire;
 }
 
-/// 设备 → 服务端的回执。
+/// 设备 API 的可信本机身份。凭据只用于请求头，不提供 JSON 序列化，日志字符串
+/// 也会遮蔽凭据。
+class LocalCapabilityDeviceIdentity {
+  const LocalCapabilityDeviceIdentity({
+    required this.userId,
+    required this.deviceId,
+    required this.credential,
+  });
+
+  final String userId;
+  final String deviceId;
+  final String credential;
+
+  bool get isValid =>
+      userId.trim().isNotEmpty &&
+      deviceId.trim().isNotEmpty &&
+      credential.startsWith('spbd1_');
+
+  @override
+  String toString() =>
+      'LocalCapabilityDeviceIdentity(userId: $userId, deviceId: $deviceId, credential: [REDACTED])';
+
+  @override
+  bool operator ==(Object other) =>
+      other is LocalCapabilityDeviceIdentity &&
+      userId == other.userId &&
+      deviceId == other.deviceId &&
+      credential == other.credential;
+
+  @override
+  int get hashCode => Object.hash(userId, deviceId, credential);
+}
+
+/// 已登记或已撤销的设备 DTO。
+class LocalCapabilityDevice {
+  const LocalCapabilityDevice({
+    required this.deviceId,
+    required this.name,
+    required this.platform,
+    required this.credentialVersion,
+    required this.createdAt,
+    this.lastSeenAt,
+    this.revokedAt,
+  });
+
+  final String deviceId;
+  final String name;
+  final String platform;
+  final int credentialVersion;
+  final DateTime createdAt;
+  final DateTime? lastSeenAt;
+  final DateTime? revokedAt;
+
+  factory LocalCapabilityDevice.fromJson(Map<String, dynamic> json) {
+    final deviceId = _requiredDtoString(json['device_id']);
+    final name = _requiredDtoString(json['name']);
+    final platform = _requiredDtoString(json['platform']);
+    final version = json['credential_version'];
+    final createdAt = _parseDate(json['created_at']);
+    if (deviceId == null ||
+        name == null ||
+        platform == null ||
+        version is! num ||
+        createdAt == null) {
+      throw const FormatException('设备 DTO 缺少必需字段');
+    }
+    return LocalCapabilityDevice(
+      deviceId: deviceId,
+      name: name,
+      platform: platform,
+      credentialVersion: version.toInt(),
+      createdAt: createdAt,
+      lastSeenAt: _optionalDate(json['last_seen_at']),
+      revokedAt: _optionalDate(json['revoked_at']),
+    );
+  }
+}
+
+/// 注册/轮换响应。注册幂等重放时服务端不会再次返回 credential。
+class LocalCapabilityDeviceEnrollment {
+  const LocalCapabilityDeviceEnrollment({
+    required this.userId,
+    required this.device,
+    this.credential,
+    this.credentialIssued = false,
+  });
+
+  final String userId;
+  final LocalCapabilityDevice device;
+  final String? credential;
+  final bool credentialIssued;
+
+  LocalCapabilityDeviceIdentity? get identity {
+    final value = credential;
+    if (value == null || value.isEmpty) return null;
+    return LocalCapabilityDeviceIdentity(
+      userId: userId,
+      deviceId: device.deviceId,
+      credential: value,
+    );
+  }
+
+  factory LocalCapabilityDeviceEnrollment.fromJson(
+    Map<String, dynamic> json, {
+    required String userId,
+  }) {
+    final rawDevice = json['device'];
+    if (rawDevice is! Map) {
+      throw const FormatException('设备注册响应缺少 device');
+    }
+    final issued = json['credential_issued'] == true;
+    final credential = _optionalString(json['credential']);
+    if (issued && (credential == null || !credential.startsWith('spbd1_'))) {
+      throw const FormatException('设备注册响应缺少凭据');
+    }
+    return LocalCapabilityDeviceEnrollment(
+      userId: userId,
+      device: LocalCapabilityDevice.fromJson(
+        Map<String, dynamic>.from(rawDevice),
+      ),
+      credential: credential,
+      credentialIssued: issued,
+    );
+  }
+}
+
+/// 服务端持久调用状态。
+enum LocalCapabilityCallState {
+  pending('pending'),
+  claimed('claimed'),
+  confirmed('confirmed'),
+  rejected('rejected'),
+  done('done'),
+  failed('failed'),
+  unknown('unknown'),
+  expired('expired'),
+  canceled('canceled');
+
+  const LocalCapabilityCallState(this.wire);
+  final String wire;
+
+  static LocalCapabilityCallState? fromWire(Object? wire) {
+    if (wire is! String) return null;
+    for (final state in values) {
+      if (state.wire == wire) return state;
+    }
+    return null;
+  }
+}
+
+/// 设备领取/恢复接口的命令及 lease DTO。服务端不返回 user_id；使用者必须从
+/// 当前经过认证的 session 注入可信 userId，绝不从设备响应中推断归属。
+class LocalCapabilityDeviceCall {
+  const LocalCapabilityDeviceCall({
+    required this.id,
+    required this.deviceId,
+    required this.turnId,
+    required this.state,
+    required this.expiresAt,
+    required this.createdAt,
+    this.groupId,
+    this.capabilityWire,
+    this.args,
+    this.decision,
+    this.leaseId,
+    this.leaseExpiresAt,
+    this.claimCount = 0,
+    this.result,
+  });
+
+  final String id;
+  final String deviceId;
+  final String? groupId;
+  final String turnId;
+  final String? capabilityWire;
+  final Map<String, Object?>? args;
+  final LocalCapabilityCallState state;
+  final String? decision;
+  final String? leaseId;
+  final DateTime? leaseExpiresAt;
+  final DateTime expiresAt;
+  final int claimCount;
+  final DateTime createdAt;
+  final LocalCapabilityResult? result;
+
+  LocalCapabilityCommand? toCommand({required String trustedUserId}) {
+    final capability = LocalCapability.fromWire(capabilityWire);
+    final payloadArgs = args;
+    if (capability == null || payloadArgs == null) return null;
+    return LocalCapabilityCommand.tryParse(<String, Object?>{
+      'id': id,
+      'user_id': trustedUserId,
+      'device_id': deviceId,
+      'turn_id': turnId,
+      'capability': capability.wire,
+      'args': payloadArgs,
+      'created_at': createdAt.toUtc().toIso8601String(),
+      'expires_at': expiresAt.toUtc().toIso8601String(),
+    }, trustedUserId: trustedUserId);
+  }
+
+  factory LocalCapabilityDeviceCall.fromJson(Map<String, dynamic> json) {
+    final id = _requiredDtoString(json['id']);
+    final deviceId = _requiredDtoString(json['device_id']);
+    final turnId = _requiredDtoString(json['turn_id']);
+    final state = LocalCapabilityCallState.fromWire(json['status']);
+    final expiresAt = _parseDate(json['expires_at']);
+    final createdAt = _parseDate(json['created_at']);
+    final rawArgs = json['args'];
+    if (id == null ||
+        deviceId == null ||
+        turnId == null ||
+        state == null ||
+        expiresAt == null ||
+        createdAt == null ||
+        (rawArgs != null && rawArgs is! Map)) {
+      throw const FormatException('设备调用 DTO 格式无效');
+    }
+    final rawResult = json['result'];
+    LocalCapabilityResult? result;
+    if (rawResult is Map) {
+      final resultStatus = LocalCapabilityStatus.values.firstWhere(
+        (status) => status.wire == rawResult['status'],
+        orElse: () => throw const FormatException('未知设备回执状态'),
+      );
+      result = LocalCapabilityResult(
+        commandId: id,
+        status: resultStatus,
+        detail: _optionalString(rawResult['message']) ?? '',
+      );
+    }
+    final count = json['claim_count'];
+    return LocalCapabilityDeviceCall(
+      id: id,
+      deviceId: deviceId,
+      groupId: _optionalString(json['group_id']),
+      turnId: turnId,
+      capabilityWire: _optionalString(json['capability']),
+      args: rawArgs is Map
+          ? <String, Object?>{
+              for (final entry in rawArgs.entries)
+                if (entry.key is String) entry.key as String: entry.value,
+            }
+          : null,
+      state: state,
+      decision: _optionalString(json['decision']),
+      leaseId: _optionalString(json['lease_id']),
+      leaseExpiresAt: _optionalDate(json['lease_expires_at']),
+      expiresAt: expiresAt,
+      claimCount: count is num ? count.toInt() : 0,
+      createdAt: createdAt,
+      result: result,
+    );
+  }
+}
+
+String? _requiredDtoString(Object? value) =>
+    value is String && value.trim().isNotEmpty ? value : null;
+
+DateTime? _optionalDate(Object? value) =>
+    value == null ? null : _parseDate(value);
+
+DateTime? _parseDate(Object? value) =>
+    value is String ? DateTime.tryParse(value)?.toUtc() : null;
+
+String? _optionalString(Object? value) => value is String ? value : null;
+
+/// 设备 → 服务端回执。
 class LocalCapabilityResult {
   const LocalCapabilityResult({
     required this.commandId,

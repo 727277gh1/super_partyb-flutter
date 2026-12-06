@@ -158,10 +158,9 @@ void main() {
   });
 
   group('应用内导航', () {
-    test('打开设置页不需要参数', () {
+    test('打开设置页拒绝多余参数', () {
       const policy = LocalCapabilityPolicy(grants: all);
-      final action = actionOf(
-        policy,
+      final plan = policy.plan(
         const LocalCapabilityCommand(
           id: 'c1',
           capability: LocalCapability.appOpenSettings,
@@ -169,7 +168,22 @@ void main() {
           args: <String, Object?>{'url': 'https://ignored.example.com'},
         ),
       );
-      expect(action, isA<OpenSettingsPage>(), reason: '多余参数被忽略，不改变动作类型');
+      expect(plan, isA<LocalCapabilityPlanRejected>());
+      expect((plan as LocalCapabilityPlanRejected).reason, contains('未知参数'));
+    });
+
+    test('设置动作拒绝未知参数', () {
+      const policy = LocalCapabilityPolicy(grants: all);
+      final plan = policy.plan(
+        const LocalCapabilityCommand(
+          id: 'c1',
+          capability: LocalCapability.appOpenSettings,
+          userId: 'u1',
+          args: <String, Object?>{'unexpected': true},
+        ),
+      );
+      expect(plan, isA<LocalCapabilityPlanRejected>());
+      expect((plan as LocalCapabilityPlanRejected).reason, contains('未知参数'));
     });
 
     test('搜索词去空白、限长、拒控制字符', () {
