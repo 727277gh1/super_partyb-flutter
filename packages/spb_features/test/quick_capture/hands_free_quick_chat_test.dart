@@ -126,9 +126,9 @@ class _Player extends MediaPlayback {
   @override
   bool get buffering => false;
   @override
-  bool get completed => false;
+  bool completed = false;
   @override
-  Duration get position => Duration.zero;
+  Duration position = Duration.zero;
   @override
   Duration get duration => const Duration(seconds: 10);
   @override
@@ -139,6 +139,8 @@ class _Player extends MediaPlayback {
   Future<void> open(String localPath) async {
     opened.add(localPath);
     playing = true;
+    completed = false;
+    position = Duration.zero;
   }
 
   @override
@@ -157,7 +159,16 @@ class _Player extends MediaPlayback {
   }
 
   @override
-  Future<void> seek(Duration position) async {}
+  Future<void> seek(Duration value) async {
+    position = value;
+  }
+
+  void finish() {
+    playing = false;
+    completed = true;
+    notifyListeners();
+  }
+
   @override
   Future<void> setRate(double rate) async {}
   @override
@@ -262,6 +273,7 @@ void main() {
   Widget build({
     String initialText = '',
     bool autoStartVoice = true,
+    bool handsFree = true,
     SubmissionAttemptStore? store,
     bool ttsEnabled = false,
     ValueChanged<bool>? onTtsChanged,
@@ -282,7 +294,7 @@ void main() {
       voiceEdit: voiceEdit,
       handsFreeWakeIntent: wakeIntent,
       initialText: initialText,
-      handsFree: true,
+      handsFree: handsFree,
       autoStartVoice: autoStartVoice,
       submissionStore: store,
       submissionAccountId: account ?? () => 'u',
@@ -1224,6 +1236,173 @@ void main() {
     expect(find.text('新回复'), findsOneWidget);
     expect(find.text('旧回复'), findsNothing);
     expect(submit.calls, ['旧问题', '新问题']);
+  });
+
+  testWidgets('关闭自动播报仍可按钮/语音重复重播两段，从首段零位开始且不改稿、不请求 Jev', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final first = AgentFileItem(
+      id: 'first',
+      createdAt: DateTime.utc(2026),
+      relativePath: 'reports/tts/t/speech_t_1.mp3',
+      fileName: 'speech_t_1.mp3',
+      displayName: '第一段',
+      action: 'created',
+      ufsFileId: 'f1',
+      ttsKind: TtsStreamKind.reply,
+    );
+    final second = AgentFileItem(
+      id: 'second',
+      createdAt: DateTime.utc(2026),
+      relativePath: 'reports/tts/t/speech_t_2.mp3',
+      fileName: 'speech_t_2.mp3',
+      displayName: '第二段',
+      action: 'created',
+      ufsFileId: 'f2',
+      ttsKind: TtsStreamKind.reply,
+    );
+    final players = <_Player>[];
+    final reply = _FakeVoiceReply(
+      QuickCaptureVoiceReplyResult(
+        text: '两段回复正文',
+        audio: [first, second],
+        ttsStatus: QuickCaptureTtsStatus.completed,
+      ),
+    );
+    final wake = HandsFreeWakeIntent();
+    addTearDown(wake.dispose);
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        wakeIntent: wake,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'replay'),
+        replyFactory: () => reply,
+        loadMedia: (f, _) async => f.fileName,
+        createPlayer: () {
+          final p = _Player();
+          players.add(p);
+          return p;
+        },
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(players, isEmpty);
+    await tester.enterText(
+      find.byKey(const ValueKey('overlay-input')),
+      '保留的新草稿',
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
+    await pumpFrames(tester);
+    final player = players.single;
+    expect(player.opened, ['speech_t_1.mp3']);
+    player.finish();
+    await pumpFrames(tester);
+    expect(player.opened.last, 'speech_t_2.mp3');
+    player.position = const Duration(seconds: 7);
+    await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
+    await pumpFrames(tester);
+    expect(player.opened.last, 'speech_t_1.mp3');
+    expect(player.position, Duration.zero);
+    expect(draftText(tester), '保留的新草稿');
+    // 宿主再唤醒不能清掉最近音频；接管已有转写，重播指令不交给 Jev。
+    voice
+      ..phase = VoiceActivationPhase.transcribing
+      ..notifyListeners();
+    wake.request();
+    await pumpFrames(tester);
+    await speak(tester, '重新播放刚刚的回复');
+    expect(players.last.opened.last, 'speech_t_1.mp3');
+    final count = players.last.opened.length;
+    players.last.finish();
+    await pumpFrames(tester);
+    expect(players.last.opened.last, 'speech_t_2.mp3');
+    await speak(tester, '再读一遍刚才的回答');
+    expect(players.last.opened.last, 'speech_t_1.mp3');
+    expect(players.last.opened.length, greaterThan(count));
+    expect(players.last.position, Duration.zero);
+    expect(draftText(tester), '保留的新草稿');
+    expect(decide.calls, 0);
+    expect(reply.runs, 1);
+    expect(submit.calls, ['问题']);
+    expect(
+      tester.widget<Switch>(find.byKey(const ValueKey('hands-free-tts'))).value,
+      isFalse,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+    expect(players.every((p) => p.closed), isTrue);
+  });
+
+  testWidgets('没有音频时按钮与语音给出提示，不改稿也不生成回复', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(build(initialText: '原稿'));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
+    await pumpFrames(tester);
+    expect(find.textContaining('当前没有可重播的回复语音'), findsOneWidget);
+    await speak(tester, '再读一遍刚才的回答');
+    expect(find.textContaining('当前没有可重播的回复语音'), findsOneWidget);
+    expect(draftText(tester), '原稿');
+    expect(decide.calls, 0);
+    expect(submit.calls, isEmpty);
+  });
+
+  testWidgets('明确重播遇到音频不可用只展示失败，保留正文草稿，不重新合成或发送', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final player = _Player();
+    final reply = _FakeVoiceReply(
+      QuickCaptureVoiceReplyResult(
+        text: '正文还在',
+        audio: [_audioFile()],
+        ttsStatus: QuickCaptureTtsStatus.completed,
+      ),
+    );
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'unavailable'),
+        replyFactory: () => reply,
+        loadMedia: (_, _) async => null,
+        createPlayer: () => player,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '原稿');
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
+    await pumpFrames(tester);
+    expect(find.textContaining('媒体加载或播放失败'), findsOneWidget);
+    expect(find.text('正文还在'), findsOneWidget);
+    expect(draftText(tester), '原稿');
+    expect(player.opened, isEmpty);
+    expect(reply.runs, 1);
+    expect(submit.calls, ['问题']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+  });
+
+  testWidgets('普通输入页里的重播短语按正文处理，不全局劫持', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(initialText: '原稿', autoStartVoice: false, handsFree: false),
+    );
+    await pumpFrames(tester);
+    await speak(tester, '重新播放刚刚的回复');
+    expect(draftText(tester), contains('重新播放刚刚的回复'));
+    expect(find.byKey(const ValueKey('hands-free-replay-reply')), findsNothing);
+    expect(submit.calls, isEmpty);
   });
 
   testWidgets('免手页可切换“发送后自动播报回复”', (tester) async {

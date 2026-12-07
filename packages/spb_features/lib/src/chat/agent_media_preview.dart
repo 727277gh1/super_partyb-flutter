@@ -33,6 +33,11 @@ Future<String?> loadAgentMediaFromUfs({
   );
 }
 
+/// 宿主的明确重播请求；每次从队列首段开始，不重新取得回复或合成。
+class AgentMediaPreviewController extends ChangeNotifier {
+  void replay() => notifyListeners();
+}
+
 /// 音视频与 TTS 共用控制条。页面只在用户打开后创建一个播放器，关闭即释放。
 class AgentMediaPreview extends StatefulWidget {
   const AgentMediaPreview({
@@ -43,12 +48,16 @@ class AgentMediaPreview extends StatefulWidget {
     this.siblings = const [],
     this.siblingUpdates,
     this.playbackActive,
+    this.controller,
   });
   final AgentFileItem file;
   final LoadAgentMedia load;
   final MediaPlaybackFactory createPlayer;
   final List<AgentFileItem> siblings;
   final Stream<List<AgentFileItem>>? siblingUpdates;
+
+  /// 可选宿主的明确重播入口，普通预览不注入。
+  final AgentMediaPreviewController? controller;
 
   /// 可选宿主资格：免手页被覆盖或换账号后，在下载/播放器 await 返回处阻止出声。
   /// 普通媒体预览不注入，保持原有策略。
@@ -84,6 +93,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.controller?.addListener(_replay);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = widget.playbackActive == null
         ? lifecycle == null || lifecycle == AppLifecycleState.resumed
@@ -100,6 +110,21 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       _loading = false;
       _error = '无法初始化播放器，请下载文件后使用系统播放器打开';
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant AgentMediaPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?.removeListener(_replay);
+      widget.controller?.addListener(_replay);
+    }
+  }
+
+  void _replay() {
+    if (!mounted || !_canPlay) return;
+    _autoAdvance = true;
+    unawaited(_open(0, resetPosition: true));
   }
 
   void _updateQueue(List<AgentFileItem> files) {
@@ -129,7 +154,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     return task;
   }
 
-  Future<void> _open(int index) async {
+  Future<void> _open(int index, {bool resetPosition = false}) async {
     if (!mounted || index < 0 || index >= _queue.length) return;
     final epoch = ++_epoch;
     setState(() {
@@ -159,6 +184,13 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
           if (!mounted || epoch != _epoch || !_canPlay) {
             await _player!.pause();
             return;
+          }
+          if (resetPosition) {
+            await _player!.seek(Duration.zero);
+            if (!mounted || epoch != _epoch || !_canPlay) {
+              await _player!.pause();
+              return;
+            }
           }
           _opened = true;
           _completionHandled = false;
@@ -260,6 +292,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   void dispose() {
     ++_epoch;
     WidgetsBinding.instance.removeObserver(this);
+    widget.controller?.removeListener(_replay);
     unawaited(_updates?.cancel());
     final player = _player;
     player?.removeListener(_changed);

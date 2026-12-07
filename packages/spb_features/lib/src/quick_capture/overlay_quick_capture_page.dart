@@ -447,6 +447,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   String _voiceReplyText = '';
   QuickCaptureTtsStatus? _voiceReplyTtsStatus;
   bool _voiceReplyAutoPlay = false;
+  bool _voiceReplyManualPlay = false;
+  final _voiceReplyPlayerControl = AgentMediaPreviewController();
   int _voiceReplyPlaybackEpoch = 0;
   List<AgentFileItem> _voiceReplyAudio = const [];
   bool _voiceReplyLoading = false;
@@ -630,6 +632,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _voiceReplyText = '';
     _voiceReplyTtsStatus = null;
     _voiceReplyAutoPlay = false;
+    _voiceReplyManualPlay = false;
     _voiceReplyPlaybackEpoch++;
     _voiceReplyAudio = const [];
     _voiceReplyHint = null;
@@ -756,6 +759,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         return;
       }
       if (!_busy && !_fillBusy && text != null && text.isNotEmpty) {
+        if (widget.handsFree && matchHandsFreePlaybackCommand(text)) {
+          voice!.acknowledgeTranscript(voice.transcriptRevision);
+          _replayVoiceReply();
+          return;
+        }
         _appendVoiceText(text);
         voice!.acknowledgeTranscript(voice.transcriptRevision);
       }
@@ -770,7 +778,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       return;
     }
     if (_busy || _fillBusy || _continuousStarting) return;
-    _cancelVoiceReply();
+    if (_voiceReplyAccountId != null) _stopVoiceReplyWaiting();
     if (_continuousActive &&
         !(widget.voiceActivation?.continuousMode ?? false)) {
       _continuousSession.stop();
@@ -821,6 +829,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (text != null && text.isNotEmpty) {
       final token = session.pendingToken;
       if (token != null) {
+        if (widget.handsFree &&
+            _rerecordPlan == null &&
+            !_reentry.hasUnresolved &&
+            !_editSession.hasPending &&
+            matchHandsFreePlaybackCommand(text)) {
+          session.discardUtterance(token);
+          voice.acknowledgeTranscript(voice.transcriptRevision);
+          _replayVoiceReply();
+          return;
+        }
         if (widget.voiceDecide == null) {
           // 没有决策回调：保持 V1 听写语义，转写直接追加。
           final outcome = session.applyTranscript(
@@ -2056,6 +2074,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     widget.fillMode?.removeListener(_onFillChanged);
     if (_fillBusy) widget.fillController?.cancel();
     _cancelVoiceReply();
+    _voiceReplyPlayerControl.dispose();
     widget.voiceActivation?.removeListener(_onVoiceChanged);
     _controller
       ..removeListener(_onTextChanged)
@@ -2389,6 +2408,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyText = '';
       _voiceReplyTtsStatus = null;
       _voiceReplyAutoPlay = _ttsEnabled;
+      _voiceReplyManualPlay = false;
       _voiceReplyPlaybackEpoch++;
       _voiceReplyAudio = const [];
       _voiceReplyLoading = true;
@@ -2449,8 +2469,30 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReply = null; // 身份检查使已排队的进度/正文/音频回调永久失效。
       _voiceReplyLoading = false;
       _voiceReplyAutoPlay = false;
+      _voiceReplyManualPlay = false;
       _voiceReplyHint = '已停止本地等待，消息仍在服务端处理；已取得的回复已保留';
     });
+  }
+
+  void _replayVoiceReply() {
+    if (!widget.handsFree || !_pageActive || _busy || _fillBusy) return;
+    final account = widget.submissionAccountId?.call() ?? '';
+    if (account != _voiceReplyAccountId || _voiceReplyAudio.isEmpty) {
+      setState(() => _voiceReplyHint = '当前没有可重播的回复语音，不会重新生成或发送');
+      return;
+    }
+    if (widget.loadVoiceReplyMedia == null ||
+        widget.createVoiceReplyPlayer == null) {
+      setState(() => _voiceReplyHint = '回复语音暂不可播放，正文仍可阅读');
+      return;
+    }
+    final alreadyPlaying = _voiceReplyAutoPlay || _voiceReplyManualPlay;
+    setState(() {
+      _voiceReplyManualPlay = true;
+      _voiceReplyHint = '从第一段重播最近回复；不会重新发送或合成';
+    });
+    // 首次挂载本来就从第 1 段打开；已有队列则显式回首段并 seek(0)。
+    if (alreadyPlaying) _voiceReplyPlayerControl.replay();
   }
 
   void _setTtsEnabled(bool enabled) {
@@ -2476,7 +2518,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final account = widget.submissionAccountId?.call() ?? '';
     final playbackEpoch = _voiceReplyPlaybackEpoch;
     final canPlay =
-        _voiceReplyAutoPlay &&
+        (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
         _pageActive &&
         account == _voiceReplyAccountId &&
         audio.isNotEmpty &&
@@ -2529,6 +2571,18 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             '已保留 ${audio.length} 段语音，本次不会自动播报',
             key: const ValueKey('hands-free-reply-audio-available'),
           ),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            key: const ValueKey('hands-free-replay-reply'),
+            onPressed: _busy || _fillBusy || !_pageActive
+                ? null
+                : _replayVoiceReply,
+            style: FilledButton.styleFrom(minimumSize: const Size(48, 56)),
+            icon: const Icon(Icons.replay),
+            label: const Text('重播最近回复'),
+          ),
+        ),
         if (canPlay)
           SizedBox(
             key: ValueKey(playbackEpoch),
@@ -2539,9 +2593,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               siblings: audio,
               load: load,
               createPlayer: createPlayer,
+              controller: _voiceReplyPlayerControl,
               playbackActive: () =>
                   mounted &&
-                  _voiceReplyAutoPlay &&
+                  (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
                   playbackEpoch == _voiceReplyPlaybackEpoch &&
                   activityEpoch == _pageActivityEpoch &&
                   _pageActive &&

@@ -245,6 +245,28 @@ bool matchVoiceReentryControl(String raw) {
       .any((alias) => alias == normalized);
 }
 
+/// 仅免手上下文启用的播放控制；不加入普通命令或服务端 VoiceIntent。
+/// 保留疑问、引用、否定和组合句边界，仅允许整句闭集。
+bool matchHandsFreePlaybackCommand(String raw) {
+  var text = raw.trim();
+  if (text.isEmpty || text.length > 40) return false;
+  // 只去声明式句末标点，不移除问号、引号、句中标点或空白。
+  text = text.replaceFirst(RegExp(r'[。！!.]+$'), '').trim();
+  const aliases = {
+    '重新播放刚刚的回复',
+    '重新播放刚才的回复',
+    '重新播放刚才的回答',
+    '重播刚刚的回复',
+    '重播刚才的回答',
+    '再读一遍刚才的回答',
+    '再读一遍刚刚的回复',
+    '把刚才的回答再读一遍',
+    '把刚刚的回复再播放一遍',
+    '重播最近回复',
+  };
+  return aliases.contains(text);
+}
+
 /// 宿主 → 快速输入页的「请开始一条语音命令」请求。
 ///
 /// ## 为什么要一个对象，而不是让宿主直接调控制器

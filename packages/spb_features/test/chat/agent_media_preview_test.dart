@@ -96,6 +96,91 @@ Future<void> _pump(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('明确重播将两段队列从第二段重置到首段零位，重复重播与后台隔离', (tester) async {
+    final player = _Player();
+    final control = AgentMediaPreviewController();
+    addTearDown(control.dispose);
+    final first = _file('reports/tts/t/speech_t_1.mp3');
+    final second = _file('reports/tts/t/speech_t_2.mp3');
+    var active = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [second, first],
+            controller: control,
+            playbackActive: () => active,
+            load: (file, _) async => file.fileName,
+            createPlayer: () => player,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    player.finish();
+    await _pump(tester);
+    expect(player.opened, ['speech_t_1.mp3', 'speech_t_2.mp3']);
+    player.position = const Duration(seconds: 5);
+    control.replay();
+    await _pump(tester);
+    expect(player.opened.last, 'speech_t_1.mp3');
+    expect(player.position, Duration.zero);
+    player.finish();
+    await _pump(tester);
+    expect(player.opened.last, 'speech_t_2.mp3');
+    control.replay();
+    control.replay();
+    await _pump(tester);
+    expect(player.opened.last, 'speech_t_1.mp3');
+    expect(player.position, Duration.zero);
+    final count = player.opened.length;
+    active = false;
+    control.replay();
+    await _pump(tester);
+    expect(player.opened.length, count);
+    await tester.pumpWidget(const SizedBox());
+    await _pump(tester);
+    expect(player.closed, isTrue);
+    control.replay();
+    await _pump(tester);
+    expect(player.opened.length, count);
+  });
+
+  testWidgets('重播覆盖在途旧分段下载，迟到旧段不能抢回队列', (tester) async {
+    final player = _Player();
+    final control = AgentMediaPreviewController();
+    addTearDown(control.dispose);
+    final secondLoad = Completer<String?>();
+    final first = _file('reports/tts/t/speech_t_1.mp3');
+    final second = _file('reports/tts/t/speech_t_2.mp3');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [first, second],
+            controller: control,
+            load: (file, _) async =>
+                file.id == second.id ? secondLoad.future : file.fileName,
+            createPlayer: () => player,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    player.finish();
+    await _pump(tester);
+    control.replay();
+    await _pump(tester);
+    secondLoad.complete(second.fileName);
+    await _pump(tester);
+    expect(player.opened, ['speech_t_1.mp3', 'speech_t_1.mp3']);
+    expect(player.position, Duration.zero);
+    await tester.pumpWidget(const SizedBox());
+    await _pump(tester);
+  });
+
   testWidgets('TTS 卡片播放进入内置播放器，暂停、拖动、倍速并正确释放', (tester) async {
     final player = _Player();
     final file = _file(
