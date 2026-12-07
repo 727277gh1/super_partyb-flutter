@@ -601,6 +601,10 @@ final mediaPlaybackCoordinatorProvider = Provider<MediaPlaybackCoordinator>((
       wake = ref.read(voiceActivationProvider);
       await wake?.pauseForManualRecording();
     },
+    suspendWakeForPlayback: (handsFreeReply) async {
+      wake = ref.read(voiceActivationProvider);
+      await wake?.pauseForManualRecording(forHandsFreeReply: handsFreeReply);
+    },
     resumeWake: () async {
       final paused = wake;
       wake = null;

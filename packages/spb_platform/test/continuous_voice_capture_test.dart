@@ -124,6 +124,60 @@ void main() {
     expect(controller.phase, VoiceActivationPhase.review);
   }
 
+  test('免手回复先关麦再获媒体租约，最终释放后仅显式许可续听一次', () async {
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () => controller.pauseForManualRecording(),
+      suspendWakeForPlayback: (reply) =>
+          controller.pauseForManualRecording(forHandsFreeReply: reply),
+      resumeWake: () => controller.resumeAfterManualRecording(),
+    );
+    await controller.startContinuousListening();
+    final revision = controller.leaseLossRevision;
+    await controller.suspendForReply();
+    expect(source.stream, isNull);
+    final owner = Object();
+    for (var part = 0; part < 2; part++) {
+      await coordinator.acquire(
+        owner,
+        () async {},
+        handsFreeReply: true,
+        start: () async {
+          expect(source.stream, isNull);
+          expect(controller.phase, isNot(VoiceActivationPhase.listening));
+        },
+      );
+      expect(
+        await controller.resumeAfterReply(),
+        isFalse,
+        reason: '媒体尚未释放不能开麦',
+      );
+      await coordinator.release(owner);
+      expect(source.starts, 1, reason: '释放单段租约不自动续录');
+    }
+    expect(controller.leaseLossRevision, revision);
+    expect(await controller.resumeAfterReply(), isTrue);
+    expect(source.starts, 2);
+    expect(await controller.resumeAfterReply(), isFalse, reason: '重复完成不能再次开流');
+    expect(source.starts, 2);
+    await coordinator.close();
+  });
+
+  for (final external in ['普通媒体', '手动录音', '停止']) {
+    test('回复等待期间$external 撤销恢复许可，归还设备也不自动开麦', () async {
+      await controller.startContinuousListening();
+      await controller.suspendForReply();
+      if (external == '停止') {
+        await controller.stop();
+      } else {
+        await controller.pauseForManualRecording();
+        await controller.resumeAfterManualRecording();
+      }
+      expect(controller.canResumeAfterReply, isFalse);
+      expect(await controller.resumeAfterReply(), isFalse);
+      expect(source.starts, 1);
+    });
+  }
+
   test('暂停恢复开麦失败有明确原因，不假装仍采集；显式重开可恢复', () async {
     await controller.startContinuousListening();
     await controller.pauseContinuous();

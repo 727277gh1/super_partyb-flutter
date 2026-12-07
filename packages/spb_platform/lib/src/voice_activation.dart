@@ -265,6 +265,33 @@ class VoiceActivationController extends ChangeNotifier {
   /// 租约丢失计数，宿主可用它去重提示或使旧授权失效。
   int leaseLossRevision = 0;
 
+  bool _replySuspended = false;
+  bool _replyRestoreWake = false;
+  bool get replySuspended => _replySuspended;
+  bool get canResumeAfterReply =>
+      _replySuspended && !_disposed && _foreground && _manualUsers == 0;
+
+  /// 免手本轮先关麦且不恢复唤醒；页面另持有有界的继续意愿。
+  Future<void> suspendForReply() {
+    if (_disposed || !_foreground || _manualUsers > 0) {
+      return Future.error(StateError('输入设备暂不可用'));
+    }
+    if (!_replySuspended) {
+      _replyRestoreWake = _restoreWakeAfterContinuous || _enabled;
+    }
+    return _stopCapture(forReply: true);
+  }
+
+  Future<bool> resumeAfterReply() async {
+    if (!canResumeAfterReply) return false;
+    final restoreWake = _replyRestoreWake;
+    _replySuspended = false;
+    await startContinuousListening();
+    final resumed = _continuous && phase == VoiceActivationPhase.listening;
+    if (resumed) _restoreWakeAfterContinuous = restoreWake;
+    return resumed;
+  }
+
   /// 最近一句的音频质量；只在“提示”层使用，不参与发送资格。
   VoiceCaptureQuality? get lastCaptureQuality => _lastQuality;
   VoiceCaptureQuality? _lastQuality;
@@ -522,6 +549,7 @@ class VoiceActivationController extends ChangeNotifier {
   /// 与 [startVoiceCommand] 的差别：不需要唤醒词、不要求模板，也不在每句
   /// 结束后关麦；由 [pauseContinuous]/[stopContinuous] 或租约丢失结束会话。
   Future<void> startContinuousListening() async {
+    _replySuspended = false;
     await initialize();
     if (_disposed || !_foreground || _editingTemplates || _manualUsers > 0) {
       return;
@@ -1223,10 +1251,11 @@ class VoiceActivationController extends ChangeNotifier {
     }
   }
 
-  Future<void> pauseForManualRecording() async {
+  Future<void> pauseForManualRecording({bool forHandsFreeReply = false}) async {
     if (_disposed) return;
-    // 连续会话遇手动录音/媒体占用：按租约丢失结束会话，不自动开麦续录。
-    if (_continuous) {
+    // 本页回复已经显式关麦，允许它暂借设备；其他媒体/录音撤销自动续听资格。
+    if (_continuous || (_replySuspended && !forHandsFreeReply)) {
+      _replySuspended = false;
       _leaseLossReason = '录音或媒体播放占用麦克风，连续听写已结束';
       leaseLossRevision++;
       _continuous = false;
@@ -1288,7 +1317,10 @@ class VoiceActivationController extends ChangeNotifier {
     });
   }
 
-  Future<void> stop() async {
+  Future<void> stop() => _stopCapture();
+
+  Future<void> _stopCapture({bool forReply = false}) async {
+    _replySuspended = forReply;
     _epoch++;
     _cancelTranscribe('停止采集，取消在途转写');
     _enabled = false;
@@ -1305,6 +1337,11 @@ class VoiceActivationController extends ChangeNotifier {
     try {
       await _closeAudio();
     } catch (_) {
+      // 本轮回复须确认设备实际关闭；失败交宿主处理，不能冒充已经关麦。
+      if (forReply) {
+        _replySuspended = false;
+        rethrow;
+      }
       /* 仍然清掉本地监听与录音 */
     }
   }

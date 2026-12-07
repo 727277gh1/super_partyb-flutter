@@ -1317,13 +1317,16 @@ void main() {
     await pumpFrames(tester);
     await speak(tester, '重新播放刚刚的回复');
     expect(players.last.opened.last, 'speech_t_1.mp3');
-    final count = players.last.opened.length;
+    final count = players.length;
     players.last.finish();
     await pumpFrames(tester);
     expect(players.last.opened.last, 'speech_t_2.mp3');
+    // 半双工在最后一段完成并恢复采集后才能听见下一条重播命令。
+    players.last.finish();
+    await pumpFrames(tester);
     await speak(tester, '再读一遍刚才的回答');
     expect(players.last.opened.last, 'speech_t_1.mp3');
-    expect(players.last.opened.length, greaterThan(count));
+    expect(players.length, greaterThan(count));
     expect(players.last.position, Duration.zero);
     expect(draftText(tester), '保留的新草稿');
     expect(decide.calls, 0);
@@ -1383,7 +1386,8 @@ void main() {
     await pumpFrames(tester);
     await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
     await pumpFrames(tester);
-    expect(find.textContaining('媒体加载或播放失败'), findsOneWidget);
+    expect(find.textContaining('播放失败；回复已保留'), findsOneWidget);
+    expect(find.textContaining('开始听'), findsWidgets);
     expect(find.text('正文还在'), findsOneWidget);
     expect(draftText(tester), '原稿');
     expect(player.opened, isEmpty);

@@ -34,8 +34,13 @@ Future<String?> loadAgentMediaFromUfs({
 }
 
 /// 宿主的明确重播请求；每次从队列首段开始，不重新取得回复或合成。
+enum AgentMediaPlaybackEnd { completed, paused, failed, interrupted }
+
 class AgentMediaPreviewController extends ChangeNotifier {
+  Future<void> Function()? _stop;
+  bool get attached => _stop != null;
   void replay() => notifyListeners();
+  Future<void> stop() => _stop?.call() ?? Future<void>.value();
 }
 
 /// 音视频与 TTS 共用控制条。页面只在用户打开后创建一个播放器，关闭即释放。
@@ -49,6 +54,8 @@ class AgentMediaPreview extends StatefulWidget {
     this.siblingUpdates,
     this.playbackActive,
     this.controller,
+    this.beforePlayback,
+    this.onPlaybackEnded,
   });
   final AgentFileItem file;
   final LoadAgentMedia load;
@@ -62,6 +69,10 @@ class AgentMediaPreview extends StatefulWidget {
   /// 可选宿主资格：免手页被覆盖或换账号后，在下载/播放器 await 返回处阻止出声。
   /// 普通媒体预览不注入，保持原有策略。
   final bool Function()? playbackActive;
+
+  /// 仅免手回复注入：每次出声前等待关麦，终态在停止/释放媒体租约后通知。
+  final Future<bool> Function()? beforePlayback;
+  final ValueChanged<AgentMediaPlaybackEnd>? onPlaybackEnded;
 
   @override
   State<AgentMediaPreview> createState() => _AgentMediaPreviewState();
@@ -82,6 +93,9 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   bool _autoAdvance = true;
   String? _error;
   Future<void> _operations = Future.value();
+  int _endEpoch = -1;
+  int _interruptionRevision = 0;
+  ValueChanged<AgentMediaPlaybackEnd>? _endedCallback;
 
   bool get _canPlay => _foreground && (widget.playbackActive?.call() ?? true);
 
@@ -94,6 +108,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.controller?.addListener(_replay);
+    widget.controller?._stop = _stopPlayback;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = widget.playbackActive == null
         ? lifecycle == null || lifecycle == AppLifecycleState.resumed
@@ -103,12 +118,16 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     _queue = mediaPlaybackQueue(widget.file, widget.siblings);
     try {
       _player = widget.createPlayer()..addListener(_changed);
+      _player!.setHandsFreeReply(widget.beforePlayback != null);
+      _interruptionRevision = _player!.interruptionRevision;
       _updates = widget.siblingUpdates?.listen(_updateQueue);
       unawaited(_open(0));
     } catch (_) {
       // 初始化错误转换为页面提示，底层路径与平台错误不直接展示。
       _loading = false;
       _error = '无法初始化播放器，请下载文件后使用系统播放器打开';
+      _endedCallback = widget.onPlaybackEnded;
+      scheduleMicrotask(() => _end(AgentMediaPlaybackEnd.failed, _epoch));
     }
   }
 
@@ -117,7 +136,9 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.removeListener(_replay);
+      oldWidget.controller?._stop = null;
       widget.controller?.addListener(_replay);
+      widget.controller?._stop = _stopPlayback;
     }
   }
 
@@ -125,6 +146,35 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     if (!mounted || !_canPlay) return;
     _autoAdvance = true;
     unawaited(_open(0, resetPosition: true));
+  }
+
+  Future<void> _stopPlayback() async {
+    ++_epoch;
+    _autoAdvance = false;
+    await _serial(() async {
+      await _player?.stop();
+    });
+  }
+
+  Future<void> _end(AgentMediaPlaybackEnd outcome, int epoch) async {
+    if (!mounted ||
+        epoch != _epoch ||
+        _endEpoch == epoch ||
+        _endedCallback == null) {
+      return;
+    }
+    _endEpoch = epoch;
+    _autoAdvance = false;
+    final callback = _endedCallback;
+    try {
+      await _serial(() async {
+        await _player?.stop();
+      });
+    } catch (_) {
+      // 停止失败不能自动开麦；宿主提供显式恢复入口。
+      outcome = AgentMediaPlaybackEnd.failed;
+    }
+    if (mounted && epoch == _epoch) callback?.call(outcome);
   }
 
   void _updateQueue(List<AgentFileItem> files) {
@@ -157,6 +207,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   Future<void> _open(int index, {bool resetPosition = false}) async {
     if (!mounted || index < 0 || index >= _queue.length) return;
     final epoch = ++_epoch;
+    _endedCallback = widget.onPlaybackEnded;
     setState(() {
       _index = index;
       _loading = true;
@@ -178,6 +229,9 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       if (!mounted || epoch != _epoch) return;
       if (path == null) throw StateError('媒体文件不可用');
       if (_canPlay) {
+        final ready =
+            await (widget.beforePlayback?.call() ?? Future.value(true));
+        if (!mounted || epoch != _epoch || !ready || !_canPlay) return;
         await _serial(() async {
           if (!mounted || epoch != _epoch || !_canPlay) return;
           await _player!.open(path);
@@ -207,6 +261,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
             ? '媒体缓存超过 512 MiB，请下载后使用系统播放器打开'
             : '媒体加载或播放失败，请重试或下载后打开';
       });
+      unawaited(_end(AgentMediaPlaybackEnd.failed, epoch));
     }
   }
 
@@ -228,11 +283,20 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   void _changed() {
     if (!mounted) return;
     final player = _player!;
+    if (player.interruptionRevision != _interruptionRevision) {
+      _interruptionRevision = player.interruptionRevision;
+      unawaited(_end(AgentMediaPlaybackEnd.interrupted, _epoch));
+    } else if (player.error != null) {
+      unawaited(_end(AgentMediaPlaybackEnd.failed, _epoch));
+    }
     if (!_loading && player.completed && !_completionHandled) {
       _completionHandled = true;
       if (_autoAdvance && _canPlay && _index + 1 < _queue.length) {
         unawaited(_open(_index + 1));
         return;
+      }
+      if (_index + 1 == _queue.length && _autoAdvance && _canPlay) {
+        unawaited(_end(AgentMediaPlaybackEnd.completed, _epoch));
       }
     }
     setState(() {});
@@ -244,6 +308,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     } catch (_) {
       // 操作错误转换为可读提示，不把插件异常带进用户界面。
       if (mounted) setState(() => _error = '播放操作失败，请重试');
+      unawaited(_end(AgentMediaPlaybackEnd.failed, _epoch));
     }
   }
 
@@ -252,7 +317,11 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     if (player == null || _loading || !_canPlay) return;
     if (player.playing) {
       _autoAdvance = false;
-      unawaited(_command(player.pause));
+      final epoch = _epoch;
+      unawaited(
+        _command(player.pause)
+            .then((_) => _end(AgentMediaPlaybackEnd.paused, epoch)),
+      );
     } else {
       _autoAdvance = true;
       if (!_opened || _error != null || player.error != null) {
@@ -261,6 +330,11 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
         unawaited(
           _command(() async {
             if (!_canPlay) return;
+            final ready =
+                await (widget.beforePlayback?.call() ?? Future.value(true));
+            if (!mounted || !ready || !_canPlay) return;
+            _endedCallback = widget.onPlaybackEnded;
+            _endEpoch = -1;
             if (player.completed) await player.seek(Duration.zero);
             if (!_canPlay) return;
             _completionHandled = false;
@@ -293,6 +367,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     ++_epoch;
     WidgetsBinding.instance.removeObserver(this);
     widget.controller?.removeListener(_replay);
+    widget.controller?._stop = null;
     unawaited(_updates?.cancel());
     final player = _player;
     player?.removeListener(_changed);

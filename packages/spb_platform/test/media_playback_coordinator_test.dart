@@ -35,6 +35,31 @@ class _Recorder implements VoiceRecorder {
 }
 
 void main() {
+  test('只有明确标记的回复传递免手用途，完整释放后下一播放器仍是普通媒体', () async {
+    final kinds = <bool>[];
+    var releases = 0;
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () async => fail('已装配用途回调'),
+      suspendWakeForPlayback: (reply) async => kinds.add(reply),
+      resumeWake: () async {
+        releases++;
+      },
+    );
+    final reply = Object();
+    await coordinator.acquire(reply, () async {}, handsFreeReply: true);
+    await coordinator.release(reply);
+    await coordinator.release(reply);
+    expect(releases, 1);
+    final ordinary = Object();
+    await coordinator.acquire(ordinary, () async {});
+    expect(kinds, [true, false]);
+    await coordinator.release(reply);
+    expect(releases, 1);
+    await coordinator.release(ordinary);
+    expect(releases, 2);
+    await coordinator.close();
+  });
+
   test('播放器互斥，旧页面关闭不能释放新播放器的唤醒租约', () async {
     var suspended = 0;
     var resumed = 0;

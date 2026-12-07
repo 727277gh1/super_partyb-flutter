@@ -23,6 +23,10 @@ abstract class MediaPlayback extends ChangeNotifier {
   Future<void> setRate(double rate);
   Widget buildVideo();
   Future<void> close();
+
+  /// 只有免手回复播放器标记此用途；普通预览仍按外部媒体抢占处理。
+  void setHandsFreeReply(bool value) {}
+  int get interruptionRevision => 0;
 }
 
 typedef MediaPlaybackFactory = MediaPlayback Function();
@@ -33,8 +37,10 @@ class MediaPlaybackCoordinator {
   MediaPlaybackCoordinator({
     required this.suspendWake,
     required this.resumeWake,
+    this.suspendWakeForPlayback,
   });
   final Future<void> Function() suspendWake;
+  final Future<void> Function(bool handsFreeReply)? suspendWakeForPlayback;
   final Future<void> Function() resumeWake;
   Future<void> _tail = Future.value();
   Object? _owner;
@@ -53,12 +59,18 @@ class MediaPlaybackCoordinator {
     Object owner,
     Future<void> Function() pause, {
     Future<void> Function()? start,
+    bool handsFreeReply = false,
   }) => _run(() async {
     if (_closed || _captures > 0) throw StateError('当前无法播放，请结束录音后重试');
     if (!identical(_owner, owner)) {
       await _pause?.call();
       if (!_wakeHeld) {
-        await suspendWake();
+        final suspend = suspendWakeForPlayback;
+        if (suspend == null) {
+          await suspendWake();
+        } else {
+          await suspend(handsFreeReply);
+        }
         _wakeHeld = true;
       }
       _owner = owner;
@@ -255,6 +267,18 @@ class MediaKitPlayback extends MediaPlayback {
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   String? _error;
   bool _closed = false;
+  bool _handsFreeReply = false;
+  @override
+  int interruptionRevision = 0;
+  @override
+  void setHandsFreeReply(bool value) => _handsFreeReply = value;
+
+  Future<void> _pauseForTakeover() async {
+    await _player.pause();
+    interruptionRevision++;
+    _notify();
+  }
+
   void _notify() {
     if (!_closed) notifyListeners();
   }
@@ -280,7 +304,8 @@ class MediaKitPlayback extends MediaPlayback {
     _error = null;
     await coordinator.acquire(
       this,
-      _player.pause,
+      _pauseForTakeover,
+      handsFreeReply: _handsFreeReply,
       start: () async {
         if (!_closed) await _player.open(Media(localPath));
       },
@@ -292,7 +317,8 @@ class MediaKitPlayback extends MediaPlayback {
     if (_closed) throw StateError('媒体播放已关闭');
     await coordinator.acquire(
       this,
-      _player.pause,
+      _pauseForTakeover,
+      handsFreeReply: _handsFreeReply,
       start: () async {
         if (!_closed) await _player.play();
       },
