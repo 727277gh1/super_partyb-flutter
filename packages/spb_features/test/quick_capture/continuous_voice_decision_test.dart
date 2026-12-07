@@ -141,6 +141,12 @@ String draftText(WidgetTester tester) => tester
     .controller!
     .text;
 
+Future<void> _pumpPending(WidgetTester tester) async {
+  for (var frame = 0; frame < 4; frame++) {
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   late _FakeSource source;
   late VoiceActivationController voice;
@@ -199,7 +205,7 @@ void main() {
     _deliverTranscript(voice, text);
     await tester.pump();
     await tester.pump();
-    await tester.pumpAndSettle();
+    await _pumpPending(tester);
   }
 
   bool submitEnabled(WidgetTester tester) =>
@@ -207,6 +213,110 @@ void main() {
           .widget<FilledButton>(find.byKey(const ValueKey('overlay-submit')))
           .onPressed !=
       null;
+
+  for (final intent in [
+    VoiceIntent.append,
+    VoiceIntent.undo,
+    VoiceIntent.rerecord,
+    VoiceIntent.cancel,
+    VoiceIntent.unknown,
+  ]) {
+    testWidgets('手改后旧 ${intent.name} 决策不得作用于新暂存句或清除新 busy', (tester) async {
+      createVoice();
+      await tester.pumpWidget(build(initialText: '原稿', cancellable: true));
+      await startContinuous(tester);
+      final old = decide.hold = Completer<VoiceDecisionResponse>();
+      await speak(tester, '旧动作');
+      final oldRequest = decide.requests.single;
+      final oldSignal = decide.lastSignal!;
+      decide.intent = intent;
+      final oldResponse = decide._response(oldRequest);
+      await tester.enterText(
+        find.byKey(const ValueKey('overlay-input')),
+        '手改新稿',
+      );
+      await tester.pumpAndSettle();
+      expect(oldSignal.isCancelled, isTrue);
+      final current = decide.hold = Completer<VoiceDecisionResponse>();
+      await speak(tester, '新的一句');
+      expect(decide.requests, hasLength(2));
+
+      old.complete(oldResponse);
+      await _pumpPending(tester);
+      expect(draftText(tester), '手改新稿');
+      expect(voice.continuousMode, isTrue, reason: '旧取消不能关闭新会话');
+      expect(voice.transcript, '新的一句');
+      expect(find.text('正在理解这句话…'), findsOneWidget);
+      expect(find.text('没听懂这句，请重新说一次'), findsNothing);
+      expect(submitEnabled(tester), isFalse);
+      decide.intent = VoiceIntent.append;
+      current.complete(decide._response(decide.requests.last));
+      await tester.pumpAndSettle();
+      expect(draftText(tester), '手改新稿\n新的一句');
+      expect(submitEnabled(tester), isTrue);
+      expect(submit.calls, isEmpty);
+      await stopVoice(tester);
+    });
+  }
+
+  for (final category in [
+    VoiceErrorCategory.canceled,
+    VoiceErrorCategory.timeout,
+  ]) {
+    testWidgets('停止重开后旧决策 ${category.name} 失败/finally 不消费新转写', (tester) async {
+      createVoice();
+      await tester.pumpWidget(build(initialText: '原稿', cancellable: true));
+      await startContinuous(tester);
+      final old = decide.hold = Completer<VoiceDecisionResponse>();
+      await speak(tester, '旧的一句');
+      await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+      await tester.pumpAndSettle();
+      await startContinuous(tester);
+      final current = decide.hold = Completer<VoiceDecisionResponse>();
+      await speak(tester, '新的一句');
+      old.completeError(VoiceApiException(category));
+      await _pumpPending(tester);
+      expect(voice.transcript, '新的一句');
+      expect(find.text('正在理解这句话…'), findsOneWidget);
+      expect(find.textContaining('语音请求已取消'), findsNothing);
+      expect(find.textContaining('语音理解超时'), findsNothing);
+      current.complete(decide._response(decide.requests.last));
+      await tester.pumpAndSettle();
+      expect(draftText(tester), '原稿\n新的一句');
+      expect(submitEnabled(tester), isTrue);
+      await stopVoice(tester);
+    });
+  }
+
+  for (final field in ['session', 'utterance', 'revision']) {
+    testWidgets('决策回显 $field 不匹配时不得执行动作', (tester) async {
+      createVoice();
+      decide.intent = VoiceIntent.cancel;
+      await tester.pumpWidget(build(initialText: '原稿'));
+      await startContinuous(tester);
+      final held = decide.hold = Completer<VoiceDecisionResponse>();
+      await speak(tester, '取消');
+      final request = decide.requests.single;
+      held.complete(
+        decide._response(
+          VoiceDecisionRequest(
+            sessionId: field == 'session' ? 'other' : request.sessionId,
+            utteranceId: field == 'utterance' ? 'other' : request.utteranceId,
+            baseRevision: request.baseRevision + (field == 'revision' ? 1 : 0),
+            draftText: request.draftText,
+            latestText: request.latestText,
+            allowedIntents: request.allowedIntents,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(draftText(tester), '原稿');
+      expect(voice.continuousMode, isTrue);
+      expect(find.textContaining('结果异常'), findsWidgets);
+      expect(submit.calls, isEmpty);
+      await stopVoice(tester);
+    });
+  }
 
   testWidgets('两句普通口述按顺序追加，不出现候选选择', (tester) async {
     createVoice();

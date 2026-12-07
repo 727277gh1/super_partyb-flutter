@@ -67,9 +67,27 @@ class _FakeDecide {
   VoiceIntent intent = VoiceIntent.send;
   bool requiresClarification = false;
   int calls = 0;
+  final requests = <VoiceDecisionRequest>[];
+  Completer<VoiceDecisionResponse>? hold;
+  CancelSignal? lastSignal;
+
+  Future<VoiceDecisionResponse> callCancellable(
+    VoiceDecisionRequest request,
+    CancelSignal signal,
+  ) {
+    lastSignal = signal;
+    return call(request);
+  }
 
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
     calls++;
+    requests.add(request);
+    final held = hold;
+    if (held != null) return held.future;
+    return response(request);
+  }
+
+  VoiceDecisionResponse response(VoiceDecisionRequest request) {
     final scores = <VoiceIntent, double>{
       for (final intent in VoiceIntent.values) intent: 0.0,
     };
@@ -120,6 +138,13 @@ bool submitEnabled(WidgetTester tester) =>
         .onPressed !=
     null;
 
+// 挂起网络时有持续进度动画，只推进有限帧，不等动画 settle 或触发空闲看门狗。
+Future<void> _pumpPending(WidgetTester tester) async {
+  for (var frame = 0; frame < 4; frame++) {
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   late _FakeSource source;
   late VoiceActivationController voice;
@@ -147,13 +172,15 @@ void main() {
     VoiceprintEvidence Function()? voiceprint,
     bool withDecide = true,
     String initialText = '明天下午三点开会',
+    String Function()? account,
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
       dragDrop: _NoDrop(),
       voiceActivation: voice,
       voiceDecide: withDecide ? decide.call : null,
-      submissionAccountId: () => 'user-a',
+      voiceDecideCancellable: withDecide ? decide.callCancellable : null,
+      submissionAccountId: account ?? () => 'user-a',
       submissionActive: () => true,
       submissionStore: store,
       voiceSendSettings: settings,
@@ -183,8 +210,91 @@ void main() {
     _deliverTranscript(voice, text);
     await tester.pump();
     await tester.pump();
-    await tester.pumpAndSettle();
+    await _pumpPending(tester);
   }
+
+  for (final restart in [false, true]) {
+    testWidgets('旧发送确认在${restart ? '停止重开' : '手改正文'}后失效，新稿须新确认', (tester) async {
+      createVoice();
+      await tester.pumpWidget(
+        build(settings: const VoiceSendSettings(enabled: true)),
+      );
+      await startContinuous(tester);
+      final old = decide.hold = Completer<VoiceDecisionResponse>();
+      await deliverUtterance(tester, '确认发送');
+      final oldRequest = decide.requests.single;
+      final oldSignal = decide.lastSignal!;
+      expect(submit.calls, isEmpty);
+
+      if (restart) {
+        await tester.tap(
+          find.byKey(const ValueKey('overlay-continuous-voice')),
+        );
+        await tester.pumpAndSettle();
+        await startContinuous(tester);
+      } else {
+        await tester.enterText(
+          find.byKey(const ValueKey('overlay-input')),
+          '用户改成周四开会',
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(oldSignal.isCancelled, isTrue);
+      final expectedDraft = restart ? '明天下午三点开会' : '用户改成周四开会';
+      final current = decide.hold = Completer<VoiceDecisionResponse>();
+      await deliverUtterance(tester, '确认发送');
+      expect(decide.requests, hasLength(2));
+      final currentRequest = decide.requests.last;
+      if (restart) {
+        expect(currentRequest.sessionId, isNot(oldRequest.sessionId));
+      }
+
+      old.complete(decide.response(oldRequest));
+      await _pumpPending(tester);
+      expect(submit.calls, isEmpty, reason: '旧确认绝不能重新绑定新稿或新会话');
+      expect(draftText(tester), expectedDraft);
+      expect(voice.transcript, '确认发送', reason: '旧回调不能消费新确认');
+      expect(find.text('正在理解这句话…'), findsOneWidget);
+      expect(submitEnabled(tester), isFalse, reason: '旧 finally 不得清除新请求 busy');
+
+      current.complete(decide.response(currentRequest));
+      await tester.pumpAndSettle();
+      expect(submit.calls, [expectedDraft]);
+      expect(submit.attempts.single!.input, expectedDraft);
+      expect(draftText(tester), isEmpty);
+      await stopVoice(tester);
+    });
+  }
+
+  testWidgets('账号 getter 先变化而无新语音事件时，迟到确认也不能跨账号提交', (tester) async {
+    createVoice();
+    var account = 'user-a';
+    await tester.pumpWidget(
+      build(
+        settings: const VoiceSendSettings(enabled: true),
+        account: () => account,
+      ),
+    );
+    await startContinuous(tester);
+    final old = decide.hold = Completer<VoiceDecisionResponse>();
+    await deliverUtterance(tester, '发送');
+    final oldRequest = decide.requests.single;
+    final signal = decide.lastSignal!;
+    account = 'user-b';
+    old.complete(decide.response(oldRequest));
+    await tester.pumpAndSettle();
+    expect(signal.isCancelled, isTrue);
+    expect(submit.calls, isEmpty);
+    expect(voice.continuousMode, isFalse);
+    expect(draftText(tester), '明天下午三点开会');
+
+    decide.hold = null;
+    await startContinuous(tester);
+    await deliverUtterance(tester, '发送');
+    expect(submit.calls, ['明天下午三点开会']);
+    expect(submit.attempts.single!.accountId, 'user-b');
+    await stopVoice(tester);
+  });
 
   testWidgets('真实装配下严格「发送」只提交一次，确认句不进入正文', (tester) async {
     createVoice();

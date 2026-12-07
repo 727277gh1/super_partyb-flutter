@@ -342,6 +342,31 @@ class _PendingAttachment {
   bool get tooLarge => size > kOverlayMaxAttachmentBytes;
 }
 
+/// 一次异步语音动作的页面快照；取消信号不能替代结果归属校验。
+class _VoiceActionScope {
+  const _VoiceActionScope({
+    required this.epoch,
+    required this.accountId,
+    required this.sessionId,
+    required this.baseRevision,
+    required this.draftText,
+    required this.staged,
+    required this.voice,
+    required this.transcriptRevision,
+    required this.transcript,
+  });
+
+  final int epoch;
+  final String accountId;
+  final String sessionId;
+  final int baseRevision;
+  final String draftText;
+  final VoiceStagedUtterance? staged;
+  final VoiceActivationController? voice;
+  final int? transcriptRevision;
+  final String? transcript;
+}
+
 class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     with WidgetsBindingObserver {
   final _controller = TextEditingController();
@@ -421,6 +446,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
   CancelSignal? _decideSignal;
   CancelSignal? _editSignal;
+  int _voiceActionEpoch = 0;
 
   /// 本页当前绑定的账号（首次事件时初始化）；变化即视为切账号/换会话。
   String? _accountScope;
@@ -440,7 +466,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   bool _screenAwakeApplied = false;
   Future<void> _screenAwakeTail = Future.value();
 
-  /// 决策请求的会话关联 ID（同一页面实例稳定；仅用于关联，不是凭证）。
+  /// 决策请求的会话关联 ID（每次重新开启连续输入更换；不是凭证）。
   late String _voiceSessionId;
 
   bool _decideBusy = false;
@@ -1031,6 +1057,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       return;
     }
     if (_continuousActive) return;
+    _cancelInFlightVoice('开始新的连续听写');
+    _voiceSessionId =
+        'vs${DateTime.now().microsecondsSinceEpoch}-$_voiceActionEpoch';
     if (_commandMode) _exitCommandMode();
     final session = _continuousSession..start();
     // 唤醒极快时，转写结果可能先于页面挂载到达。这里先为它登记 utterance，
@@ -1123,14 +1152,61 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   /// 取消在途决策/改写请求（离页、停止、切账号、手动改稿、开始新会话）。
   ///
-  /// 只发取消信号：迟到结果仍由会话/版本校验拦截，两者互补。
+  /// 立即收回旧请求的写权限与 busy 所有权，再通知网络取消。
+  /// 即使假接口或网络取消来不及，旧成功/失败/finally 也不能再影响新请求。
   void _cancelInFlightVoice(String reason) {
+    _voiceActionEpoch++;
+    _decideBusy = false;
+    _editBusy = false;
     final decide = _decideSignal;
     _decideSignal = null;
     if (decide != null && !decide.isCancelled) decide.cancel(reason);
     final edit = _editSignal;
     _editSignal = null;
     if (edit != null && !edit.isCancelled) edit.cancel(reason);
+  }
+
+  _VoiceActionScope _captureVoiceAction() => _VoiceActionScope(
+    epoch: _voiceActionEpoch,
+    accountId: widget.submissionAccountId?.call() ?? '',
+    sessionId: _voiceSessionId,
+    baseRevision: _continuousSession.revision,
+    draftText: _continuousSession.text,
+    staged: _continuousSession.staged,
+    voice: widget.voiceActivation,
+    transcriptRevision: widget.voiceActivation?.transcriptRevision,
+    transcript: widget.voiceActivation?.transcript,
+  );
+
+  bool _voiceActionCurrent(
+    _VoiceActionScope scope,
+    CancelSignal signal, {
+    bool editing = false,
+  }) {
+    if (!mounted ||
+        signal.isCancelled ||
+        scope.epoch != _voiceActionEpoch ||
+        !identical(editing ? _editSignal : _decideSignal, signal)) {
+      return false;
+    }
+    // 账号 getter 可能先于 widget 重建发生变化，返回时也必须核对。
+    if (_syncAccountScope()) return false;
+    return scope.accountId == (widget.submissionAccountId?.call() ?? '') &&
+        scope.sessionId == _voiceSessionId &&
+        scope.baseRevision == _continuousSession.revision &&
+        scope.draftText == _continuousSession.text &&
+        identical(scope.staged, _continuousSession.staged) &&
+        identical(scope.voice, widget.voiceActivation) &&
+        scope.transcriptRevision ==
+            widget.voiceActivation?.transcriptRevision &&
+        scope.transcript == widget.voiceActivation?.transcript;
+  }
+
+  /// 只消费本次改写持有的暂存和转写；重试按钮没有待消费的新句子。
+  void _consumeEditTranscript(_VoiceActionScope scope) {
+    if (scope.staged == null) return;
+    _continuousSession.releaseStaged();
+    scope.voice?.acknowledgeTranscript(scope.transcriptRevision!);
   }
 
   /// 切换账号/会话后清空语音恢复上下文并换新会话 ID。
@@ -1174,8 +1250,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   /// 发起一次语音决策（回调为 null 时不做任何事，保持 V1 直接追加）。
   ///
-  /// 请求的 `base_revision` 取当前草稿版本：响应回来时若用户已改字，候选仍会
-  /// 保留但绑定旧版本；页面不会拿旧候选改新草稿。
+  /// 请求绑定暂存句及草稿快照；迟到结果不能重新绑定返回时的新正文。
   void _startVoiceDecision({
     required String utteranceId,
     required String latestText,
@@ -1191,29 +1266,41 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       latestText: latestText,
       allowedIntents: VoiceIntent.values,
     );
+    final scope = _captureVoiceAction();
+    final staged = scope.staged;
+    if (staged == null ||
+        staged.utteranceId != request.utteranceId ||
+        staged.baseRevision != request.baseRevision ||
+        staged.text != request.latestText) {
+      return;
+    }
+    final signal = CancelSignal();
+    _decideSignal = signal;
     setState(() => _decideBusy = true);
-    unawaited(_runVoiceDecision(decide, request));
+    unawaited(_runVoiceDecision(decide, request, scope, signal));
   }
 
   Future<void> _runVoiceDecision(
     VoiceDecide decide,
     VoiceDecisionRequest request,
+    _VoiceActionScope scope,
+    CancelSignal signal,
   ) async {
-    final signal = CancelSignal();
-    _decideSignal = signal;
     try {
       final cancellable = widget.voiceDecideCancellable;
       final response = cancellable != null
           ? await cancellable(request, signal)
           : await decide(request);
-      if (!mounted) return;
-      await _applyDecision(request, response);
+      if (!_voiceActionCurrent(scope, signal)) return;
+      await _applyDecision(request, response, scope, signal);
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!_voiceActionCurrent(scope, signal)) return;
       await _recordDecisionFailure(request, error);
     } finally {
-      if (identical(_decideSignal, signal)) _decideSignal = null;
-      if (mounted) setState(() => _decideBusy = false);
+      if (mounted && identical(_decideSignal, signal)) {
+        _decideSignal = null;
+        setState(() => _decideBusy = false);
+      }
     }
   }
 
@@ -1224,7 +1311,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   Future<void> _applyDecision(
     VoiceDecisionRequest request,
     VoiceDecisionResponse response,
+    _VoiceActionScope scope,
+    CancelSignal signal,
   ) async {
+    if (!_voiceActionCurrent(scope, signal)) return;
+    if (response.sessionId != request.sessionId ||
+        response.utteranceId != request.utteranceId ||
+        response.baseRevision != request.baseRevision) {
+      throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+    }
     final evidenceClear =
         !response.requiresClarification &&
         response.negatedOrConditional == VoiceEvidence.no &&
@@ -1355,13 +1450,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 改写完成前不消费控制器结果（否则改写与下一句会同时改同一个草稿），完成后
   /// 才恢复采集。失败保留原稿与可重试的修改要求，不自动发送。
   Future<void> _applyEdit(VoiceDecisionRequest request) async {
-    final session = _continuousSession;
-    final voice = widget.voiceActivation;
-    final instruction = session.staged?.text ?? request.latestText;
-    session.releaseStaged();
+    final instruction = request.latestText;
+    // 改写仍持有原暂存句；结果落地或失败时由改写请求自己消费，
+    // 不能在 await 后按当时控制器的新 revision 消费下一句。
     await _runDraftEdit(instruction: instruction);
-    voice?.acknowledgeTranscript(voice.transcriptRevision);
-    if (mounted) setState(() {});
   }
 
   /// 取消：结束连续采集，保留当前草稿；确认句不进入正文。
@@ -1375,11 +1467,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     voice?.acknowledgeTranscript(voice.transcriptRevision);
     _reentry.clear();
     _rerecordPlan = null;
+    _cancelInFlightVoice('取消本次语音输入');
+    final epoch = _voiceActionEpoch;
     if (_continuousActive) {
       session.stop();
       await (voice?.stopContinuous() ?? Future<void>.value());
     }
-    if (!mounted) return;
+    if (!mounted || epoch != _voiceActionEpoch || _syncAccountScope()) return;
     setState(() => _hint = const Hint('已取消本次语音输入，草稿已保留', HintKind.info));
   }
 
@@ -1541,13 +1635,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 且始终不触发发送。
   Future<bool> _runDraftEdit({required String instruction}) async {
     final edit = widget.voiceEdit;
-    if (edit == null) return false;
+    if (edit == null || _syncAccountScope()) return false;
+    final scope = _captureVoiceAction();
     final data = _editSession.begin(
       sessionId: _voiceSessionId,
       utteranceId: 'e${++_editSeq}',
       instruction: instruction,
     );
     if (data == null) {
+      _consumeEditTranscript(scope);
       setState(() => _hint = const Hint('改写要求为空或过长，未发起改写', HintKind.warn));
       return false;
     }
@@ -1566,8 +1662,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       final response = cancellable != null
           ? await cancellable(request, signal)
           : await edit(request);
-      if (!mounted) return false;
+      if (!_voiceActionCurrent(scope, signal, editing: true)) return false;
+      if (response.sessionId != request.sessionId ||
+          response.utteranceId != request.utteranceId ||
+          response.baseRevision != request.baseRevision) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
       final outcome = _editSession.apply(response);
+      _consumeEditTranscript(scope);
       if (outcome == VoiceEditOutcome.applied) {
         _reentry.accept();
         _syncDraftFromSession();
@@ -1579,7 +1681,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       setState(() => _hint = const Hint('改写结果已过期，草稿未变；可重试', HintKind.warn));
       return false;
     } on Object catch (error) {
-      if (!mounted) return false;
+      if (!_voiceActionCurrent(scope, signal, editing: true)) return false;
+      _consumeEditTranscript(scope);
       final category = error is VoiceApiException ? error.category : null;
       final failure = category?.name ?? 'unknown';
       _editSession.fail(failure);
@@ -1605,8 +1708,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
       return false;
     } finally {
-      if (identical(_editSignal, signal)) _editSignal = null;
-      if (mounted) setState(() => _editBusy = false);
+      if (mounted && identical(_editSignal, signal)) {
+        _editSignal = null;
+        setState(() => _editBusy = false);
+      }
     }
   }
 
@@ -1780,7 +1885,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void _onTextChanged() {
     // 用户手动编辑也算新版本：在途转写的 baseRevision 随即使旧结果失效。
     if (_continuousSession.text != _controller.text) {
+      final staged = _continuousSession.staged;
+      final voice = widget.voiceActivation;
+      final transcriptRevision = voice?.transcriptRevision;
+      _cancelInFlightVoice('草稿已手动修改');
+      _editSession.invalidate('草稿已手动修改');
+      _decisionSession.clear();
       _continuousSession.setText(_controller.text);
+      if (staged != null) {
+        _continuousSession.releaseStaged();
+        voice?.acknowledgeTranscript(transcriptRevision!);
+      }
       // 以旧稿为基准的重输/重录上下文立即失效（§7.2「用户手改草稿」）：
       // 否则旧问题会一直卡住提交，而用户以为自己已经改好了。
       if (_reentry.hasUnresolved) {

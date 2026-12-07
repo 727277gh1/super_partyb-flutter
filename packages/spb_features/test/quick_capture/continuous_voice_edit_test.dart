@@ -69,10 +69,13 @@ class _FakeDecide {
   bool requiresClarification = false;
   int calls = 0;
   final requests = <VoiceDecisionRequest>[];
+  Completer<VoiceDecisionResponse>? hold;
 
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
     calls++;
     requests.add(request);
+    final held = hold;
+    if (held != null) return held.future;
     return _decision(
       request,
       top: intent,
@@ -106,6 +109,10 @@ class _FakeEdit {
     if (held != null) return held.future;
     final failure = error;
     if (failure != null) throw failure;
+    return response(request);
+  }
+
+  VoiceDraftEditResponse response(VoiceDraftEditRequest request) {
     return VoiceDraftEditResponse(
       sessionId: request.sessionId,
       utteranceId: request.utteranceId,
@@ -168,6 +175,12 @@ String draftText(WidgetTester tester) => tester
     .controller!
     .text;
 
+Future<void> _pumpPending(WidgetTester tester) async {
+  for (var frame = 0; frame < 4; frame++) {
+    await tester.pump(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   late _FakeSource source;
   late VoiceActivationController voice;
@@ -190,17 +203,19 @@ void main() {
     addTearDown(voice.dispose);
   }
 
-  Widget build({bool cancellable = false}) => MaterialApp(
-    home: OverlayQuickCapturePage(
-      submit: submit.call,
-      dragDrop: _NoDrop(),
-      voiceActivation: voice,
-      voiceDecide: decide.call,
-      voiceEdit: edit.call,
-      voiceEditCancellable: cancellable ? edit.callCancellable : null,
-      initialText: '明天下午三点开会。',
-    ),
-  );
+  Widget build({bool cancellable = false, String Function()? account}) =>
+      MaterialApp(
+        home: OverlayQuickCapturePage(
+          submit: submit.call,
+          dragDrop: _NoDrop(),
+          voiceActivation: voice,
+          voiceDecide: decide.call,
+          voiceEdit: edit.call,
+          voiceEditCancellable: cancellable ? edit.callCancellable : null,
+          submissionAccountId: account,
+          initialText: '明天下午三点开会。',
+        ),
+      );
 
   Future<void> stopVoice(WidgetTester tester) async {
     unawaited(voice.stop());
@@ -223,7 +238,7 @@ void main() {
     _deliverTranscript(voice, text);
     await tester.pump();
     await tester.pump();
-    await tester.pumpAndSettle();
+    await _pumpPending(tester);
   }
 
   bool submitEnabled(WidgetTester tester) =>
@@ -231,6 +246,156 @@ void main() {
           .widget<FilledButton>(find.byKey(const ValueKey('overlay-submit')))
           .onPressed !=
       null;
+
+  for (final restart in [false, true]) {
+    for (final failed in [false, true]) {
+      testWidgets(
+        '旧改写${failed ? '失败' : '成功'}在${restart ? '停止重开' : '手改'}后不覆盖新稿、不消费新句',
+        (tester) async {
+          createVoice();
+          await tester.pumpWidget(build(cancellable: true));
+          await startContinuous(tester);
+          final old = edit.hold = Completer<VoiceDraftEditResponse>();
+          await speak(tester, '改成四点');
+          final oldRequest = edit.requests.single;
+          final oldSignal = edit.lastSignal!;
+          if (restart) {
+            await tester.tap(
+              find.byKey(const ValueKey('overlay-continuous-voice')),
+            );
+            await tester.pumpAndSettle();
+            await startContinuous(tester);
+          } else {
+            await tester.enterText(
+              find.byKey(const ValueKey('overlay-input')),
+              '用户改为周四开会',
+            );
+            await tester.pumpAndSettle();
+          }
+          expect(oldSignal.isCancelled, isTrue);
+          final expectedDraft = restart ? '明天下午三点开会。' : '用户改为周四开会';
+          final current = edit.hold = Completer<VoiceDraftEditResponse>();
+          await speak(tester, '改成五点');
+          expect(edit.requests, hasLength(2));
+          final currentRequest = edit.requests.last;
+          expect(currentRequest.originalText, expectedDraft);
+          if (restart) {
+            expect(currentRequest.sessionId, isNot(oldRequest.sessionId));
+          }
+
+          if (failed) {
+            old.completeError(
+              const VoiceApiException(VoiceErrorCategory.timeout),
+            );
+          } else {
+            old.complete(edit.response(oldRequest));
+          }
+          await _pumpPending(tester);
+          expect(draftText(tester), expectedDraft);
+          expect(voice.transcript, '改成五点', reason: '旧 _applyEdit 不得消费新改写的转写');
+          expect(submitEnabled(tester), isFalse, reason: '新改写仍在处理中');
+          expect(
+            find.byKey(const ValueKey('overlay-voice-edit-retry')),
+            findsNothing,
+          );
+          expect(find.textContaining('改写失败'), findsNothing);
+          expect(find.textContaining('改写结果已过期'), findsNothing);
+
+          edit.result = '最终改为五点开会';
+          current.complete(edit.response(currentRequest));
+          await tester.pumpAndSettle();
+          expect(draftText(tester), '最终改为五点开会');
+          expect(submitEnabled(tester), isTrue);
+          expect(submit.calls, isEmpty);
+          await stopVoice(tester);
+        },
+      );
+    }
+  }
+
+  testWidgets('手改后迟到 edit 决策不得以新稿重新发起改写', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    final old = decide.hold = Completer<VoiceDecisionResponse>();
+    await speak(tester, '改成四点');
+    final oldRequest = decide.requests.single;
+    await tester.enterText(
+      find.byKey(const ValueKey('overlay-input')),
+      '新的手写稿',
+    );
+    await tester.pumpAndSettle();
+    final current = decide.hold = Completer<VoiceDecisionResponse>();
+    await speak(tester, '新的修改要求');
+    old.complete(
+      _decision(
+        oldRequest,
+        top: VoiceIntent.edit,
+        requiresClarification: false,
+      ),
+    );
+    await _pumpPending(tester);
+    expect(edit.calls, 0);
+    expect(draftText(tester), '新的手写稿');
+    expect(voice.transcript, '新的修改要求');
+    current.complete(
+      _decision(
+        decide.requests.last,
+        top: VoiceIntent.edit,
+        requiresClarification: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(edit.calls, 1);
+    expect(edit.requests.single.originalText, '新的手写稿');
+    await stopVoice(tester);
+  });
+
+  for (final failed in [false, true]) {
+    testWidgets('切账号后迟到改写${failed ? '失败' : '成功'}无副作用', (tester) async {
+      createVoice();
+      var account = 'user-a';
+      await tester.pumpWidget(build(cancellable: true, account: () => account));
+      await startContinuous(tester);
+      final old = edit.hold = Completer<VoiceDraftEditResponse>();
+      await speak(tester, '改成四点');
+      final request = edit.requests.single;
+      final signal = edit.lastSignal!;
+      account = 'user-b';
+      if (failed) {
+        old.completeError(const VoiceApiException(VoiceErrorCategory.canceled));
+      } else {
+        old.complete(edit.response(request));
+      }
+      await tester.pumpAndSettle();
+      expect(signal.isCancelled, isTrue);
+      expect(draftText(tester), '明天下午三点开会。');
+      expect(voice.continuousMode, isFalse);
+      expect(
+        find.byKey(const ValueKey('overlay-voice-edit-retry')),
+        findsNothing,
+      );
+      expect(find.textContaining('已改写草稿'), findsNothing);
+      expect(find.textContaining('语音请求已取消'), findsNothing);
+      expect(submitEnabled(tester), isTrue);
+      await stopVoice(tester);
+    });
+  }
+
+  testWidgets('超长改写要求被拒绝后只消费本句，下一句仍可正常处理', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '改' * 2001);
+    expect(edit.calls, 0);
+    expect(voice.transcript, isNull);
+    expect(draftText(tester), '明天下午三点开会。');
+    expect(submitEnabled(tester), isTrue);
+    await speak(tester, '改成四点');
+    expect(edit.calls, 1);
+    expect(draftText(tester), '明天下午四点开会。');
+    await stopVoice(tester);
+  });
 
   testWidgets('明确的修改直接执行改写：指令不入正文，diff 可见可撤销', (tester) async {
     createVoice();

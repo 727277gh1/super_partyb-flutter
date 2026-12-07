@@ -27,8 +27,8 @@
 | [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122（PartyB 技能→平台调用→客户端执行→回执原 turn 的已实现闭集；安全边界、自动化验收与未执行的真机矩阵） |
 | [后台语音入口评估](voice-wake-background-options.md) | `voice-wake-background-options.md` | 平台硬约束（前台服务类型、系统级热词、媒体键）、快捷方式与回前台恢复的已落地范围、免手页临时亮屏与后台音频/麦克风边界，以及后台常驻监听的决策清单（除亮屏外均为评估，非既有能力） |
 | [语音连续交互与决策](voice-interaction-decision.md) | `voice-interaction-decision.md` | 持续监听、意图多分类与拒答、模型分工、草稿改写、VAD/声纹验证、发送风险门控与分阶段实施提案 |
-| [免手语音与 Agent 工具](voice-agent-tools.md) | `voice-agent-tools.md` | §6.124（自然语言草稿编辑、独立输入会话、Agent 工具提案与客户端执行、unknown 重输与严格发送已接线；历史验收不覆盖本次发现的迟到/前台缺陷，最新修复与重播方案见 §6.125 §11，Agent 工具与输入动作协议仍为提案） |
-| [免手快速对话页与输入动作协议](hands-free-quick-chat.md) | `hands-free-quick-chat.md` | §6.125（大字页、语音取消、唤醒落点、群 TTS 自动播报与临时亮屏已实现；§11 保存待修复缺陷、最近回复重播/文字降级/半双工续听方案及验收矩阵，均未完成业务修复与真机验收；持久动作协议仍为提案） |
+| [免手语音与 Agent 工具](voice-agent-tools.md) | `voice-agent-tools.md` | §6.124（自然语言草稿编辑、独立输入会话、Agent 工具提案与客户端执行、unknown 重输与严格发送已接线，迟到动作已增加客户端拦截；前台资格等问题待修，最新状态与重播方案见 §6.125 §11，Agent 工具与输入动作协议仍为提案） |
+| [免手快速对话页与输入动作协议](hands-free-quick-chat.md) | `hands-free-quick-chat.md` | §6.125（大字页、语音取消、唤醒落点、群 TTS 自动播报与临时亮屏已实现；§11 保存迟到动作拦截的修复、其他待修缺陷及最近回复重播/文字降级/半双工续听方案与验收矩阵，尚未完成全部修复与真机验收；持久动作协议仍为提案） |
 
 ## 全部小节
 
@@ -156,4 +156,4 @@
 | §6.122 | 本地能力与 pigo 技能桥接：PartyB 技能发起结构化设备调用、客户端领取/确认/执行并回执原 turn；固定闭集、安全边界、自动化与 GUI 验收计划（2026-12） | [`local-capabilities.md`](local-capabilities.md) |
 | §6.123 | 语音连续交互、意图决策与草稿修改：本地硬控制、向量候选、决策模型拒答、LLM 改写、VAD/声纹验证、发送风险门控与分阶段实施提案 | [`voice-interaction-decision.md`](voice-interaction-decision.md) |
 | §6.124 | 免手语音与 PartyB Agent 工具化：自然语言编辑草稿、输入会话与执行回执提案、已接线的语音重输/严格发送，当前缺陷与客户端优化方案转 §6.125 §11（未真机验收） | [`voice-agent-tools.md`](voice-agent-tools.md) |
-| §6.125 | 免手快速对话页与输入会话动作协议：既有大字页/取消/群回复 TTS/临时亮屏；§11 为迟到动作、前台资格、再次唤醒、TTS 与布局修复及重播/文字降级/半双工续听方案（待实现，动作协议仍为提案） | [`hands-free-quick-chat.md`](hands-free-quick-chat.md) |
+| §6.125 | 免手快速对话页与输入会话动作协议：既有大字页/取消/群回复 TTS/临时亮屏；§11 为迟到动作拦截修复及前台资格、再次唤醒、TTS、布局与重播/文字降级/半双工续听后续方案（其余待实现，动作协议仍为提案） | [`hands-free-quick-chat.md`](hands-free-quick-chat.md) |
