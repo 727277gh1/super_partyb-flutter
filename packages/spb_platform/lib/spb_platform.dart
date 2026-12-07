@@ -94,6 +94,10 @@ export 'src/session_end.dart';
 export 'src/local_url_opener.dart';
 export 'src/system_open.dart';
 export 'src/voice_activation.dart';
+
+// 转写取消信号由装配层桥接到真实传输；这里只为使用方转出类型（不泄漏 dio）。
+export 'package:spb_core/spb_core.dart' show CancelSignal;
+
 export 'src/voice_recorder.dart';
 export 'src/tray.dart';
 export 'src/windows_reveal.dart';

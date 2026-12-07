@@ -3570,6 +3570,13 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
       voiceDecide: ref.watch(voiceDecisionApiProvider).decide,
       voiceEdit: ref.watch(voiceDraftEditApiProvider).edit,
+      // 可取消注入：离页/停止/切账号/手改草稿时真正中止在途请求。
+      voiceDecideCancellable: cancellableVoiceDecide(
+        ref.watch(voiceDecisionApiProvider),
+      ),
+      voiceEditCancellable: cancellableVoiceDraftEdit(
+        ref.watch(voiceDraftEditApiProvider),
+      ),
       // 移动端用 `push` 压一层设置页，本页（连同草稿）仍在栈上，
       // 故声明「打开设置不会弄丢草稿」，不弹无意义的丢弃确认框。
       settingsDiscardsDraft: false,

@@ -504,6 +504,36 @@ final voiceDraftEditApiProvider = Provider<VoiceDraftEditApi>((ref) {
   return VoiceDraftEditApi(ref.watch(dioProvider));
 });
 
+/// 转写注入（可取消）：把平台的取消信号桥到真实 HTTP 取消令牌，并显式给出
+/// 整次预算（[SpeechApi.transcriptionBudget]，是上限而非延迟承诺）。
+///
+/// 停止/切后台/设备抢占/离账号时控制器取消信号，请求随之中止；迟到的结果
+/// 仍由控制器的 epoch 校验拦截。
+VoiceTranscribeCancellable cancellableVoiceTranscribe(SpeechApi api) =>
+    (recording, signal) async => (await api.transcribe(
+      audio: recording.bytes,
+      filename: recording.filename,
+      contentType: recording.contentType,
+      cancelToken: cancelTokenFor(signal),
+      totalBudget: SpeechApi.transcriptionBudget,
+    )).text;
+
+/// 决策注入（可取消）：离页/停止连续听写/切账号时真正中止在途请求。
+VoiceDecideCancellable cancellableVoiceDecide(VoiceDecisionApi api) =>
+    (request, signal) => api.decide(
+      request,
+      cancelToken: cancelTokenFor(signal),
+      totalBudget: VoiceDecisionApi.defaultBudget,
+    );
+
+/// 改写注入（可取消）：与决策同样的取消/预算语义。
+VoiceDraftEditCancellable cancellableVoiceDraftEdit(VoiceDraftEditApi api) =>
+    (request, signal) => api.edit(
+      request,
+      cancelToken: cancelTokenFor(signal),
+      totalBudget: VoiceDraftEditApi.defaultBudget,
+    );
+
 /// 录音器只在 app 装配层创建；录音插件实例由 `spb_platform` 封装。
 ///
 /// 默认不创建插件实例：Flutter widget test 没有原生录音 channel，惰性创建
@@ -568,6 +598,8 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
       filename: recording.filename,
       contentType: recording.contentType,
     )).text,
+    // 生产装配优先走可取消注入：停止/切后台/设备抢占能立刻中止在途请求。
+    transcribeCancellable: cancellableVoiceTranscribe(api),
     onWake: () => caps.showWindow(WindowRole.quickCapture),
   );
   ref.onDispose(controller.dispose);

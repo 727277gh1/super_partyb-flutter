@@ -9,6 +9,7 @@ library;
 
 export 'src/agents_api.dart';
 export 'src/auth_interceptor.dart';
+export 'src/cancel_bridge.dart';
 export 'src/chat_api.dart';
 export 'src/endpoint_health_interceptor.dart';
 export 'src/goal_api.dart';

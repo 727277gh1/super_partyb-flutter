@@ -50,6 +50,40 @@ class _Audio implements PcmAudioSource {
   }
 }
 
+class _CancellingSpeech extends SpeechApi {
+  _CancellingSpeech() : super(Dio());
+  CancelToken? token;
+  Duration? budget;
+  @override
+  Future<SpeechTranscription> transcribe({
+    required List<int> audio,
+    required String filename,
+    required String contentType,
+    CancelToken? cancelToken,
+    Duration? totalBudget,
+  }) async {
+    token = cancelToken;
+    budget = totalBudget;
+    return const SpeechTranscription(text: '可取消转写');
+  }
+}
+
+class _CancellingDecisionApi extends VoiceDecisionApi {
+  _CancellingDecisionApi() : super(Dio());
+  CancelToken? token;
+  Duration? budget;
+  @override
+  Future<VoiceDecisionResponse> decide(
+    VoiceDecisionRequest request, {
+    CancelToken? cancelToken,
+    Duration totalBudget = VoiceDecisionApi.defaultBudget,
+  }) async {
+    token = cancelToken;
+    budget = totalBudget;
+    throw const VoiceApiException(VoiceErrorCategory.canceled);
+  }
+}
+
 class _Speech extends SpeechApi {
   _Speech() : super(Dio());
   VoiceRecording? received;
@@ -290,5 +324,41 @@ void main() {
     expect(container.read(voiceActivationProvider), isNull);
     expect(sources, 0);
     container.dispose();
+  });
+
+  test('移动端转写/决策注入桥接取消，并显式给出预算', () async {
+    final recording = VoiceRecording(
+      bytes: Uint8List.fromList([1, 2, 3]),
+      filename: 'voice.wav',
+      contentType: 'audio/wav',
+    );
+    final speech = _CancellingSpeech();
+    final transcribe = cancellableVoiceTranscribe(speech);
+    final signal = CancelSignal();
+    expect(await transcribe(recording, signal), '可取消转写');
+    expect(speech.token!.isCancelled, isFalse);
+    expect(speech.budget, SpeechApi.transcriptionBudget);
+
+    signal.cancel('切后台');
+    await transcribe(recording, signal);
+    expect(speech.token!.isCancelled, isTrue, reason: '取消要传到网络请求');
+
+    final decisionApi = _CancellingDecisionApi();
+    await expectLater(
+      cancellableVoiceDecide(decisionApi)(
+        const VoiceDecisionRequest(
+          sessionId: 's1',
+          utteranceId: 'u1',
+          baseRevision: 0,
+          draftText: '',
+          latestText: '发送',
+          allowedIntents: [VoiceIntent.send],
+        ),
+        CancelSignal()..cancel('离页'),
+      ),
+      throwsA(isA<VoiceApiException>()),
+    );
+    expect(decisionApi.token!.isCancelled, isTrue);
+    expect(decisionApi.budget, VoiceDecisionApi.defaultBudget);
   });
 }

@@ -86,10 +86,24 @@ class _FakeEdit {
   String result = '明天下午四点开会。';
   int calls = 0;
   final requests = <VoiceDraftEditRequest>[];
+  CancelSignal? lastSignal;
+
+  /// 非空时挂起改写，用于验证「离页时取消在途请求」。
+  Completer<VoiceDraftEditResponse>? hold;
+
+  Future<VoiceDraftEditResponse> callCancellable(
+    VoiceDraftEditRequest request,
+    CancelSignal signal,
+  ) {
+    lastSignal = signal;
+    return call(request);
+  }
 
   Future<VoiceDraftEditResponse> call(VoiceDraftEditRequest request) async {
     calls++;
     requests.add(request);
+    final held = hold;
+    if (held != null) return held.future;
     final failure = error;
     if (failure != null) throw failure;
     return VoiceDraftEditResponse(
@@ -176,13 +190,14 @@ void main() {
     addTearDown(voice.dispose);
   }
 
-  Widget build() => MaterialApp(
+  Widget build({bool cancellable = false}) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
       dragDrop: _NoDrop(),
       voiceActivation: voice,
       voiceDecide: decide.call,
       voiceEdit: edit.call,
+      voiceEditCancellable: cancellable ? edit.callCancellable : null,
       initialText: '明天下午三点开会。',
     ),
   );
@@ -312,6 +327,64 @@ void main() {
 
     expect(draftText(tester), '明天下午三点开会。');
     expect(find.textContaining('请重说要替换的内容'), findsNothing);
+    await stopVoice(tester);
+  });
+
+  testWidgets('离页时取消在途改写，迟到的结果不改草稿', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(cancellable: true));
+    await startContinuous(tester);
+    edit.hold = Completer<VoiceDraftEditResponse>();
+    voice
+      ..phase = VoiceActivationPhase.transcribing
+      ..notifyListeners();
+    await tester.pump();
+    await tester.pump();
+    _deliverTranscript(voice, '改成四点');
+    await tester.pump();
+    await tester.pump();
+    expect(edit.calls, 1);
+    final signal = edit.lastSignal;
+    expect(signal, isNotNull);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(signal!.isCancelled, isTrue, reason: '离页必须中止在途改写');
+    expect(signal.reason, contains('关闭'));
+
+    edit.hold!.complete(
+      VoiceDraftEditResponse(
+        sessionId: edit.requests.single.sessionId,
+        utteranceId: edit.requests.single.utteranceId,
+        baseRevision: edit.requests.single.baseRevision,
+        resultText: '明天下午四点开会。',
+        changes: const [VoiceDraftChange(from: '三点', to: '四点')],
+        warnings: const [],
+        modelVersion: 'edit-test',
+        policyVersion: 'voice-edit-policy-v0',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(edit.calls, 1);
+    unawaited(voice.stop());
+  });
+
+  testWidgets('改写服务未配置：如实说明并撤掉无用的重试要求', (tester) async {
+    createVoice();
+    edit.error = const VoiceApiException(VoiceErrorCategory.notConfigured);
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+
+    expect(draftText(tester), '明天下午三点开会。');
+    expect(find.textContaining('未配置'), findsWidgets);
+    expect(find.textContaining('重新说'), findsNothing, reason: '配置类失败不得诱导重说');
+    expect(
+      find.byKey(const ValueKey('overlay-voice-edit-retry')),
+      findsNothing,
+      reason: '重试也没用时不能留下假的「重试」入口',
+    );
+    expect(submitEnabled(tester), isTrue, reason: '草稿有效，不该被永久锁住');
     await stopVoice(tester);
   });
 }

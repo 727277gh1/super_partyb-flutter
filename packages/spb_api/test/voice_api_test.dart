@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:http_mock_adapter/http_mock_adapter.dart';
 import 'package:spb_api/spb_api.dart';
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:test/test.dart';
 
@@ -444,6 +445,82 @@ void main() {
         ),
       ),
     );
+  });
+
+  group('取消桥接（平台信号 → Dio 取消令牌）', () {
+    test('未取消信号：发出请求，信号取消时网络层 token 被取消', () async {
+      RequestOptions? captured;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            captured = options;
+            handler.next(options);
+          },
+        ),
+      );
+      adapter.onPost(
+        '/api/voice/decisions',
+        (server) => server.reply(
+          200,
+          _responseJson(),
+          delay: const Duration(seconds: 5),
+        ),
+        data: _request().toJson(),
+      );
+      final signal = CancelSignal();
+      final future = api.decide(
+        _request(),
+        cancelToken: cancelTokenFor(signal),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      signal.cancel('用户停止');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<VoiceApiException>().having(
+            (e) => e.category,
+            'category',
+            VoiceErrorCategory.canceled,
+          ),
+        ),
+      );
+      expect(captured?.cancelToken?.isCancelled, isTrue);
+    });
+
+    test('已取消信号：直接得到已取消 token；不传信号时保持旧行为', () {
+      final signal = CancelSignal()..cancel('切账号');
+      final token = cancelTokenFor(signal)!;
+      expect(token.isCancelled, isTrue);
+      expect(cancelTokenFor(null), isNull);
+    });
+
+    test('改写同样桥接取消', () async {
+      adapter.onPost(
+        '/api/voice/draft-edits',
+        (server) =>
+            server.reply(200, _editJson(), delay: const Duration(seconds: 5)),
+        data: _editRequest().toJson(),
+      );
+      final signal = CancelSignal();
+      final future = editApi.edit(
+        _editRequest(),
+        cancelToken: cancelTokenFor(signal),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      signal.cancel('离页');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<VoiceApiException>().having(
+            (e) => e.category,
+            'category',
+            VoiceErrorCategory.canceled,
+          ),
+        ),
+      );
+    });
   });
 }
 

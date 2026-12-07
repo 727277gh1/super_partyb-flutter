@@ -140,4 +140,109 @@ void main() {
       throwsArgumentError,
     );
   });
+
+  test('同时给预算时，调用方取消仍报「取消」而不是超时', () async {
+    adapter.onPost(
+      '/api/speech/transcriptions',
+      (server) => server.reply(200, {
+        'text': '不该到达',
+      }, delay: const Duration(seconds: 5)),
+      data: Matchers.isA<FormData>(),
+    );
+    final token = CancelToken();
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 20), token.cancel),
+    );
+
+    await expectLater(
+      api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+        cancelToken: token,
+        totalBudget: const Duration(seconds: 5),
+      ),
+      throwsA(
+        isA<NetworkError>()
+            .having((e) => e.retryable, 'retryable', isFalse)
+            .having((e) => e.message, 'message', contains('取消'))
+            .having((e) => e.message, 'message', isNot(contains('预算'))),
+      ),
+    );
+  });
+
+  test('取消确实传给网络请求：调用方 token 被取消，预算作为显式超时', () async {
+    RequestOptions? captured;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          captured = options;
+          handler.next(options);
+        },
+      ),
+    );
+    adapter.onPost(
+      '/api/speech/transcriptions',
+      (server) => server.reply(200, {
+        'text': '不该到达',
+      }, delay: const Duration(seconds: 5)),
+      data: Matchers.isA<FormData>(),
+    );
+    final token = CancelToken();
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 20), token.cancel),
+    );
+
+    await expectLater(
+      api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+        cancelToken: token,
+        totalBudget: const Duration(milliseconds: 400),
+      ),
+      throwsA(isA<NetworkError>()),
+    );
+
+    expect(captured, isNotNull, reason: '请求必须真的到达网络层');
+    expect(
+      captured!.cancelToken?.isCancelled,
+      isTrue,
+      reason: '取消必须传给网络请求，而不是只丢在本地',
+    );
+    expect(captured!.sendTimeout, const Duration(milliseconds: 400));
+    expect(captured!.receiveTimeout, const Duration(milliseconds: 400));
+  });
+
+  test('预算到点：传给网络请求的 token 同样被取消', () async {
+    RequestOptions? captured;
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          captured = options;
+          handler.next(options);
+        },
+      ),
+    );
+    adapter.onPost(
+      '/api/speech/transcriptions',
+      (server) => server.reply(200, {
+        'text': '不该到达',
+      }, delay: const Duration(seconds: 5)),
+      data: Matchers.isA<FormData>(),
+    );
+
+    await expectLater(
+      api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+        totalBudget: const Duration(milliseconds: 30),
+      ),
+      throwsA(
+        isA<NetworkError>().having((e) => e.message, 'message', contains('预算')),
+      ),
+    );
+    expect(captured!.cancelToken?.isCancelled, isTrue);
+  });
 }

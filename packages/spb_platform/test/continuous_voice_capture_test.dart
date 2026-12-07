@@ -252,4 +252,99 @@ void main() {
     expect(controller.error, contains('未听到完整指令'));
     expect(source.stops, greaterThan(0), reason: '一次性命令结束应释放设备');
   });
+
+  test('停止/后台/租约丢失都取消在途转写，迟到结果不回填', () async {
+    controller.dispose();
+    await _flush();
+    source = _FakeSource();
+    final signals = <CancelSignal>[];
+    var pending = Completer<String>();
+    controller = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      transcribeCancellable: (recording, signal) {
+        signals.add(signal);
+        return pending.future;
+      },
+      onWake: () async {},
+      now: () => now,
+      continuousConfig: const ContinuousCaptureConfig(
+        silenceFrames: 15,
+        idleTimeout: Duration(seconds: 30),
+        preRollFrames: 10,
+      ),
+    );
+    await controller.initialize();
+    await controller.startContinuousListening();
+    feed(speech(20));
+    feed(List.generate(15, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.transcribing);
+    expect(signals, hasLength(1));
+
+    // 用户停止连续听写：请求被取消，麦克风释放。
+    await controller.stopContinuous();
+    expect(signals.single.isCancelled, isTrue, reason: '停止必须中止在途请求');
+    expect(controller.continuousMode, isFalse);
+    expect(controller.phase, VoiceActivationPhase.off);
+    pending.complete('迟到的转写');
+    await _flush();
+    expect(controller.transcript, isNull);
+    expect(controller.phase, VoiceActivationPhase.off);
+
+    // 切后台同样结束采集并取消。
+    pending = Completer<String>();
+    await controller.startContinuousListening();
+    feed(speech(20));
+    feed(List.generate(15, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.transcribing);
+    await controller.setForeground(false);
+    expect(signals.last.isCancelled, isTrue);
+    expect(controller.continuousMode, isFalse);
+    pending.complete('迟到的转写');
+    await _flush();
+    expect(controller.transcript, isNull);
+  });
+
+  test('租约丢失（手动录音）取消在途转写并结束连续会话', () async {
+    controller.dispose();
+    await _flush();
+    source = _FakeSource();
+    final signals = <CancelSignal>[];
+    final pending = Completer<String>();
+    controller = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      transcribeCancellable: (recording, signal) {
+        signals.add(signal);
+        return pending.future;
+      },
+      onWake: () async {},
+      now: () => now,
+      continuousConfig: const ContinuousCaptureConfig(
+        silenceFrames: 15,
+        idleTimeout: Duration(seconds: 30),
+        preRollFrames: 10,
+      ),
+    );
+    await controller.initialize();
+    await controller.startContinuousListening();
+    feed(speech(20));
+    feed(List.generate(15, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.transcribing);
+
+    await controller.pauseForManualRecording();
+    expect(signals.single.isCancelled, isTrue);
+    expect(controller.continuousMode, isFalse);
+    expect(controller.leaseLossReason, contains('麦克风'));
+    pending.complete('迟到的转写');
+    await _flush();
+    expect(controller.transcript, isNull, reason: '迟到的旧结果不得变成草稿');
+  });
 }

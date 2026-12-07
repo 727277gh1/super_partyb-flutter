@@ -52,6 +52,56 @@ class _Audio implements PcmAudioSource {
   }
 }
 
+class _CancellingSpeech extends SpeechApi {
+  _CancellingSpeech() : super(Dio());
+  CancelToken? token;
+  Duration? budget;
+  @override
+  Future<SpeechTranscription> transcribe({
+    required List<int> audio,
+    required String filename,
+    required String contentType,
+    CancelToken? cancelToken,
+    Duration? totalBudget,
+  }) async {
+    token = cancelToken;
+    budget = totalBudget;
+    return const SpeechTranscription(text: '可取消转写');
+  }
+}
+
+class _CancellingDecisionApi extends VoiceDecisionApi {
+  _CancellingDecisionApi() : super(Dio());
+  CancelToken? token;
+  Duration? budget;
+  @override
+  Future<VoiceDecisionResponse> decide(
+    VoiceDecisionRequest request, {
+    CancelToken? cancelToken,
+    Duration totalBudget = VoiceDecisionApi.defaultBudget,
+  }) async {
+    token = cancelToken;
+    budget = totalBudget;
+    throw const VoiceApiException(VoiceErrorCategory.canceled);
+  }
+}
+
+class _CancellingEditApi extends VoiceDraftEditApi {
+  _CancellingEditApi() : super(Dio());
+  CancelToken? token;
+  Duration? budget;
+  @override
+  Future<VoiceDraftEditResponse> edit(
+    VoiceDraftEditRequest request, {
+    CancelToken? cancelToken,
+    Duration totalBudget = VoiceDraftEditApi.defaultBudget,
+  }) async {
+    token = cancelToken;
+    budget = totalBudget;
+    throw const VoiceApiException(VoiceErrorCategory.canceled);
+  }
+}
+
 class _Speech extends SpeechApi {
   _Speech() : super(Dio());
   VoiceRecording? received;
@@ -109,6 +159,11 @@ void main() {
       final first = container.read(voiceActivationProvider)!;
       await first.initialize();
       expect(first.templates, hasLength(3));
+      expect(
+        first.transcribeCancellable,
+        isNotNull,
+        reason: '生产装配必须注入可取消转写，停止才能中止在途请求',
+      );
       expect(devices.single.starts, 0, reason: '登录与加载模板不应打开麦克风');
       await first.setEnabled(true);
       container.invalidate(currentUserIdProvider);
@@ -214,5 +269,63 @@ void main() {
       isTrue,
       reason: '换网/切账号时两条语音链路必须一起漂移',
     );
+  });
+
+  test('转写/决策/改写注入都桥接取消并显式给出预算', () async {
+    final recording = VoiceRecording(
+      bytes: Uint8List.fromList([1, 2, 3]),
+      filename: 'voice.wav',
+      contentType: 'audio/wav',
+    );
+    final speech = _CancellingSpeech();
+    final transcribe = cancellableVoiceTranscribe(speech);
+    final signal = CancelSignal();
+    final text = await transcribe(recording, signal);
+    expect(text, '可取消转写');
+    expect(speech.token!.isCancelled, isFalse);
+    expect(
+      speech.budget,
+      SpeechApi.transcriptionBudget,
+      reason: '预算必须是明确参数，不能沿用默认 90/120 秒',
+    );
+
+    // 停止前先取消：桥接必须把信号变成已取消的网络令牌。
+    signal.cancel('用户停止');
+    await transcribe(recording, signal);
+    expect(speech.token!.isCancelled, isTrue);
+
+    final decideSignal = CancelSignal()..cancel('离页');
+    await expectLater(
+      cancellableVoiceDecide(_CancellingDecisionApi())(
+        const VoiceDecisionRequest(
+          sessionId: 's1',
+          utteranceId: 'u1',
+          baseRevision: 0,
+          draftText: '',
+          latestText: '改成四点',
+          allowedIntents: [VoiceIntent.append],
+        ),
+        decideSignal,
+      ),
+      throwsA(isA<VoiceApiException>()),
+    );
+
+    final editSignal = CancelSignal()..cancel('停止连续听写');
+    final editApi = _CancellingEditApi();
+    await expectLater(
+      cancellableVoiceDraftEdit(editApi)(
+        const VoiceDraftEditRequest(
+          sessionId: 's1',
+          utteranceId: 'e1',
+          baseRevision: 0,
+          originalText: '三点开会',
+          instruction: '改成四点',
+        ),
+        editSignal,
+      ),
+      throwsA(isA<VoiceApiException>()),
+    );
+    expect(editApi.token!.isCancelled, isTrue);
+    expect(editApi.budget, VoiceDraftEditApi.defaultBudget);
   });
 }

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:record/record.dart';
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_domain/spb_domain.dart';
 
 import 'voice_activation_diagnostics.dart';
@@ -127,12 +128,19 @@ class ContinuousCaptureConfig {
 
 /// 模板匹配与指令录音的本机生命周期。网络和持久化由 app 注入。
 /// 默认关闭，重启不自动打开麦克风；停止/登出令旧 ASR 结果失效。
+/// 可取消转写注入签名：装配层把 [CancelSignal] 桥到真实传输的取消令牌。
+typedef VoiceTranscribeCancellable = Future<String> Function(
+  VoiceRecording recording,
+  CancelSignal signal,
+);
+
 class VoiceActivationController extends ChangeNotifier {
   VoiceActivationController({
     required this.source,
     required this.loadTemplates,
     required this.saveTemplates,
     required this.transcribe,
+    this.transcribeCancellable,
     required this.onWake,
     this.foregroundOnly = false,
     this.loadAutoResume,
@@ -146,8 +154,19 @@ class VoiceActivationController extends ChangeNotifier {
   final PcmAudioSource source;
   final Future<String?> Function() loadTemplates;
   final Future<void> Function(String) saveTemplates;
+
+  /// 转写注入（V1 签名）。不接 [transcribeCancellable] 时行为与旧版完全一致：
+  /// 只能在结果回来时丢弃，无法中止在途请求。
   final Future<String> Function(VoiceRecording) transcribe;
+
+  /// 可取消版转写（可选）。装配层拿到取消信号后桥到真实 HTTP 取消令牌，
+  /// 让停止/切后台/设备抢占/离页/开始下一句能真正中止在途请求，而不是白等
+  /// 90/120 秒默认超时。未注入时回退到 [transcribe]。
+  final VoiceTranscribeCancellable? transcribeCancellable;
   final Future<void> Function() onWake;
+
+  /// 当前在途转写的取消信号；null 表示没有在途请求。
+  CancelSignal? _transcribeSignal;
 
   /// 连续听写的采集端点在装配时确定，不随单次命令变化。
   final ContinuousCaptureConfig continuousConfig;
@@ -1046,18 +1065,27 @@ class VoiceActivationController extends ChangeNotifier {
     final epoch = _epoch;
     phase = VoiceActivationPhase.transcribing;
     error = null;
+    // 新的一次请求：先把上一次（若还挂着）的取消信号收掉，避免两个信号并存。
+    _transcribeSignal?.cancel('开始新的转写');
+    final signal = CancelSignal();
+    _transcribeSignal = signal;
     _diagnosticEvent('开始指令转写');
     _notify();
     try {
-      final text = (await transcribe(
-        VoiceRecording(
-          bytes: audio,
-          filename: 'voice.wav',
-          contentType: 'audio/wav',
-        ),
-      )).trim();
+      final recording = VoiceRecording(
+        bytes: audio,
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+      );
+      final cancellable = transcribeCancellable;
+      final text =
+          (cancellable != null
+                  ? await cancellable(recording, signal)
+                  : await transcribe(recording))
+              .trim();
       if (_disposed || epoch != _epoch) return;
       if (text.isEmpty) throw const FormatException();
+      if (identical(_transcribeSignal, signal)) _transcribeSignal = null;
       transcript = text;
       transcriptRevision++;
       _retryAudio = null;
@@ -1066,6 +1094,7 @@ class VoiceActivationController extends ChangeNotifier {
       _notify();
     } catch (_) {
       // 音频留在有界内存中供重试，错误在语音面板内展示。
+      if (identical(_transcribeSignal, signal)) _transcribeSignal = null;
       if (_disposed || epoch != _epoch) return;
       error = '转写失败，请检查网络和服务端语音配置后重试，或取消录音';
       phase = VoiceActivationPhase.error;
@@ -1106,6 +1135,14 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   void cancelRecording() {
+    if (phase == VoiceActivationPhase.transcribing) {
+      // 转写中取消：先中止请求，再回到可继续听的相位。
+      _cancelTranscribe('用户取消本次语音');
+      _epoch++;
+      _retryAudio = null;
+      _returnToListening('录音已取消');
+      return;
+    }
     if (phase == VoiceActivationPhase.recording || canRetry) {
       _returnToListening('录音已取消');
     }
@@ -1160,6 +1197,7 @@ class VoiceActivationController extends ChangeNotifier {
     }
     _manualUsers++;
     _epoch++;
+    _cancelTranscribe('设备被手动录音占用，取消在途转写');
     transcript = null;
     _retryAudio = null;
     _resetAudio();
@@ -1186,6 +1224,18 @@ class VoiceActivationController extends ChangeNotifier {
     }
   }
 
+  /// 中止在途转写请求（停止、切后台、设备抢占、离页、离账号都走它）。
+  ///
+  /// 只发取消信号：结果是否迟到仍由 `_epoch` 判定，两者互补——信号让服务端
+  /// 请求尽快结束（不白等 90/120 秒），epoch 保证迟到的字节不会变成草稿。
+  void _cancelTranscribe([String? reason]) {
+    final signal = _transcribeSignal;
+    _transcribeSignal = null;
+    if (signal == null || signal.isCancelled) return;
+    _diagnosticEvent('取消在途转写');
+    signal.cancel(reason ?? '采集已结束');
+  }
+
   Future<void> _closeAudio() {
     _watchdog?.cancel();
     _watchdog = null;
@@ -1202,6 +1252,7 @@ class VoiceActivationController extends ChangeNotifier {
 
   Future<void> stop() async {
     _epoch++;
+    _cancelTranscribe('停止采集，取消在途转写');
     _enabled = false;
     _continuous = false;
     _continuousIdle = false;

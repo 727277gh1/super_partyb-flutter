@@ -689,4 +689,95 @@ void main() {
     await controller.setEnabled(true);
     expect(source.starts, 0);
   });
+
+  /// 在途转写：装配层注入可取消版回调时，控制器必须真的发出取消信号。
+  VoiceActivationController cancellableController(
+    List<CancelSignal> signals,
+    Completer<String> pending,
+  ) {
+    controller.dispose();
+    source = FakePcmSource();
+    final next = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => saved,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      transcribeCancellable: (recording, signal) {
+        signals.add(signal);
+        return pending.future;
+      },
+      onWake: () async {
+        wakes++;
+      },
+    );
+    return next;
+  }
+
+  Future<void> startTranscribing() async {
+    await wake();
+    source.feed(phrase());
+    source.feed(silence(65));
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.transcribing);
+  }
+
+  test('停止采集取消在途转写，迟到结果不生效', () async {
+    final signals = <CancelSignal>[];
+    final pending = Completer<String>();
+    controller = cancellableController(signals, pending);
+    await controller.initialize();
+    await startTranscribing();
+    expect(signals, hasLength(1));
+
+    await controller.setForeground(false);
+    expect(signals.single.isCancelled, isTrue, reason: '切后台必须中止请求');
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(source.active, isFalse);
+
+    // 迟到的转写不得回填草稿，也不得把相位拉回 review。
+    pending.complete('迟到的转写');
+    await flush();
+    expect(controller.transcript, isNull);
+    expect(controller.phase, VoiceActivationPhase.off);
+  });
+
+  test('设备被手动录音抢占同样取消在途转写', () async {
+    final signals = <CancelSignal>[];
+    final pending = Completer<String>();
+    controller = cancellableController(signals, pending);
+    await controller.initialize();
+    await startTranscribing();
+
+    await controller.pauseForManualRecording();
+    expect(signals.single.isCancelled, isTrue);
+    expect(controller.phase, VoiceActivationPhase.paused);
+    pending.complete('迟到的转写');
+    await flush();
+    expect(controller.transcript, isNull);
+  });
+
+  test('转写失败保留可重试音频：不重开麦克风、可原地重试', () async {
+    transcription = Completer<String>();
+    await wake();
+    source.feed(phrase());
+    source.feed(silence(65));
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.transcribing);
+    expect(uploads, hasLength(1));
+
+    transcription!.completeError(StateError('连接中断'));
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.error);
+    expect(controller.canRetry, isTrue);
+    expect(controller.error, contains('重试'), reason: '失败要说明可重试');
+
+    // 重试复用已保留的有界音频，不重新录音。
+    transcription = null;
+    await controller.retryTranscription();
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.review);
+    expect(controller.transcript, '识别出的指令');
+    expect(source.starts, 1, reason: '重试不得重开麦克风');
+    expect(uploads, hasLength(2));
+  });
 }

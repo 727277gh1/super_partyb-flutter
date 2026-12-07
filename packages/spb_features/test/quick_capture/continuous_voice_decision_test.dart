@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:spb_api/spb_api.dart';
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -73,10 +74,24 @@ class _FakeDecide {
   VoiceEvidence negated = VoiceEvidence.no;
   VoiceEvidence compound = VoiceEvidence.no;
   int calls = 0;
+  CancelSignal? lastSignal;
+
+  /// 非空时挂起决策，用于验证「离页/停止时取消在途请求」。
+  Completer<VoiceDecisionResponse>? hold;
+
+  Future<VoiceDecisionResponse> callCancellable(
+    VoiceDecisionRequest request,
+    CancelSignal signal,
+  ) {
+    lastSignal = signal;
+    return call(request);
+  }
 
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
     calls++;
     requests.add(request);
+    final held = hold;
+    if (held != null) return held.future;
     final failure = error;
     if (failure != null) throw failure;
     return _response(request);
@@ -146,12 +161,18 @@ void main() {
     addTearDown(voice.dispose);
   }
 
-  Widget build({String initialText = ''}) => MaterialApp(
+  Widget build({
+    String initialText = '',
+    bool cancellable = false,
+    String Function()? account,
+  }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
       dragDrop: _NoDrop(),
       voiceActivation: voice,
       voiceDecide: decide.call,
+      voiceDecideCancellable: cancellable ? decide.callCancellable : null,
+      submissionAccountId: account,
       initialText: initialText,
     ),
   );
@@ -344,6 +365,146 @@ void main() {
     expect(draftText(tester), '三点开会');
     expect(find.text('已撤销上一句语音追加'), findsWidgets);
     expect(submitEnabled(tester), isTrue);
+    await stopVoice(tester);
+  });
+
+  testWidgets('故障类别文案互不混同：未配置不诱导重说，超时可重说，取消只说明', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(initialText: '三点开会'));
+    await startContinuous(tester);
+
+    // 503 未配置：重说也没用，不能提示「请重新说一次」，也不能卡住提交。
+    decide.error = const VoiceApiException(VoiceErrorCategory.notConfigured);
+    await speak(tester, '改成四点');
+    expect(draftText(tester), '三点开会');
+    expect(find.textContaining('未配置'), findsWidgets);
+    expect(find.textContaining('重新说'), findsNothing, reason: '未配置不得诱导反复重说');
+    expect(find.textContaining('没听懂'), findsNothing);
+    expect(submitEnabled(tester), isTrue, reason: '配置类失败不该锁住提交');
+
+    // 超时：值得再说一次，如实说明超时，不混成 unknown。
+    decide.error = const VoiceApiException(VoiceErrorCategory.timeout);
+    await speak(tester, '改成四点');
+    expect(draftText(tester), '三点开会');
+    expect(find.textContaining('超时'), findsWidgets);
+    expect(find.textContaining('没听懂'), findsNothing, reason: '失败≠听不懂');
+    expect(submitEnabled(tester), isFalse, reason: '值得重说时保留恢复上下文');
+
+    // 取消（离页/宿主取消）：只说明已取消，不制造待重输问题。
+    decide.error = const VoiceApiException(VoiceErrorCategory.canceled);
+    await speak(tester, '改成四点');
+    expect(find.textContaining('已取消'), findsWidgets);
+    expect(find.textContaining('没听懂'), findsNothing);
+    expect(submitEnabled(tester), isTrue);
+
+    // 断网（非 VoiceApi 异常）：如实报失败，草稿不变。
+    decide.error = const NetworkError('连接中断');
+    await speak(tester, '改成四点');
+    expect(draftText(tester), '三点开会');
+    expect(find.textContaining('失败'), findsWidgets);
+    expect(find.textContaining('没听懂'), findsNothing);
+    await stopVoice(tester);
+  });
+
+  testWidgets('手动改稿让未完成的重输上下文失效并解除提交门控', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(build(initialText: '三点开会'));
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+    expect(submitEnabled(tester), isFalse);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('overlay-input')),
+      '三点开会（用户自己改好了）',
+    );
+    await tester.pump();
+
+    expect(draftText(tester), '三点开会（用户自己改好了）');
+    expect(find.text('没听懂这句，请重新说一次'), findsNothing);
+    expect(find.textContaining('已手动修改草稿'), findsOneWidget);
+    expect(submitEnabled(tester), isTrue, reason: '旧上下文已失效，不得继续卡住');
+    await stopVoice(tester);
+  });
+
+  testWidgets('停止连续听写不把未解决输入当作跳过：重开后仍可重说', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(build(initialText: '三点开会'));
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+    expect(submitEnabled(tester), isFalse);
+
+    // 用户只是关麦：问题不能被当成「已跳过」。
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pumpAndSettle();
+    expect(submitEnabled(tester), isFalse, reason: '关麦不等于跳过');
+    expect(find.textContaining('还没处理完'), findsOneWidget);
+
+    // 重新开麦后可以明确跳过，才解除门控。
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pumpAndSettle();
+    decide.intent = VoiceIntent.append;
+    await speak(tester, '跳过这句');
+    expect(submitEnabled(tester), isTrue);
+    expect(draftText(tester), '三点开会', reason: '跳过不改草稿');
+    await stopVoice(tester);
+  });
+
+  testWidgets('离页时取消在途决策，迟到的结果不落地', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(cancellable: true));
+    await startContinuous(tester);
+    decide.hold = Completer<VoiceDecisionResponse>();
+    voice
+      ..phase = VoiceActivationPhase.transcribing
+      ..notifyListeners();
+    await tester.pump();
+    await tester.pump();
+    _deliverTranscript(voice, '记得带电脑');
+    await tester.pump();
+    await tester.pump();
+    expect(decide.calls, 1);
+    final signal = decide.lastSignal;
+    expect(signal, isNotNull);
+
+    // 离页：取消在途请求。
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(signal!.isCancelled, isTrue, reason: '离页必须中止在途请求');
+    expect(signal.reason, contains('关闭'));
+
+    // 迟到结果回来：草稿没有任何变化。
+    decide.hold!.complete(decide._response(decide.requests.single));
+    await tester.pumpAndSettle();
+    expect(decide.calls, 1);
+    unawaited(voice.stop());
+  });
+
+  testWidgets('切账号丢弃上一账号未完成的恢复上下文', (tester) async {
+    createVoice();
+    var account = 'user-a';
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(build(initialText: '三点开会', account: () => account));
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+    expect(submitEnabled(tester), isFalse, reason: 'A 账号的未完成输入还在');
+
+    account = 'user-b';
+    decide.intent = VoiceIntent.append;
+    await speak(tester, '第二句');
+
+    expect(draftText(tester), '三点开会', reason: '上一账号的未完成输入不跨账号执行');
+    expect(find.textContaining('账号已切换'), findsWidgets);
+    expect(decide.calls, 1, reason: '切账号那一刻的这一句按作废处理，不跨账号送模型');
+    expect(submitEnabled(tester), isTrue, reason: '新账号不带上一账号的门控');
+
+    // 切账号会停采集且不自动重开麦；用户重新开麦后同一账号内句子恢复正常。
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pumpAndSettle();
+    await speak(tester, '第三句');
+    expect(draftText(tester), '三点开会\n第三句');
+    expect(decide.calls, 2);
     await stopVoice(tester);
   });
 }
