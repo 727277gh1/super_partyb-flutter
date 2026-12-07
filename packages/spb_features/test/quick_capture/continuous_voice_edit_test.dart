@@ -1,24 +1,22 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:spb_api/spb_api.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 
-/// 修改/重录意图在本切片的边界（§6.124 §7）。
+/// 语音修改、撤销与重录的页面用例（§6.124 §7）。
 ///
-/// 本切片只交付「暂存 + unknown 后的自动重输」：识别为 edit/rerecord 的句子
-/// 暂不执行，草稿保持原样，改为要求用户完整重说。真正接通改写、撤销与重录
-/// 替换属于后续切片，届时这些断言会被替换成执行结果与 diff 的断言。
-///
-/// 守的是三条：
-/// 1. 修改指令绝不进入正文；
-/// 2. 需要澄清的修改同样不执行、不自动改写；
-/// 3. 重录意图不会替换正文，也不构成任何发送行为。
+/// 守的是四条：
+/// 1. 明确的修改直接执行改写：指令不入正文，`original_text` 只含最后有效草稿；
+/// 2. 歧义/复合修改不执行，改为要求完整重述；
+/// 3. 改写失败保留原稿与可重试要求，重试成功才解除提交门控；
+/// 4. 重录只替换明确目标，失败不删除原稿，也不构成发送授权。
 class _FakeSource implements PcmAudioSource {
   StreamController<Uint8List>? stream;
   int starts = 0;
@@ -70,9 +68,11 @@ class _FakeDecide {
   VoiceIntent intent = VoiceIntent.edit;
   bool requiresClarification = false;
   int calls = 0;
+  final requests = <VoiceDecisionRequest>[];
 
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
     calls++;
+    requests.add(request);
     return _decision(
       request,
       top: intent,
@@ -217,20 +217,32 @@ void main() {
           .onPressed !=
       null;
 
-  testWidgets('改写意图暂不执行：指令不入正文，也不调用改写', (tester) async {
+  testWidgets('明确的修改直接执行改写：指令不入正文，diff 可见可撤销', (tester) async {
     createVoice();
     await tester.pumpWidget(build());
     await startContinuous(tester);
     await speak(tester, '改成四点');
 
-    expect(draftText(tester), '明天下午三点开会。', reason: '修改指令不能先进正文');
-    expect(edit.calls, 0, reason: '本切片尚未接通改写');
-    expect(find.textContaining('目前还不能执行'), findsOneWidget);
-    expect(submitEnabled(tester), isFalse);
+    expect(edit.calls, 1, reason: '明确修改不再要求点击候选');
+    expect(edit.requests.single.instruction, '改成四点');
+    expect(
+      edit.requests.single.originalText,
+      '明天下午三点开会。',
+      reason: 'original_text 只能是最后有效草稿，不含指令本身',
+    );
+    expect(draftText(tester), '明天下午四点开会。');
+    expect(draftText(tester), isNot(contains('改成四点')));
+    expect(find.text('改写差异：三点 → 四点'), findsOneWidget);
+    expect(submit.calls, isEmpty, reason: '改写不构成发送授权');
+
+    await tester.tap(find.byKey(const ValueKey('overlay-voice-edit-undo')));
+    await tester.pump();
+    expect(draftText(tester), '明天下午三点开会。');
+    expect(find.text('改写差异：三点 → 四点'), findsNothing);
     await stopVoice(tester);
   });
 
-  testWidgets('需要澄清的修改不自动改写，草稿保持原样', (tester) async {
+  testWidgets('歧义/复合修改不执行，要求完整重述', (tester) async {
     createVoice();
     decide.requiresClarification = true;
     await tester.pumpWidget(build());
@@ -240,19 +252,66 @@ void main() {
     expect(edit.calls, 0, reason: '歧义修改不得自动改写');
     expect(draftText(tester), '明天下午三点开会。');
     expect(find.textContaining('完整说一次'), findsOneWidget);
+    expect(submitEnabled(tester), isFalse, reason: '未重述前不能提交');
     await stopVoice(tester);
   });
 
-  testWidgets('重录意图不替换正文，也不构成发送授权', (tester) async {
+  testWidgets('改写失败保留原稿与重试入口，重试成功才解除门控', (tester) async {
     createVoice();
-    decide.intent = VoiceIntent.rerecord;
+    edit.error = const VoiceApiException(VoiceErrorCategory.timeout);
     await tester.pumpWidget(build());
     await startContinuous(tester);
-    await speak(tester, '下午三点整');
+    await speak(tester, '改成四点');
+
+    expect(draftText(tester), '明天下午三点开会。', reason: '失败不得改动草稿');
+    expect(
+      find.byKey(const ValueKey('overlay-voice-edit-retry')),
+      findsOneWidget,
+    );
+    expect(submitEnabled(tester), isFalse, reason: '改写要求未完成时不得发送旧稿');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(submit.calls, isEmpty);
+
+    edit.error = null;
+    await tester.tap(find.byKey(const ValueKey('overlay-voice-edit-retry')));
+    await tester.pumpAndSettle();
+    expect(draftText(tester), '明天下午四点开会。');
+    expect(find.text('改写差异：三点 → 四点'), findsOneWidget);
+    expect(submitEnabled(tester), isTrue, reason: '改写落地后恢复提交资格');
+    await stopVoice(tester);
+  });
+
+  testWidgets('重录只替换明确目标，失败不删除原稿', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    decide.intent = VoiceIntent.append;
+    await speak(tester, '记得带电脑');
+    expect(draftText(tester), '明天下午三点开会。\n记得带电脑');
+
+    decide.intent = VoiceIntent.rerecord;
+    await speak(tester, '重录');
+    expect(draftText(tester), '明天下午三点开会。\n记得带电脑');
+    expect(find.textContaining('请重说要替换的内容'), findsOneWidget);
+    expect(submitEnabled(tester), isFalse, reason: '等待重录时不能发送旧稿');
+
+    await speak(tester, '记得带笔记本');
+    expect(draftText(tester), '明天下午三点开会。\n记得带笔记本');
+    expect(decide.calls, 2, reason: '替换文本不再请求决策');
+    expect(submit.calls, isEmpty, reason: '重录不触发发送');
+    await stopVoice(tester);
+  });
+
+  testWidgets('没有可替换目标时重录不猜，草稿保持原样', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    decide.intent = VoiceIntent.rerecord;
+    await speak(tester, '重录');
 
     expect(draftText(tester), '明天下午三点开会。');
-    expect(submit.calls, isEmpty);
-    expect(find.textContaining('目前还不能执行'), findsOneWidget);
+    expect(find.textContaining('请重说要替换的内容'), findsNothing);
     await stopVoice(tester);
   });
 }

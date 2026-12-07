@@ -221,4 +221,57 @@ void main() {
     expect(session.applyRerecord(plan, '明天下午四点开会。'), isTrue);
     expect(voice.text, '明天下午四点开会。');
   });
+
+  test('重录失败不删除原稿：空文本与过期快照都拒绝', () {
+    voice.start();
+    final token = voice.beginUtterance()!;
+    voice.applyTranscript(token, '明天下午三点开会。');
+    final plan = session.planRerecord();
+    expect(plan.requiresClarification, isFalse);
+
+    expect(session.applyRerecord(plan, '   '), isFalse, reason: '空文本不得删掉原句');
+    expect(voice.text, '明天下午三点开会。');
+
+    voice.setText('明天下午三点开会，记得带电脑。');
+    expect(session.applyRerecord(plan, '下午四点'), isFalse, reason: '过期快照不得覆盖');
+    expect(voice.text, '明天下午三点开会，记得带电脑。');
+  });
+
+  test('撤销只作用于最近一次改写，重复撤销返回 false', () {
+    voice.start();
+    final token = voice.beginUtterance()!;
+    voice.applyTranscript(token, '明天下午三点开会。');
+    final first = session.begin(
+      sessionId: 's1',
+      utteranceId: 'u2',
+      instruction: '改成四点',
+    )!;
+    expect(
+      session.apply(
+        _edit(baseRevision: first.baseRevision, result: '明天下午四点开会。'),
+      ),
+      VoiceEditOutcome.applied,
+    );
+
+    final second = session.begin(
+      sessionId: 's1',
+      utteranceId: 'u3',
+      instruction: '再加一句',
+    )!;
+    expect(
+      session.apply(
+        _edit(
+          baseRevision: second.baseRevision,
+          result: '明天下午四点开会。记得带电脑。',
+          utteranceId: 'u3',
+        ),
+      ),
+      VoiceEditOutcome.applied,
+    );
+
+    expect(session.undoLastEdit(), isTrue);
+    expect(voice.text, '明天下午四点开会。');
+    expect(session.undoLastEdit(), isFalse, reason: '一次改写只能撤销一次');
+    expect(voice.text, '明天下午四点开会。');
+  });
 }

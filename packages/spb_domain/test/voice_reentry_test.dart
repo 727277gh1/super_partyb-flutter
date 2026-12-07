@@ -190,6 +190,52 @@ void main() {
       expect(problem.failure, 'timeout');
     });
 
+    test('明确跳过只关闭当前问题：不删正文、不撤销已生效操作', () {
+      final voice = ContinuousVoiceSession(initialText: '三点开会')..start();
+      final token = _speak(voice);
+      voice.stageTranscript(token, '改成四点');
+      voice.releaseStaged();
+      final reentry = VoiceReentrySession();
+      reentry.begin(
+        utteranceId: token.utteranceId,
+        baseRevision: token.baseRevision,
+        originalText: '改成四点',
+        reason: VoiceReentryReason.unknown,
+      );
+      expect(reentry.hasUnresolved, isTrue);
+
+      expect(reentry.skip(), isTrue);
+      expect(reentry.hasUnresolved, isFalse);
+      expect(reentry.problem, isNull);
+      expect(voice.text, '三点开会', reason: '跳过不删、不改正文');
+      expect(voice.revision, 0, reason: '跳过不是草稿操作');
+    });
+
+    test('重录待说明与失败重说：上下文可替换、不累积', () {
+      final reentry = VoiceReentrySession();
+      reentry.begin(
+        utteranceId: 'u1',
+        baseRevision: 0,
+        originalText: '记得带电脑',
+        reason: VoiceReentryReason.rerecordPending,
+        intent: VoiceIntent.rerecord,
+      );
+      expect(reentry.problem!.reason, VoiceReentryReason.rerecordPending);
+      expect(reentry.problem!.originalText, '记得带电脑');
+
+      // 改写失败后重说成功：同一个问题被替换并以新句子结束。
+      final failed = reentry.begin(
+        utteranceId: 'u2',
+        baseRevision: 0,
+        originalText: '改成四点',
+        reason: VoiceReentryReason.serviceFailure,
+        failure: 'timeout',
+      );
+      expect(failed.attempts, 2, reason: '只保留一个当前问题');
+      expect(reentry.accept(), isTrue);
+      expect(reentry.hasUnresolved, isFalse);
+    });
+
     test('清空上下文不触碰草稿', () {
       final voice = ContinuousVoiceSession(initialText: '三点开会')..start();
       final reentry = VoiceReentrySession();

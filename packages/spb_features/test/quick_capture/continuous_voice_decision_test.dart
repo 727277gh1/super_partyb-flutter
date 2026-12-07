@@ -294,4 +294,56 @@ void main() {
     expect(decide.calls, 1, reason: '重复结果不能再发起决策');
     await stopVoice(tester);
   });
+
+  testWidgets('明确跳过只清除当前问题：草稿不变、不再请求决策', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(build(initialText: '三点开会'));
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+    expect(decide.calls, 1);
+    expect(submitEnabled(tester), isFalse);
+
+    await speak(tester, '跳过这句');
+
+    expect(draftText(tester), '三点开会', reason: '跳过不删已生效正文');
+    expect(draftText(tester), isNot(contains('跳过这句')));
+    expect(find.text('没听懂这句，请重新说一次'), findsNothing, reason: '问题已关闭');
+    expect(find.text('已跳过这句，草稿未变'), findsOneWidget);
+    expect(decide.calls, 1, reason: '控制短语不进入决策');
+    expect(submitEnabled(tester), isTrue);
+    await stopVoice(tester);
+  });
+
+  testWidgets('疑问/否定的跳过表达不误执行，按普通听写处理', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(build(initialText: '三点开会'));
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+
+    decide.intent = VoiceIntent.append;
+    await speak(tester, '跳过这句吗？');
+    expect(decide.calls, 2, reason: '疑问句不是下令');
+    expect(draftText(tester), '三点开会\n跳过这句吗？');
+    expect(find.text('已跳过这句，草稿未变'), findsNothing);
+    await stopVoice(tester);
+  });
+
+  testWidgets('语音撤销：只回退最近一次语音追加，不阻塞后续提交', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(initialText: '三点开会'));
+    await startContinuous(tester);
+    decide.intent = VoiceIntent.append;
+    await speak(tester, '记得带电脑');
+    expect(draftText(tester), '三点开会\n记得带电脑');
+
+    decide.intent = VoiceIntent.undo;
+    await speak(tester, '撤销');
+
+    expect(draftText(tester), '三点开会');
+    expect(find.text('已撤销上一句语音追加'), findsWidgets);
+    expect(submitEnabled(tester), isTrue);
+    await stopVoice(tester);
+  });
 }

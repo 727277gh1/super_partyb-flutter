@@ -174,6 +174,77 @@ VoiceCommandMatch matchVoiceCommand(String raw) {
   return VoiceCommandMatch._(command: hit, normalized: normalized);
 }
 
+/// 重输流程里的控制短语（**不属于**命令模式闭集）。
+///
+/// ## 为什么单独一套规则
+///
+/// 「跳过这句」只在**已经存在一个待恢复问题**时才有效（由页面判定），因此
+/// 它不能搭 `voiceCommandAliases` 的车：那条闭集只用于用户显式进入的一次性
+/// 命令模式，若归入其中，普通听写里的「跳过这句」也会被当成命令。
+///
+/// ## 为何仍要求整句精确相等
+///
+/// 免手时用户看不到结果，误执行「跳过」= 让已说出口的内容默默丢失。所以只
+/// 收整句恰好是别名的情形，并额外排除：
+/// - 疑问（句末问号、`吗`/`呢`结尾）：用户在问「可以跳过吗」，不是下令；
+/// - 否定（`不`/`别`/`没`/`匆`）：那是拒绝跳过；
+/// - 引用（整句被引号包住）：那是让别人说或读出来的内容；
+/// - 额外正文：「跳过这句然后打开设置」是复合请求，不执行其中任何一项。
+enum VoiceReentryControl {
+  /// 明确跳过当前待恢复问题：不动草稿，也不授权发送。
+  skip,
+}
+
+/// 每条控制短语的规范说法（**规范化后**的整句别名）。
+const Map<VoiceReentryControl, List<String>> voiceReentryControlAliases = {
+  VoiceReentryControl.skip: ['跳过这句', '跳过这段', '这句跳过', '跳过吧', '跳过'],
+};
+
+/// 否定/条件否定标记：出现任一即不当作控制短语。
+const List<String> _negationMarkers = ['不', '别', '没', '勿'];
+
+/// 疑问结尾：`跳过这句吗` 是在提问，不是下令。
+const List<String> _questionSuffixes = ['吗', '呢'];
+
+/// 整句引用包裹符号对。
+const List<List<String>> _quotePairs = [
+  ['“', '”'],
+  ['"', '"'],
+  ['「', '」'],
+  ['『', '』'],
+  ['‘', '’'],
+];
+
+/// 一条识别文本是否是在说「跳过这句」。
+///
+/// 返回 true 仅当整句恰好是控制短语别名，且不是疑问、否定或引用；调用方
+/// 还需先确认当前确实存在待恢复问题（否则它只是普通听写）。
+bool matchVoiceReentryControl(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return false;
+  for (final pair in _quotePairs) {
+    if (trimmed.length > pair[0].length + pair[1].length &&
+        trimmed.startsWith(pair[0]) &&
+        trimmed.endsWith(pair[1])) {
+      return false;
+    }
+  }
+  if (trimmed.endsWith('？') || trimmed.endsWith('?')) return false;
+  final normalized = normalizeVoiceText(trimmed);
+  if (normalized.isEmpty || normalized.length > _maxCommandLength) {
+    return false;
+  }
+  for (final suffix in _questionSuffixes) {
+    if (normalized.endsWith(suffix)) return false;
+  }
+  for (final marker in _negationMarkers) {
+    if (normalized.contains(marker)) return false;
+  }
+  return voiceReentryControlAliases.values
+      .expand((aliases) => aliases)
+      .any((alias) => alias == normalized);
+}
+
 /// 宿主 → 快速输入页的「请开始一条语音命令」请求。
 ///
 /// ## 为什么要一个对象，而不是让宿主直接调控制器

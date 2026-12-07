@@ -24,6 +24,9 @@ enum VoiceReentryReason {
   /// 当前切片还没接通的会改动草稿的动作（修改/撤销/重录/发送）。
   unsupported,
 
+  /// 已识别为重录，正在等用户重说要替换的内容。
+  rerecordPending,
+
   /// 决策服务失败（超时、未配置、非法输出、取消）。
   serviceFailure,
 }
@@ -108,6 +111,13 @@ class VoiceReentrySession {
 
   /// 重说被接受（已作为明确动作落地）：结束本次重输。
   bool accept() {
+    if (_problem == null) return false;
+    _problem = null;
+    return true;
+  }
+
+  /// 用户明确跳过：只放弃当前问题，不动草稿、不撤销已生效操作、不授权发送。
+  bool skip() {
     if (_problem == null) return false;
     _problem = null;
     return true;

@@ -95,4 +95,67 @@ void main() {
       }
     });
   });
+
+  group('重输控制短语（跳过这句）', () {
+    test('整句规范说法与别名命中跳过', () {
+      for (final text in ['跳过这句', '跳过这句。', '跳过这段', '这句跳过', '跳过吧', '请跳过这句']) {
+        expect(
+          matchVoiceReentryControl(text),
+          isTrue,
+          reason: '「$text」应识别为跳过当前问题',
+        );
+      }
+    });
+
+    test('疑问不算下令', () {
+      for (final text in ['跳过这句吗？', '跳过这句吗', '跳过？', '能不能跳过这句？']) {
+        expect(
+          matchVoiceReentryControl(text),
+          isFalse,
+          reason: '「$text」是在提问，不能直接跳过',
+        );
+      }
+    });
+
+    test('否定不误执行', () {
+      for (final text in ['不要跳过这句', '别跳过', '不跳过这句', '没说要跳过这句']) {
+        expect(
+          matchVoiceReentryControl(text),
+          isFalse,
+          reason: '「$text」是否定，不是跳过',
+        );
+      }
+    });
+
+    test('引用与复合句都不算控制', () {
+      for (final text in [
+        '“跳过这句”',
+        '"跳过这句"',
+        '「跳过这句」',
+        '跳过这句然后打开设置',
+        '他说跳过这句',
+        '跳过刚才那个会议',
+      ]) {
+        expect(
+          matchVoiceReentryControl(text),
+          isFalse,
+          reason: '「$text」不应触发跳过',
+        );
+      }
+    });
+
+    test('别名是规范化整句，且与命令闭集不相交', () {
+      final commandAliases = voiceCommandAliases.values
+          .expand((v) => v)
+          .toSet();
+      for (final alias in voiceReentryControlAliases.values.expand((v) => v)) {
+        expect(normalizeVoiceText(alias), alias, reason: '别名「$alias」未规范化');
+        expect(
+          commandAliases.contains(alias),
+          isFalse,
+          reason: '「$alias」不应同时属于命令模式闭集',
+        );
+      }
+    });
+  });
 }
