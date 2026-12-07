@@ -147,6 +147,28 @@ void main() {
     expect(controller.continuousMode, isTrue);
   });
 
+  test('唤醒录音已收句待处理时开启连续模式：并入结果，不重开采集流', () async {
+    await controller.startVoiceCommand();
+    final startsBefore = source.starts;
+    final stopsBefore = source.stops;
+
+    feed(speech(20));
+    feed(List.generate(60, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.review);
+
+    await controller.startContinuousListening();
+    expect(controller.continuousMode, isTrue);
+    expect(controller.phase, VoiceActivationPhase.review);
+    expect(source.starts, startsBefore);
+    expect(source.stops, stopsBefore);
+
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(controller.continuousMode, isTrue);
+  });
+
   test('同一会话两句话只开一次采集流，顺序回填且需消费后才继续', () async {
     await controller.startContinuousListening();
     expect(source.starts, 1);

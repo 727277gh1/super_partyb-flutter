@@ -425,15 +425,18 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     widget.fillMode?.addListener(_onFillChanged);
     widget.voiceActivation?.addListener(_onVoiceChanged);
     widget.commandIntent?.addListener(_onCommandIntent);
-    _onVoiceChanged();
     if (widget.handsFree && widget.autoStartVoice) {
       // 首帧后开麦：initState 内开麦会让首帧渲染与采集启动互相等待。
+      //
+      // 必须先注册自动开麦，再处理可能已经到达的转写：否则 `_onVoiceChanged`
+      // 会把唤醒那一句按一次性命令追加，错开连续会话的决策与版本绑定。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || _busy || _continuousActive) return;
         if (widget.voiceActivation == null) return;
         unawaited(_startContinuousMode());
       });
     }
+    _onVoiceChanged();
     if ((widget.commandIntent?.pending ?? false)) {
       // 快捷入口可能比页面早到（冷启动、后台挂起后回前台）。放到首帧后执行：
       // `_startCommandMode` 会 setState，且在 initState 内开麦会让首帧渲染
@@ -928,14 +931,33 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     if (_continuousActive) return;
     if (_commandMode) _exitCommandMode();
     final session = _continuousSession..start();
+    // 唤醒极快时，转写结果可能先于页面挂载到达。这里先为它登记 utterance，
+    // 后续 `_onVoiceChanged` 才能按连续会话决策/暂存；不能拖到通用监听里做，
+    // 否则迟到的重复转写也会被当成本轮新输入再次追加。
+    final pendingText = voice.transcript;
+    if (session.canListen &&
+        pendingText != null &&
+        pendingText.isNotEmpty &&
+        (voice.phase == VoiceActivationPhase.transcribing ||
+            voice.phase == VoiceActivationPhase.review)) {
+      session.beginUtterance();
+    }
     _focusNode.unfocus();
     setState(() => _hint = null);
     await voice.startContinuousListening();
-    if (!mounted) return;
+    if (!mounted) {
+      // 页面在开麦期间被关掉：此时 `_continuousActive` 还没来得及变 true，
+      // 页面 dispose 的停止逻辑会提前返回。这里补一次停止，避免采集与看门狗
+      // 在页面已经不存在后继续运行。
+      if (voice.continuousMode) await voice.stopContinuous();
+      return;
+    }
     const started = {
       VoiceActivationPhase.starting,
       VoiceActivationPhase.listening,
       VoiceActivationPhase.recording,
+      VoiceActivationPhase.transcribing,
+      VoiceActivationPhase.review,
     };
     if (!voice.continuousMode || !started.contains(voice.phase)) {
       session.stop();

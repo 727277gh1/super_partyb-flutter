@@ -527,7 +527,12 @@ class VoiceActivationController extends ChangeNotifier {
     // 唤醒词刚把相位切到 recording 时，页面才挂载并请求连续模式。此时关麦重开
     // 会丢掉用户唤醒后已经说的话，也让页面判定「无法开始」。直接把这段录音
     // 并入连续会话：本轮照常收句转写，acknowledge 后在同一流上继续听。
-    if (phase == VoiceActivationPhase.recording) {
+    //
+    // transcribing / review 同理：录音已收句，只差结果或结果已到。此时重开会把
+    // 正在处理的这一句挤出会话；并入后由页面按连续会话消费该结果。
+    if (phase == VoiceActivationPhase.recording ||
+        phase == VoiceActivationPhase.transcribing ||
+        phase == VoiceActivationPhase.review) {
       _continuous = true;
       _continuousIdle = false;
       _leaseLossReason = null;
@@ -1300,6 +1305,10 @@ class VoiceActivationController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    // 停止采集是异步的（要串行关设备）；看门狗必须同步取消，否则宿主在
+    // 同一个测试/生命周期里销毁控制器后仍会留下 pending timer。
+    _watchdog?.cancel();
+    _watchdog = null;
     _diagnosticsTimer?.cancel();
     diagnostics.dispose();
     unawaited(stop().then((_) => _device(source.dispose)));

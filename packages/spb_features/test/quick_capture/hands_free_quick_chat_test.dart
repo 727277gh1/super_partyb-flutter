@@ -170,6 +170,11 @@ void main() {
     expect(find.byKey(const ValueKey('overlay-voice-command')), findsNothing);
     expect(voice.continuousMode, isTrue, reason: '进入免手页应自动开始连续听写');
     expect(draftText(tester), '明天下午三点开会');
+
+    // 页面卸载会异步停采集；先把设备关闭排空，避免看门狗计时器留到测试结束。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await voice.stopContinuous();
+    await tester.pumpAndSettle();
   });
 
   testWidgets('唤醒录音已在采集中时进入免手页：并入本句而不是报无法开始', (tester) async {
@@ -187,6 +192,24 @@ void main() {
     expect(source.starts, 1, reason: '不得关麦重开，否则丢掉唤醒后已说的话');
     expect(find.textContaining('无法开始连续听写'), findsNothing);
     expect(find.byKey(const ValueKey('hands-free-status')), findsOneWidget);
+  });
+
+  testWidgets('结果先到、页面后挂载：并入 review 结果并按连续会话处理', (tester) async {
+    createVoice();
+    // 模拟唤醒路径的极端时序：ASR 已回到 review，页面还没挂载。
+    voice
+      ..phase = VoiceActivationPhase.review
+      ..transcript = '明天下午三点开会'
+      ..transcriptRevision = 1
+      ..notifyListeners();
+
+    await tester.pumpWidget(build(autoStartVoice: true));
+    await tester.pumpAndSettle();
+
+    expect(voice.continuousMode, isTrue);
+    expect(decide.calls, 1, reason: '预到的结果也要走决策，不能被丢掉');
+    expect(voice.transcript, isNull, reason: '结果必须被消费，否则同一句会反复出现');
+    expect(find.textContaining('无法开始连续听写'), findsNothing);
   });
 
   testWidgets('Jev 返回 cancel 时结束语音交互并保留草稿', (tester) async {
