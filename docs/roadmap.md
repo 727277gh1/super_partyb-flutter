@@ -22,6 +22,10 @@
 
 ### M1+：功能实现（**大部分已完成**）
 
+- [ ] 连续语音交互：会话状态、自动续录、草稿版本、暂停/撤销与两端装配，先使用现有 SpeechApi，不自动发送；任务 V0/V1 见[语音实施计划](voice-interaction-implementation-plan.md)。
+- [ ] 语音意图与改写：复用后端 Jev 和统一 LLM 配置，新增无副作用契约后接入客户端；V2/V3 的语音发送需独立门控、去重与校准，见[§6.123](design-decisions/voice-interaction-decision.md)。
+- [ ] 音频与说话人优化：对照现有 Whisper `vad_filter=true`，评估独立 VAD 和服务端声纹 shadow 模式；A1/A2 未实施，不阻塞连续草稿交互，见[语音实施计划](voice-interaction-implementation-plan.md)。
+
 - [x] 工作概览首页：桌面和移动端按[低保真交互原型](prototypes/work-overview/README.md)接入待确认、任务与交付物的实际接口，见 [§6.120](design-decisions/architecture.md)。
 - [ ] 工作概览真人验收：在桌面和手机各计时查找待确认事项、异常任务和交付物预览。
 - [x] 普通对话附件上传（Android/桌面共享输入栏），Android 系统分享与选中文字快速对话、发送后返回来源；本地实现与自动化验证，平台范围及真机验收见 [§6.113](design-decisions/chat.md)。尚未发布。
