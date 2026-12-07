@@ -11,6 +11,7 @@ import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 import 'package:spb_ui/spb_ui.dart';
 
+import '../chat/agent_media_preview.dart';
 import '../settings/voice_activation_card.dart';
 import 'voice_command.dart';
 
@@ -154,6 +155,11 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.submissionActive,
     this.voiceSendSettings,
     this.voiceprintEvidence,
+    this.handsFreeTtsEnabled = false,
+    this.onHandsFreeTtsChanged,
+    this.createVoiceReply,
+    this.loadVoiceReplyMedia,
+    this.createVoiceReplyPlayer,
   });
 
   /// 桌面端可选的“生成并填入”能力；移动端不装配。
@@ -225,6 +231,19 @@ class OverlayQuickCapturePage extends StatefulWidget {
 
   /// 声纹过滤证据；未接入时返回未知，绝不伪造 matched。
   final VoiceprintEvidence Function()? voiceprintEvidence;
+
+  /// 免手页发送后是否自动播放该群回复的 TTS 语音。
+  final bool handsFreeTtsEnabled;
+
+  /// 切换自动播报偏好；null 表示宿主不提供持久化入口。
+  final ValueChanged<bool>? onHandsFreeTtsChanged;
+
+  /// 每次自动播报创建一个等待器；null 表示宿主没有接入回复语音。
+  final QuickCaptureVoiceReply Function()? createVoiceReply;
+
+  /// 播放 TTS 文件所需的鉴权下载与播放器工厂。
+  final LoadAgentMedia? loadVoiceReplyMedia;
+  final MediaPlaybackFactory? createVoiceReplyPlayer;
 
   /// 拖拽能力（移动端注入 [NoopDragDropCapability]）。
   ///
@@ -387,12 +406,26 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   bool _editBusy = false;
   int _editSeq = 0;
 
+  /// 免手页自动播报：偏好、等待器与已取到的语音分段。
+  late bool _ttsEnabled;
+  QuickCaptureVoiceReply? _voiceReply;
+  List<AgentFileItem> _voiceReplyAudio = const [];
+  bool _voiceReplyLoading = false;
+  String? _voiceReplyHint;
+
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
   CancelSignal? _decideSignal;
   CancelSignal? _editSignal;
 
   /// 本页当前绑定的账号（首次事件时初始化）；变化即视为切账号/换会话。
   String? _accountScope;
+
+  /// 正在等待控制器进入连续模式。
+  ///
+  /// 开麦期间控制器会先通知一次 `off/continuous=false`，页面不能把这当成
+  /// 「外部结束了连续听写」而撤掉刚开启的会话；只有本页主动等待结束后，
+  /// `!continuousMode && phase == off` 才表示会话真的被外部结束。
+  bool _continuousStarting = false;
 
   /// 决策请求的会话关联 ID（同一页面实例稳定；仅用于关联，不是凭证）。
   late String _voiceSessionId;
@@ -405,6 +438,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   @override
   void initState() {
     super.initState();
+    _ttsEnabled = widget.handsFreeTtsEnabled;
     _controller.text = widget.initialText;
     _continuousSession = ContinuousVoiceSession(
       initialText: widget.initialText,
@@ -455,6 +489,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   @override
   void didUpdateWidget(covariant OverlayQuickCapturePage oldWidget) {
+    if (oldWidget.handsFreeTtsEnabled != widget.handsFreeTtsEnabled) {
+      _ttsEnabled = widget.handsFreeTtsEnabled;
+    }
     super.didUpdateWidget(oldWidget);
     if (oldWidget.fillController != widget.fillController) {
       oldWidget.fillController?.removeListener(_onFillChanged);
@@ -635,7 +672,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     }
     if (voice.continuousIdle && !session.isProcessing) {
       session.pauseForIdle();
-    } else if (!voice.continuousMode &&
+    } else if (!_continuousStarting &&
+        !voice.continuousMode &&
         voice.phase == VoiceActivationPhase.off &&
         session.canListen) {
       session.stop();
@@ -944,7 +982,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     }
     _focusNode.unfocus();
     setState(() => _hint = null);
-    await voice.startContinuousListening();
+    _continuousStarting = true;
+    try {
+      await voice.startContinuousListening();
+    } finally {
+      _continuousStarting = false;
+    }
     if (!mounted) {
       // 页面在开麦期间被关掉：此时 `_continuousActive` 还没来得及变 true，
       // 页面 dispose 的停止逻辑会提前返回。这里补一次停止，避免采集与看门狗
@@ -1657,6 +1700,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     widget.fillController?.removeListener(_onFillChanged);
     widget.fillMode?.removeListener(_onFillChanged);
     if (_fillBusy) widget.fillController?.cancel();
+    _voiceReply?.dispose();
+    _voiceReply = null;
     widget.voiceActivation?.removeListener(_onVoiceChanged);
     _controller
       ..removeListener(_onTextChanged)
@@ -1806,6 +1851,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         requiresAllAttachments: automatic,
       );
     }
+    final requestId = attempt?.requestId;
 
     if (_continuousActive) {
       // 认领后立刻暂停下一句采集，避免提交事务与下一条语音互相改写草稿。
@@ -1922,6 +1968,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
           });
           return;
         }
+        if (widget.handsFree &&
+            _ttsEnabled &&
+            requestId != null &&
+            widget.createVoiceReply != null) {
+          // 免手页开启自动播报时不立刻关窗：等同一请求的回复语音落库后播放。
+          _startVoiceReply(input: text, requestId: requestId);
+          return;
+        }
         if (!result.hasFailedUploads &&
             !(widget.voiceActivation?.busy ?? false) &&
             widget.voiceActivation?.transcript == null) {
@@ -1945,6 +1999,102 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         _hint = Hint('提交失败：${e.message}', HintKind.error);
       });
     }
+  }
+
+  void _startVoiceReply({required String input, required String requestId}) {
+    final factory = widget.createVoiceReply;
+    if (factory == null) return;
+    final previous = _voiceReply;
+    previous?.dispose();
+    final reply = factory();
+    setState(() {
+      _voiceReply = reply;
+      _voiceReplyAudio = const [];
+      _voiceReplyLoading = true;
+      _voiceReplyHint = '已发送，等待语音回复…';
+    });
+    unawaited(() async {
+      try {
+        final result = await reply.run(
+          input: input,
+          clientRequestId: requestId,
+          onProgress: (status) {
+            if (!mounted || !identical(_voiceReply, reply)) return;
+            setState(() => _voiceReplyHint = status);
+          },
+        );
+        if (!mounted || !identical(_voiceReply, reply)) return;
+        setState(() {
+          _voiceReplyLoading = false;
+          _voiceReplyAudio = result.audio;
+          _voiceReplyHint = result.audio.isEmpty
+              ? '没有可播放的语音回复；群未开启语音回复或合成失败，可在主窗口查看文字'
+              : '正在播报回复，可暂停或关闭页面';
+        });
+      } on Object {
+        if (!mounted || !identical(_voiceReply, reply)) return;
+        setState(() {
+          _voiceReplyLoading = false;
+          _voiceReplyHint = '等待语音回复失败，可在主窗口查看文字回复';
+        });
+      }
+    }());
+  }
+
+  void _setTtsEnabled(bool enabled) {
+    setState(() => _ttsEnabled = enabled);
+    widget.onHandsFreeTtsChanged?.call(enabled);
+  }
+
+  /// 免手页自动播报配置与等待状态。
+  Widget _buildVoiceReplySection() {
+    final audio = _voiceReplyAudio;
+    final load = widget.loadVoiceReplyMedia;
+    final createPlayer = widget.createVoiceReplyPlayer;
+    final canPlay = audio.isNotEmpty && load != null && createPlayer != null;
+    return Column(
+      key: const ValueKey('hands-free-voice-reply'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '发送后自动播报回复',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            Switch(
+              key: const ValueKey('hands-free-tts'),
+              value: _ttsEnabled,
+              onChanged: _busy ? null : _setTtsEnabled,
+            ),
+          ],
+        ),
+        Text(
+          '复用该群已开启的语音回复；群未开启时只显示文字',
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        if (_voiceReplyLoading) const LinearProgressIndicator(),
+        if (_voiceReplyHint != null && _voiceReplyHint!.isNotEmpty)
+          Text(
+            _voiceReplyHint!,
+            key: const ValueKey('hands-free-voice-reply-status'),
+          ),
+        if (canPlay)
+          SizedBox(
+            height: 280,
+            child: AgentMediaPreview(
+              key: const ValueKey('hands-free-voice-reply-player'),
+              file: audio.first,
+              siblings: audio,
+              load: load,
+              createPlayer: createPlayer,
+            ),
+          ),
+      ],
+    );
   }
 
   void _handleCancel() {
@@ -2470,6 +2620,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
                     },
                   ),
                 ),
+              ],
+              if (widget.handsFree) ...[
+                const SizedBox(height: SpbSpacing.md),
+                _buildVoiceReplySection(),
               ],
               if (_continuousActive) ...[
                 const SizedBox(height: SpbSpacing.sm),

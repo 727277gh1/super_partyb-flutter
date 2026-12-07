@@ -13,12 +13,14 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
     required this.onModeChanged,
     required this.onVoiceprintFilterChanged,
     required this.onHandsFreeWakeEnabledChanged,
+    required this.onHandsFreeTtsEnabledChanged,
   });
 
   final VoiceSendPreferences preferences;
   final ValueChanged<VoiceSendMode> onModeChanged;
   final ValueChanged<bool> onVoiceprintFilterChanged;
   final ValueChanged<bool> onHandsFreeWakeEnabledChanged;
+  final ValueChanged<bool> onHandsFreeTtsEnabledChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -89,6 +91,13 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
             onChanged: onHandsFreeWakeEnabledChanged,
             title: const Text('唤醒后进入免手页'),
             subtitle: const Text('大字显示状态与草稿，进入后自动开麦；关闭时仍用悬浮快速输入窗'),
+          ),
+          SwitchListTile(
+            key: const ValueKey('hands-free-tts'),
+            value: preferences.handsFreeTtsEnabled,
+            onChanged: onHandsFreeTtsEnabledChanged,
+            title: const Text('免手页发送后自动播报回复'),
+            subtitle: const Text('复用该群已开启的语音回复；群未开启时只显示文字，不另行合成'),
           ),
           const SizedBox(height: SpbSpacing.sm),
         ],

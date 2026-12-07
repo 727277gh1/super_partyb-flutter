@@ -1086,6 +1086,9 @@ class _SettingsTab extends ConsumerWidget {
       onHandsFreeWakeChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeWakeEnabled(enabled),
+      onHandsFreeTtsChanged: (enabled) => ref
+          .read(voiceSendPreferencesProvider.notifier)
+          .setHandsFreeTtsEnabled(enabled),
       loadNotifications: ref.watch(loadNotificationSubscriptionsProvider),
       saveNotifications: ref.watch(saveNotificationSubscriptionsProvider),
       // 外观：选中即保存（不走 draft，见 SaveThemeMode 的说明）。
@@ -3531,6 +3534,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final useCase = ref.watch(quickCaptureEnqueueUseCaseProvider);
     final external = ref.watch(externalQuickCaptureProvider);
+    final userId = ref.watch(currentUserIdProvider).value;
     if (external != null && !ref.watch(authStateProvider).isAuthenticated) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -3626,6 +3630,29 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       voiceSendSettings: ref.watch(voiceSendSettingsProvider),
       // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
       voiceprintEvidence: () => VoiceprintEvidence.unknown,
+      handsFreeTtsEnabled:
+          ref.watch(voiceSendPreferencesProvider).value?.handsFreeTtsEnabled ??
+          false,
+      onHandsFreeTtsChanged: (enabled) => ref
+          .read(voiceSendPreferencesProvider.notifier)
+          .setHandsFreeTtsEnabled(enabled),
+      createVoiceReply: userId == null || userId.isEmpty
+          ? null
+          : () {
+              final stream = ref.read(chatStreamControllerProvider(userId));
+              return QuickCaptureVoiceReply(
+                api: ref.read(chatApiProvider),
+                userId: userId,
+                frames: ref.read(sseClientProvider).frames,
+                ensureConnected: stream.ensureConnected,
+              );
+            },
+      loadVoiceReplyMedia: (file, cache) => loadAgentMediaFromUfs(
+        ufs: ref.read(ufsApiProvider),
+        file: file,
+        cache: cache,
+      ),
+      createVoiceReplyPlayer: ref.watch(mediaPlaybackFactoryProvider),
       handsFree: handsFree,
       autoStartVoice: handsFree,
       dragDrop: ref.watch(dragDropCapabilityProvider),

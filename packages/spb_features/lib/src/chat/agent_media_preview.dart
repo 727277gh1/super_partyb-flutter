@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:spb_api/spb_api.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_platform/spb_platform.dart';
@@ -10,6 +11,27 @@ typedef LoadAgentMedia = Future<String?> Function(
   AgentFileItem file,
   MediaFileCache cache,
 );
+
+/// 从 UFS 拉取可播放媒体到缓存；TTS 自动播报与控制台预览共用同一规则。
+///
+/// 只接受未删除、带 UFS id 的文件；超过缓存上限时抛出
+/// [MediaCacheLimitException]，由预览组件转成可读提示。
+Future<String?> loadAgentMediaFromUfs({
+  required UfsApi ufs,
+  required AgentFileItem file,
+  required MediaFileCache cache,
+}) async {
+  final fileId = file.ufsFileId;
+  if (fileId == null || fileId.isEmpty || file.isDeleted) return null;
+  if ((file.sizeBytes ?? 0) > cache.maxBytes) {
+    throw const MediaCacheLimitException();
+  }
+  return cache.load(
+    key: '$fileId:${file.contentRevision}',
+    extension: fileExtensionOf(file.fileName),
+    download: () async => (await ufs.downloadStream(fileId)).bytes,
+  );
+}
 
 /// 音视频与 TTS 共用控制条。页面只在用户打开后创建一个播放器，关闭即释放。
 class AgentMediaPreview extends StatefulWidget {

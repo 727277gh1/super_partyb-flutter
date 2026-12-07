@@ -8,6 +8,7 @@ void main() {
     VoiceSendMode? mode;
     bool? voiceprint;
     bool? handsFreeWake;
+    bool? handsFreeTts;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -16,6 +17,7 @@ void main() {
             onModeChanged: (value) => mode = value,
             onVoiceprintFilterChanged: (value) => voiceprint = value,
             onHandsFreeWakeEnabledChanged: (value) => handsFreeWake = value,
+            onHandsFreeTtsEnabledChanged: (value) => handsFreeTts = value,
           ),
         ),
       ),
@@ -33,6 +35,9 @@ void main() {
     expect(voiceprint, isTrue);
     await tester.tap(find.byKey(const ValueKey('hands-free-wake')));
     expect(handsFreeWake, isTrue);
+    expect(find.byKey(const ValueKey('hands-free-tts')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
+    expect(handsFreeTts, isTrue);
   });
 
   test('默认关闭；shadow 模式不产生自动发送资格', () {
@@ -71,5 +76,10 @@ void main() {
       isNot(voiceHandsFreeWakePreferenceKey('user-b')),
     );
     expect(const VoiceSendPreferences().handsFreeWakeEnabled, isFalse);
+    expect(
+      voiceHandsFreeTtsPreferenceKey('user-a'),
+      isNot(voiceHandsFreeTtsPreferenceKey('user-b')),
+    );
+    expect(const VoiceSendPreferences().handsFreeTtsEnabled, isFalse);
   });
 }

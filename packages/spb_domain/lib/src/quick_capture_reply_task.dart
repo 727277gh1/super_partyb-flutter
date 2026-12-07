@@ -58,6 +58,48 @@ class QuickCaptureReplyTask {
       _input = text;
       _clientRequestId = _requestIdFactory();
     }
+    final result = _begin(text, _clientRequestId!, onProgress);
+    unawaited(_submit(text, _epoch));
+    return result;
+  }
+
+  /// 只等待**已经投递**的同一请求，不再次入队。
+  ///
+  /// 无归属输入页先走带附件的 enqueue 用例，随后才需要播报回复；此时再次调用
+  /// [run] 会重复提交。这里复用同一套请求关联、持久化对账和正文交付，只把
+  /// 投递步骤交给调用方。
+  Future<String> watch({
+    required String input,
+    required String clientRequestId,
+    void Function(String)? onProgress,
+  }) {
+    if (_disposed || busy) {
+      return Future.error(const ValidationError('已有生成任务，请等待或停止等待'));
+    }
+    final text = input.trim();
+    if (text.isEmpty) return Future.error(const ValidationError('请输入需求'));
+    final id = clientRequestId.trim();
+    if (id.isEmpty) {
+      return Future.error(const ValidationError('缺少已投递请求的幂等键'));
+    }
+    final result = _begin(text, id, onProgress);
+    _accepted = true;
+    _onProgress?.call('已提交，正在等待回复…');
+    _scheduleCheck(_epoch, immediate: true);
+    return result;
+  }
+
+  /// 本次等待解析到的 turn/group；供调用方在同一请求上继续读取 TTS 产物。
+  String? get groupId => _groupId;
+  String? get turnId => _turnId;
+
+  Future<String> _begin(
+    String text,
+    String clientRequestId,
+    void Function(String)? onProgress,
+  ) {
+    _input = text;
+    _clientRequestId = clientRequestId;
     _turnId = _groupId = null;
     _checkedTurns.clear();
     _checking = false;
@@ -69,7 +111,6 @@ class QuickCaptureReplyTask {
     _deadline = Timer(timeout, () {
       if (_active(epoch)) _fail('等待回复超时；可重试等待或在主窗口查看任务');
     });
-    unawaited(_submit(text, epoch));
     return result.future;
   }
 

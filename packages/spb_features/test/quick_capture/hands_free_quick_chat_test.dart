@@ -1,9 +1,12 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:spb_api/spb_api.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -46,6 +49,40 @@ class _FakeSubmit {
   }) async {
     calls.add(input);
     return const QuickCaptureEnqueueResult(delivered: true);
+  }
+}
+
+class _FakeVoiceReply extends QuickCaptureVoiceReply {
+  _FakeVoiceReply(this.result)
+    : super(
+        api: ChatApi(Dio()),
+        userId: 'u',
+        frames: const Stream.empty(),
+        ensureConnected: () async {},
+      );
+
+  final QuickCaptureVoiceReplyResult result;
+  int runs = 0;
+  bool disposed = false;
+
+  @override
+  Future<QuickCaptureVoiceReplyResult> run({
+    required String input,
+    required String clientRequestId,
+    void Function(String)? onProgress,
+  }) async {
+    runs++;
+    onProgress?.call('已提交，正在等待回复…');
+    return result;
+  }
+
+  @override
+  void cancel() {}
+
+  @override
+  void dispose() {
+    disposed = true;
+    super.dispose();
   }
 }
 
@@ -128,18 +165,31 @@ void main() {
     addTearDown(voice.dispose);
   }
 
-  Widget build({String initialText = '', bool autoStartVoice = true}) =>
-      MaterialApp(
-        home: OverlayQuickCapturePage(
-          submit: submit.call,
-          dragDrop: _NoDrop(),
-          voiceActivation: voice,
-          voiceDecide: decide.call,
-          initialText: initialText,
-          handsFree: true,
-          autoStartVoice: autoStartVoice,
-        ),
-      );
+  Widget build({
+    String initialText = '',
+    bool autoStartVoice = true,
+    SubmissionAttemptStore? store,
+    bool ttsEnabled = false,
+    ValueChanged<bool>? onTtsChanged,
+    QuickCaptureVoiceReply Function()? replyFactory,
+    VoidCallback? onClose,
+  }) => MaterialApp(
+    home: OverlayQuickCapturePage(
+      submit: submit.call,
+      dragDrop: _NoDrop(),
+      voiceActivation: voice,
+      voiceDecide: decide.call,
+      initialText: initialText,
+      handsFree: true,
+      autoStartVoice: autoStartVoice,
+      submissionStore: store,
+      submissionAccountId: () => 'u',
+      handsFreeTtsEnabled: ttsEnabled,
+      onHandsFreeTtsChanged: onTtsChanged,
+      createVoiceReply: replyFactory,
+      onClose: onClose,
+    ),
+  );
 
   Future<void> speak(WidgetTester tester, String text) async {
     voice
@@ -228,5 +278,50 @@ void main() {
     expect(voice.continuousMode, isFalse, reason: '明确取消应关闭连续会话');
     expect(find.textContaining('已取消本次语音输入'), findsOneWidget);
     expect(submit.calls, isEmpty, reason: '取消不是发送授权');
+  });
+
+  testWidgets('开启自动播报后发送不关页，等待同一请求的回复语音', (tester) async {
+    createVoice();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(text: '完整回复', audio: []),
+    );
+    var closed = false;
+    await tester.pumpWidget(
+      build(
+        initialText: '明天下午三点开会',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'req-tts'),
+        ttsEnabled: true,
+        replyFactory: () => reply,
+        onClose: () => closed = true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await tester.pumpAndSettle();
+
+    expect(submit.calls, ['明天下午三点开会']);
+    expect(reply.runs, 1);
+    expect(closed, isFalse, reason: '等待语音期间不能把页面关掉');
+    expect(find.textContaining('没有可播放的语音回复'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(reply.disposed, isTrue);
+  });
+
+  testWidgets('免手页可切换“发送后自动播报回复”', (tester) async {
+    createVoice();
+    bool? saved;
+    await tester.pumpWidget(
+      build(autoStartVoice: false, onTtsChanged: (value) => saved = value),
+    );
+    await tester.pumpAndSettle();
+    final toggle = find.byKey(const ValueKey('hands-free-tts'));
+    expect(toggle, findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(saved, isTrue);
   });
 }

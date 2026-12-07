@@ -421,6 +421,7 @@ class VoiceSendPreferences {
     this.mode = VoiceSendMode.off,
     this.voiceprintFilterEnabled = false,
     this.handsFreeWakeEnabled = false,
+    this.handsFreeTtsEnabled = false,
   });
 
   final VoiceSendMode mode;
@@ -430,6 +431,11 @@ class VoiceSendPreferences {
   ///
   /// 只影响落点，不改变语音会话、决策、改写或发送门控。
   final bool handsFreeWakeEnabled;
+
+  /// 免手页发送后自动播放该群回复的 TTS 语音；默认关闭。
+  ///
+  /// 只影响「是否自动播放」，不改变群级 TTS 合成配置。
+  final bool handsFreeTtsEnabled;
 
   /// 只有严格确认模式才产生自动发送资格；模式选择本身不授权任何一次发送。
   VoiceSendSettings toSettings({
@@ -445,21 +451,25 @@ class VoiceSendPreferences {
     VoiceSendMode? mode,
     bool? voiceprintFilterEnabled,
     bool? handsFreeWakeEnabled,
+    bool? handsFreeTtsEnabled,
   }) => VoiceSendPreferences(
     mode: mode ?? this.mode,
     voiceprintFilterEnabled:
         voiceprintFilterEnabled ?? this.voiceprintFilterEnabled,
     handsFreeWakeEnabled: handsFreeWakeEnabled ?? this.handsFreeWakeEnabled,
+    handsFreeTtsEnabled: handsFreeTtsEnabled ?? this.handsFreeTtsEnabled,
   );
 
   factory VoiceSendPreferences.fromStored({
     String? mode,
     bool voiceprintFilterEnabled = false,
     bool handsFreeWakeEnabled = false,
+    bool handsFreeTtsEnabled = false,
   }) => VoiceSendPreferences(
     mode: parseVoiceSendMode(mode),
     voiceprintFilterEnabled: voiceprintFilterEnabled,
     handsFreeWakeEnabled: handsFreeWakeEnabled,
+    handsFreeTtsEnabled: handsFreeTtsEnabled,
   );
 }
 
@@ -473,6 +483,10 @@ String voiceSendVoiceprintPreferenceKey(String accountId) =>
 /// 免手页落点偏好同样按账号隔离。
 String voiceHandsFreeWakePreferenceKey(String accountId) =>
     'voice.hands_free_wake.v1.$accountId';
+
+/// 免手页自动播报偏好同样按账号隔离。
+String voiceHandsFreeTtsPreferenceKey(String accountId) =>
+    'voice.hands_free_tts.v1.$accountId';
 
 VoiceSendMode parseVoiceSendMode(String? raw) {
   for (final mode in VoiceSendMode.values) {
