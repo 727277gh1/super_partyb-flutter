@@ -15,6 +15,7 @@ import 'package:spb_features/spb_features.dart'
         showLocalCapabilityConfirmation;
 import 'package:spb_platform/spb_platform.dart';
 
+import 'local_capability_runtime.dart';
 import 'providers.dart';
 import 'router.dart';
 
@@ -78,6 +79,7 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
   Future<void> _localCapabilitySerial = Future<void>.value();
   Future<void> _notificationPolling = Future<void>.value();
   VoiceActivationController? _voiceActivation;
+  LocalCapabilityPromptBridge? _localCapabilityBridge;
 
   @override
   void initState() {
@@ -114,6 +116,7 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
 
   void _installLocalCapabilities() {
     final bridge = ref.read(localCapabilityPromptBridgeProvider);
+    _localCapabilityBridge = bridge;
     bridge.openSettings = () => _router.go(SpbRoutes.settings);
     bridge.openSearch = (query) => _router.go(
       Uri(path: SpbRoutes.search, queryParameters: {'q': query}).toString(),
@@ -368,10 +371,12 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
     _notificationSessionSubscription?.close();
     _localCapabilityUserSub?.close();
     _localCapabilityAuthSub?.close();
-    final bridge = ref.read(localCapabilityPromptBridgeProvider);
-    bridge.present = null;
-    bridge.openSettings = null;
-    bridge.openSearch = null;
+    final bridge = _localCapabilityBridge;
+    if (bridge != null) {
+      bridge.present = null;
+      bridge.openSettings = null;
+      bridge.openSearch = null;
+    }
     _foregroundBridge?.dispose();
     final observer = _lifecycleObserver;
     if (observer != null) WidgetsBinding.instance.removeObserver(observer);

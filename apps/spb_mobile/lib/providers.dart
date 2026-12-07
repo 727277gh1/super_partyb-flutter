@@ -448,6 +448,17 @@ final speechApiProvider = Provider<SpeechApi>((ref) {
   return SpeechApi(ref.watch(dioProvider));
 });
 
+/// 连续语音决策（Jev）客户端：与转写共用登录态 Dio 与 endpoint 健康检查，
+/// 不另建连接池（否则换网/切账号时两条链路会各自漂移）。
+final voiceDecisionApiProvider = Provider<VoiceDecisionApi>((ref) {
+  return VoiceDecisionApi(ref.watch(dioProvider));
+});
+
+/// 草稿改写客户端：与决策/转写共用同一登录态 Dio。
+final voiceDraftEditApiProvider = Provider<VoiceDraftEditApi>((ref) {
+  return VoiceDraftEditApi(ref.watch(dioProvider));
+});
+
 /// 录音器只在 app 装配层创建；录音插件实例由 `spb_platform` 封装。
 ///
 /// 默认不创建插件实例：Flutter widget test 没有原生录音 channel，惰性创建
@@ -1912,6 +1923,67 @@ final externalQuickCaptureBridgeProvider = Provider<ExternalQuickCaptureBridge>(
 // 临时 engine 内保留读取结果；页面重建及前后台切换不重新读取剪贴板。
 final quickCaptureClipboardProvider = FutureProvider<ExternalQuickCapture>(
   (ref) => ref.watch(externalQuickCaptureBridgeProvider).readClipboard(),
+);
+
+/// 按账号保存的语音发送偏好；默认关闭，回前台/启动不会自动升级为授权。
+final voiceSendPreferencesProvider =
+    AsyncNotifierProvider<VoiceSendPreferencesNotifier, VoiceSendPreferences>(
+      VoiceSendPreferencesNotifier.new,
+      // 偏好只随当前账号变化；登出产生的 AuthError 不应触发自动重试。
+      retry: (_, _) => null,
+    );
+
+/// 页面消费的同步视图：偏好未加载时按「关闭」处理。
+final voiceSendSettingsProvider = Provider<VoiceSendSettings>((ref) {
+  final prefs = ref.watch(voiceSendPreferencesProvider).value;
+  return (prefs ?? const VoiceSendPreferences()).toSettings();
+});
+
+class VoiceSendPreferencesNotifier extends AsyncNotifier<VoiceSendPreferences> {
+  @override
+  Future<VoiceSendPreferences> build() async {
+    final userId = await ref.watch(currentUserIdProvider.future);
+    if (userId.isEmpty) return const VoiceSendPreferences();
+    final store = ref.read(preferencesStoreProvider);
+    return VoiceSendPreferences.fromStored(
+      mode: await store.getString(voiceSendModePreferenceKey(userId)),
+      voiceprintFilterEnabled: await store.getBool(
+        voiceSendVoiceprintPreferenceKey(userId),
+        defaultValue: false,
+      ),
+    );
+  }
+
+  Future<void> setMode(VoiceSendMode mode) async {
+    final current = state.value ?? const VoiceSendPreferences();
+    state = AsyncData(current.copyWith(mode: mode));
+    await _persist(userIdKey: voiceSendModePreferenceKey, value: mode.name);
+  }
+
+  Future<void> setVoiceprintFilterEnabled(bool enabled) async {
+    final current = state.value ?? const VoiceSendPreferences();
+    state = AsyncData(current.copyWith(voiceprintFilterEnabled: enabled));
+    await _persist(userIdKey: voiceSendVoiceprintPreferenceKey, value: enabled);
+  }
+
+  Future<void> _persist({
+    required String Function(String userId) userIdKey,
+    required Object value,
+  }) async {
+    final userId = await ref.read(currentUserIdProvider.future);
+    if (userId.isEmpty) return;
+    final store = ref.read(preferencesStoreProvider);
+    if (value is bool) {
+      await store.setBool(userIdKey(userId), value: value);
+    } else {
+      await store.setString(userIdKey(userId), '$value');
+    }
+  }
+}
+
+/// 投递事务表：跨页面重建保留固定请求键与受理状态（应用生命周期内）。
+final submissionAttemptStoreProvider = Provider<SubmissionAttemptStore>(
+  (ref) => SubmissionAttemptStore(),
 );
 
 final quickCaptureEnqueueUseCaseProvider = Provider<QuickCaptureEnqueueUseCase>(

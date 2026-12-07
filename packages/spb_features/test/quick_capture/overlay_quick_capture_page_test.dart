@@ -35,6 +35,8 @@ class _FakeSubmit {
     required String input,
     required List<QuickCaptureAttachment> attachments,
     void Function(int done, int total)? onUploadProgress,
+    SubmissionAttempt? attempt,
+    bool Function()? canEnqueue,
   }) async {
     calls.add((
       input: input,
@@ -467,8 +469,13 @@ void main() {
     /// 提交永不返回的宿主（用来把页面卡在 `_busy`）。
     Widget buildPending({VoidCallback? onClose}) => _host(
       OverlayQuickCapturePage(
-        submit: ({required input, required attachments, onUploadProgress}) =>
-            Completer<QuickCaptureEnqueueResult>().future,
+        submit: ({
+          required input,
+          required attachments,
+          onUploadProgress,
+          SubmissionAttempt? attempt,
+          bool Function()? canEnqueue,
+        }) => Completer<QuickCaptureEnqueueResult>().future,
         dragDrop: dragDrop,
         onClose: onClose,
       ),

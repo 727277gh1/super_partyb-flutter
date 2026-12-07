@@ -64,5 +64,7 @@ export 'src/ufs_file_entry.dart';
 export 'src/user_preferences.dart';
 export 'src/visualization.dart';
 export 'src/speech_transcription.dart';
+// 候选契约（V0 提案）：服务端路由尚未实现，不得当成现有能力。
+export 'src/voice_contract.dart';
 export 'src/local_capability.dart';
 export 'src/workspace_sync_review.dart';

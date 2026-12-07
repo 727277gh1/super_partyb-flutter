@@ -1,0 +1,297 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:spb_api/spb_api.dart';
+import 'package:spb_domain/spb_domain.dart';
+import 'package:spb_features/spb_features.dart';
+import 'package:spb_models/spb_models.dart';
+import 'package:spb_platform/spb_platform.dart';
+
+/// 连续语音改写（V2）的页面用例。
+///
+/// 守的是四条：
+/// 1. 采纳 edit 候选 → 改写结果写回正文，diff 可见且可撤销；
+/// 2. 组合/歧义修改（requiresClarification）只澄清，不自动改写；
+/// 3. 重录替换正文不构成发送授权（不会调用提交）；
+/// 4. 改写失败保留草稿与修改要求，可重试。
+class _FakeSource implements PcmAudioSource {
+  StreamController<Uint8List>? stream;
+  int starts = 0;
+
+  @override
+  Future<Stream<Uint8List>> start() async {
+    starts++;
+    stream = StreamController<Uint8List>(sync: true, onCancel: () async {});
+    return stream!.stream;
+  }
+
+  @override
+  Future<void> stop() async {
+    stream = null;
+  }
+
+  @override
+  Future<void> dispose() => stop();
+}
+
+class _FakeSubmit {
+  final calls = <String>[];
+
+  Future<QuickCaptureEnqueueResult> call({
+    required String input,
+    required List<QuickCaptureAttachment> attachments,
+    void Function(int done, int total)? onUploadProgress,
+    SubmissionAttempt? attempt,
+    bool Function()? canEnqueue,
+  }) async {
+    calls.add(input);
+    return const QuickCaptureEnqueueResult(delivered: true);
+  }
+}
+
+class _NoDrop implements DragDropCapability {
+  @override
+  bool get isSupported => false;
+
+  @override
+  Widget buildDropZone({
+    required Widget child,
+    required void Function(List<DroppedFile> files) onFiles,
+    void Function(bool hovering)? onHoverChanged,
+  }) => child;
+}
+
+class _FakeDecide {
+  VoiceIntent intent = VoiceIntent.edit;
+  bool requiresClarification = false;
+  int calls = 0;
+
+  Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
+    calls++;
+    return _decision(
+      request,
+      top: intent,
+      requiresClarification: requiresClarification,
+    );
+  }
+}
+
+class _FakeEdit {
+  Object? error;
+  String result = '明天下午四点开会。';
+  int calls = 0;
+  final requests = <VoiceDraftEditRequest>[];
+
+  Future<VoiceDraftEditResponse> call(VoiceDraftEditRequest request) async {
+    calls++;
+    requests.add(request);
+    final failure = error;
+    if (failure != null) throw failure;
+    return VoiceDraftEditResponse(
+      sessionId: request.sessionId,
+      utteranceId: request.utteranceId,
+      baseRevision: request.baseRevision,
+      resultText: result,
+      changes: const [VoiceDraftChange(from: '三点', to: '四点')],
+      warnings: const [],
+      modelVersion: 'edit-test',
+      policyVersion: 'voice-edit-policy-v0',
+    );
+  }
+}
+
+VoiceDecisionResponse _decision(
+  VoiceDecisionRequest request, {
+  required VoiceIntent top,
+  required bool requiresClarification,
+}) {
+  final scores = <VoiceIntent, double>{
+    for (final intent in VoiceIntent.values) intent: 0.0,
+  };
+  scores[top] = 0.8;
+  final others = VoiceIntent.values.where((intent) => intent != top);
+  for (final intent in others) {
+    scores[intent] = 0.2 / others.length;
+  }
+  final candidates = [
+    for (final intent in VoiceIntent.values)
+      VoiceIntentCandidate(intent: intent, score: scores[intent]!),
+  ];
+  final sorted = scores.values.toList()..sort((a, b) => b.compareTo(a));
+  return VoiceDecisionResponse(
+    sessionId: request.sessionId,
+    utteranceId: request.utteranceId,
+    baseRevision: request.baseRevision,
+    decisionId: 'vd-test',
+    candidates: candidates,
+    margin: sorted[0] - sorted[1],
+    concentration: 0.8,
+    negatedOrConditional: VoiceEvidence.no,
+    compoundOrAmbiguous: requiresClarification
+        ? VoiceEvidence.yes
+        : VoiceEvidence.no,
+    requiresClarification: requiresClarification,
+    modelVersion: 'jev-test',
+    policyVersion: 'voice-policy-v0',
+  );
+}
+
+void _deliverTranscript(VoiceActivationController voice, String text) {
+  voice
+    ..phase = VoiceActivationPhase.review
+    ..transcript = text
+    ..transcriptRevision = voice.transcriptRevision + 1
+    ..notifyListeners();
+}
+
+String draftText(WidgetTester tester) => tester
+    .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+    .controller!
+    .text;
+
+void main() {
+  late _FakeSource source;
+  late VoiceActivationController voice;
+  late _FakeSubmit submit;
+  late _FakeDecide decide;
+  late _FakeEdit edit;
+
+  void createVoice() {
+    source = _FakeSource();
+    submit = _FakeSubmit();
+    decide = _FakeDecide();
+    edit = _FakeEdit();
+    voice = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+    );
+    addTearDown(voice.dispose);
+  }
+
+  Widget build() => MaterialApp(
+    home: OverlayQuickCapturePage(
+      submit: submit.call,
+      dragDrop: _NoDrop(),
+      voiceActivation: voice,
+      voiceDecide: decide.call,
+      voiceEdit: edit.call,
+      initialText: '明天下午三点开会。',
+    ),
+  );
+
+  Future<void> stopVoice(WidgetTester tester) async {
+    unawaited(voice.stop());
+    await tester.pump();
+    await tester.pump();
+  }
+
+  Future<void> startContinuous(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pump();
+    await tester.pump();
+  }
+
+  Future<void> speak(WidgetTester tester, String text) async {
+    voice
+      ..phase = VoiceActivationPhase.transcribing
+      ..notifyListeners();
+    await tester.pump();
+    await tester.pump();
+    _deliverTranscript(voice, text);
+    await tester.pump();
+    await tester.pump();
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('改写 diff 可见且可撤销，正文按结果替换', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+
+    expect(draftText(tester), '明天下午三点开会。\n改成四点');
+    await tester.tap(find.text('采纳'));
+    await tester.pumpAndSettle();
+
+    expect(edit.calls, 1);
+    expect(edit.requests.single.instruction, '改成四点');
+    expect(draftText(tester), '明天下午四点开会。');
+    expect(
+      find.byKey(const ValueKey('overlay-voice-edit-diff')),
+      findsOneWidget,
+    );
+    expect(find.text('改写差异：三点 → 四点'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('overlay-voice-edit-undo')));
+    await tester.pump();
+    expect(draftText(tester), '明天下午三点开会。\n改成四点');
+    expect(find.text('改写差异：三点 → 四点'), findsNothing);
+    await stopVoice(tester);
+  });
+
+  testWidgets('组合/歧义修改只澄清，不自动改写', (tester) async {
+    createVoice();
+    decide.requiresClarification = true;
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '改成四点再发送');
+
+    expect(find.textContaining('需要确认'), findsWidgets);
+    await tester.tap(find.text('采纳'));
+    await tester.pump();
+    await tester.pump();
+
+    expect(edit.calls, 0, reason: '歧义修改不得自动改写');
+    expect(draftText(tester), '明天下午三点开会。\n改成四点再发送');
+    await stopVoice(tester);
+  });
+
+  testWidgets('重录替换正文不构成发送授权', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.rerecord;
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '下午三点整');
+
+    expect(find.text('语音候选（重录）：下午三点整'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey('overlay-candidate-rerecord-vc1')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('请重说这一句'), findsWidgets);
+
+    await speak(tester, '发送');
+    expect(draftText(tester), '明天下午三点开会。\n发送');
+    expect(submit.calls, isEmpty, reason: '重录只替换正文，不触发发送');
+    await stopVoice(tester);
+  });
+
+  testWidgets('改写失败保留草稿与修改要求，可重试成功', (tester) async {
+    createVoice();
+    edit.error = const VoiceApiException(VoiceErrorCategory.timeout);
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+
+    await tester.tap(find.text('采纳'));
+    await tester.pumpAndSettle();
+    expect(draftText(tester), '明天下午三点开会。\n改成四点');
+    expect(
+      find.byKey(const ValueKey('overlay-voice-edit-retry')),
+      findsOneWidget,
+    );
+
+    edit.error = null;
+    await tester.tap(find.byKey(const ValueKey('overlay-voice-edit-retry')));
+    await tester.pumpAndSettle();
+    expect(draftText(tester), '明天下午四点开会。');
+    expect(find.text('改写差异：三点 → 四点'), findsOneWidget);
+    await stopVoice(tester);
+  });
+}

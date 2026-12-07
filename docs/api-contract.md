@@ -32,6 +32,65 @@
 全局快速对话仍走 `/me/quick-capture/attachments` → `/me/quick-capture/enqueue`，
 不携带 group_id。Android 外部分享要求全部附件上传成功才投递，失败保留临时页。
 
+### 连续语音决策（V2，仅登录态）
+
+真源：`super_partyb/apps/go-api/internal/server/voice_decision.go` 与
+`internal/voice/decision.go`；候选契约文档见该仓 `apps/go-api/docs/voice-contract-proposal.md`。
+
+`POST /api/voice/decisions`，裸 JSON，无 SSE；只产出意图候选，**不**建 turn、
+不 enqueue、不发送。身份只来自登录态，API Key 一律 403；正文里的 `user_id`
+被忽略。请求必要字段：`session_id`、`utterance_id`、`base_revision`、`draft_text`、
+`latest_text`、`allowed_intents`（七类闭集、去重）；可选 `clarification` 携带
+`candidate_id/source_utterance_id/base_revision/allowed_replies`。
+
+响应回传三个关联字段，并含 `decision_id`、完整七类 `candidates`、`margin`、
+`concentration`、`negated_or_conditional`、`compound_or_ambiguous`、
+`requires_clarification`、`model_version`、`policy_version`。`send` 只是候选，
+没有 `send_allowed`；未知辅助枚举映射 `unknown` 并强制澄清。
+
+错误体固定为 `{"code": "..."}`：400 `invalid_request`、401 `not_authenticated`、
+403 `forbidden`、413 `too_large`、429 `rate_limited`/`busy`（send 档限流 +
+每用户 1 个在途）、503 `not_configured`（Jev 未配置或 `TYPESAFE_DISABLED`）、
+504 `timeout`（5 秒预算）、499 `canceled`、502 `upstream`/`invalid_output`。
+不得回显 provider 原始错误。客户端实现 `packages/spb_api/lib/src/voice_api.dart`
+（固定错误映射与关联字段校验）与 `packages/spb_features` 的候选界面；
+领域候选/发送资格在 `packages/spb_domain/lib/src/voice_decision.dart`。
+
+### 语音草稿改写（V2，仅登录态）
+
+`POST /api/voice/draft-edits`，裸 JSON，无 SSE；只返回改写后的草稿文本与差异，
+**不**建 turn、不 enqueue、不发送。请求字段：`session_id`、`utterance_id`、
+`base_revision`、`original_text`（≤16000 scalar）、`instruction`（≤2000 scalar）。
+响应回传三个关联字段，并含 `result_text`、`changes[{from,to}]`、`warnings[]`、
+`model_version`、`policy_version`。
+
+服务端复用 `llmconfig` 的 `voice_edit` 阶段快照（runtime catalog 自动生成，
+支持热更新）；无工具、无聊天 turn。`finish_reason` 非空且非 `stop`、拒答、
+工具调用、空结果或超限一律 502 `invalid_output`；上游错误只回固定类别。
+错误码与决策端点一致，预算为 15 秒（504 `timeout`），取消 499 `canceled`。
+客户端 `packages/spb_api/lib/src/voice_api.dart` 的 `VoiceDraftEditApi`；
+领域改写/撤销/重录目标在 `packages/spb_domain/lib/src/voice_draft_edit.dart`。
+
+### 连续语音客户端默认与回退
+
+- 连续听写入口默认关闭，结束/离页/提交后停止会话并释放麦克风；后台、锁屏、登出、
+  切账号、手动录音或媒体抢占使旧转写与候选失效。桌面另按悬浮页可见性与应用焦点
+  处理，不把移动端前台限制照搬。
+- 发送偏好按账号保存：`off`（默认）/ `strictConfirmation` /
+  `naturalLanguageShadow`，并含声纹过滤开关。保存模式只代表偏好，不恢复已授权
+  发送；切账号读取各自默认值。`strictConfirmation` 只在用户显式说闭集确认短语时
+  经过领域资格后自动提交；自然语言发送只有 shadow，永不执行。
+- 声纹过滤未接真实模型：证据 `unknown/notRequested/mismatched` 一律拒绝自动发送，
+  不能伪造匹配。Jev 未配置（`TYPESAFE_DISABLED`/空凭证）返回 503
+  `not_configured`；`voice_edit` 未绑定返回 503。客户端保留草稿与待解决候选，
+  显示固定错误类别，不回显 provider 正文。
+- 回退到现有“听写回填 + 手动发送”只需关闭连续听写/发送模式；已发出的 enqueue
+  按 `SubmissionAttempt` 原事务处理，受理未知不得换键或清空新草稿。
+
+无头验证覆盖 Go 全量/构建/race、SPBF 各包与两端测试、analyze、守卫及本地 Linux
+debug/Android debug 构建；这些结果不证明真实音频意图准确率、ASR 漏否定词、声纹
+精度或真机前后台/锁屏/音频中断行为。发布前仍需真实 Jev/改写线路和真机音频验收。
+
 桌面“生成并填入”仍复用 enqueue，额外传已有可选字段 `client_request_id`（客户端 UUID）。
 当前服务端将它映射为 MQ 消息 ID `{user_id}:{client_request_id}`，Worker 创建轮次时
 使用 `request_id=mq-{user_id}:{client_request_id}`。客户端通过 `user_message.payload.request_id`

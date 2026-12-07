@@ -58,6 +58,8 @@ class _Speech extends SpeechApi {
     required List<int> audio,
     required String filename,
     required String contentType,
+    CancelToken? cancelToken,
+    Duration? totalBudget,
   }) async {
     received = VoiceRecording(
       bytes: Uint8List.fromList(audio),
@@ -255,6 +257,21 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await db.close();
     }
+  });
+
+  test('语音改写与决策/转写共用同一个登录态 Dio', () {
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final dio = container.read(dioProvider);
+    final decision = container.read(voiceDecisionApiProvider);
+    final edit = container.read(voiceDraftEditApiProvider);
+    expect(decision, isA<VoiceDecisionApi>());
+    expect(edit, isA<VoiceDraftEditApi>());
+    expect(
+      identical(dio, container.read(dioProvider)),
+      isTrue,
+      reason: '换网/切账号时两条语音链路必须一起漂移',
+    );
   });
 
   test('临时分享 engine 不创建唤醒设备', () {

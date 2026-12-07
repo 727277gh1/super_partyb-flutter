@@ -1,6 +1,8 @@
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
 
+import 'submission_attempt.dart';
+
 /// 待发送的附件（已读入内存的字节 + 原始文件名）。
 ///
 /// ## 为什么用「字节 + 文件名」而不是 `File` 路径
@@ -69,6 +71,8 @@ class QuickCaptureEnqueueResult {
     this.uploaded = const [],
     this.failedUploads = const [],
     this.error,
+    this.acceptance,
+    this.attempt,
   });
 
   /// 消息是否已投进队列。
@@ -95,6 +99,18 @@ class QuickCaptureEnqueueResult {
 
   /// 投递失败的原因（仅 [delivered] 为 false 时非空）。
   final SpbError? error;
+
+  /// 精确受理状态；旧调用方只传 [delivered] 时按布尔推导。
+  final SubmissionAcceptance? acceptance;
+
+  /// 本次提交对应的事务（未接入事务时为 null）。
+  final SubmissionAttempt? attempt;
+
+  SubmissionAcceptance get status =>
+      acceptance ??
+      (delivered
+          ? SubmissionAcceptance.accepted
+          : SubmissionAcceptance.notSubmitted);
 
   /// 是否有附件没能上传（但消息可能已发出）。
   bool get hasFailedUploads => failedUploads.isNotEmpty;
@@ -168,21 +184,68 @@ class QuickCaptureEnqueueUseCase {
     List<QuickCaptureAttachment> attachments = const [],
     void Function(int done, int total)? onUploadProgress,
     bool requireAllAttachments = false,
+    String? clientRequestId,
+    SubmissionAttempt? attempt,
+    bool Function()? canEnqueue,
   }) async {
-    final text = input.trim();
-    if (text.isEmpty && attachments.isEmpty) {
-      return const QuickCaptureEnqueueResult(
+    // 事务一旦认领，正文与附件快照都以它为准：页面重建后即使输入框为空，
+    // 重试也必须原样重发同一载荷。
+    final text = (attempt?.input ?? input).trim();
+    final sources = attempt == null
+        ? attachments
+        : [
+            for (final attachment in attempt.attachments)
+              QuickCaptureAttachment(
+                bytes: attachment.bytes,
+                path: attachment.path,
+                filename: attachment.filename,
+                contentType: attachment.contentType,
+              ),
+          ];
+    if (text.isEmpty && sources.isEmpty) {
+      attempt?.markNotSubmitted();
+      return QuickCaptureEnqueueResult(
         delivered: false,
-        error: ValidationError('输入与附件不能同时为空'),
+        error: const ValidationError('输入与附件不能同时为空'),
+        acceptance: SubmissionAcceptance.notSubmitted,
+        attempt: attempt,
       );
+    }
+
+    // 已发出过 enqueue：载荷冻结，只允许原键原载荷重试（不重新上传）。
+    if (attempt != null && attempt.payloadFrozen) {
+      if (canEnqueue != null && !canEnqueue()) {
+        return QuickCaptureEnqueueResult(
+          delivered: false,
+          error: const ValidationError('提交上下文已变化，未重发原载荷'),
+          acceptance: attempt.acceptance,
+          attempt: attempt,
+        );
+      }
+      return _enqueueOnly(attempt);
     }
 
     final uploaded = <QuickCaptureUpload>[];
     final failed = <QuickCaptureFailedUpload>[];
 
-    for (var i = 0; i < attachments.length; i++) {
-      final att = attachments[i];
-      onUploadProgress?.call(i, attachments.length);
+    for (var i = 0; i < sources.length; i++) {
+      final att = sources[i];
+      final snapshot = attempt == null ? null : attempt.attachments[i];
+      onUploadProgress?.call(i, sources.length);
+      // 成功上传过的附件不重传：优先复用事务里已登记的 UFS 句柄。
+      final existingId = snapshot?.fileId;
+      if (existingId != null) {
+        uploaded.add(
+          QuickCaptureUpload(fileId: existingId, fileName: att.filename),
+        );
+        continue;
+      }
+      if (att.bytes == null && att.path == null) {
+        failed.add(
+          QuickCaptureFailedUpload(filename: att.filename, reason: '附件不可读'),
+        );
+        continue;
+      }
       try {
         final up = await _api.uploadQuickCaptureAttachment(
           bytes: att.bytes,
@@ -190,6 +253,7 @@ class QuickCaptureEnqueueUseCase {
           filename: att.filename,
           contentType: att.contentType,
         );
+        if (up.isValid) snapshot?.fileId = up.fileId;
         if (!up.isValid) {
           // 服务端返回了 2xx 但缺 file_id：契约漂移。当作该附件失败，
           // 而不是把一个空值带进投递（那会 400 且错误信息指向附件标识，
@@ -217,10 +281,13 @@ class QuickCaptureEnqueueUseCase {
         );
       }
     }
-    onUploadProgress?.call(attachments.length, attachments.length);
+    onUploadProgress?.call(sources.length, sources.length);
+    final requireAll =
+        requireAllAttachments || (attempt?.requiresAllAttachments ?? false);
 
-    // 外部分享是一份完整草稿；缺附件时不发送，留在临时页让用户重试。
-    if (requireAllAttachments && failed.isNotEmpty) {
+    // 自动提交是一份完整草稿；缺附件时不发送，留在临时页让用户重试。
+    if (requireAll && failed.isNotEmpty) {
+      attempt?.markNotSubmitted();
       return QuickCaptureEnqueueResult(
         delivered: false,
         uploaded: uploaded,
@@ -228,6 +295,8 @@ class QuickCaptureEnqueueUseCase {
         error: ValidationError(
           '附件上传失败，消息未发送：${failed.map((f) => f.filename).join('、')}',
         ),
+        acceptance: SubmissionAcceptance.notSubmitted,
+        attempt: attempt,
       );
     }
 
@@ -237,35 +306,96 @@ class QuickCaptureEnqueueUseCase {
     // 附件列表（我们没上传成功任何东西），于是会 400。与其发一个注定失败的
     // 请求，不如在这里短路，把失败原因如实交给 UI。
     if (text.isEmpty && uploaded.isEmpty && failed.isNotEmpty) {
+      attempt?.markNotSubmitted();
       return QuickCaptureEnqueueResult(
         delivered: false,
         uploaded: uploaded,
         failedUploads: failed,
         error: const ValidationError('全部附件上传失败，消息未发送'),
+        acceptance: SubmissionAcceptance.notSubmitted,
+        attempt: attempt,
       );
     }
 
+    // 紧邻 enqueue 复核账号/前台/会话/版本：异步读文件和上传可能耗时很久。
+    if (canEnqueue != null && !canEnqueue()) {
+      attempt?.markNotSubmitted();
+      return QuickCaptureEnqueueResult(
+        delivered: false,
+        uploaded: uploaded,
+        failedUploads: failed,
+        error: const ValidationError('提交上下文已变化，消息尚未入队'),
+        acceptance: SubmissionAcceptance.notSubmitted,
+        attempt: attempt,
+      );
+    }
+
+    attempt?.enqueueAttempted = true;
     try {
       await _api.enqueueQuickCapture(
         input: text,
-        attachments: uploaded.map((u) => u.fileId).toList(),
+        attachments: attempt == null
+            ? uploaded.map((u) => u.fileId).toList()
+            : attempt.uploadedFileIds,
+        clientRequestId: attempt?.requestId ?? clientRequestId,
       );
     } on SpbError catch (e) {
       // ⚠️ 投递失败时**不能**把 uploaded 当作「已发送」——附件确实落在服务端
       // 暂存区了（但**不保证**会被自动清理，见 delivered 的说明），消息没有进队列。
+      //
+      // 请求已经发出，超时/断网/5xx 都无法证明服务端没受理；固定记为未知，
+      // 让重试复用原键原载荷，而不是用新键再发一遍。
+      attempt?.markUnknown();
       SpbLog.warn('quick capture 投递失败', {'error': e.message});
       return QuickCaptureEnqueueResult(
         delivered: false,
         uploaded: uploaded,
         failedUploads: failed,
         error: e,
+        acceptance: SubmissionAcceptance.acceptanceUnknown,
+        attempt: attempt,
       );
     }
 
+    attempt?.markAccepted();
     return QuickCaptureEnqueueResult(
       delivered: true,
       uploaded: uploaded,
       failedUploads: failed,
+      acceptance: SubmissionAcceptance.accepted,
+      attempt: attempt,
+    );
+  }
+
+  /// 已发出过 enqueue 后的重试：不读文件、不再上传，只原键原载荷再发一次。
+  Future<QuickCaptureEnqueueResult> _enqueueOnly(
+    SubmissionAttempt attempt,
+  ) async {
+    try {
+      await _api.enqueueQuickCapture(
+        input: attempt.input,
+        attachments: attempt.uploadedFileIds,
+        clientRequestId: attempt.requestId,
+      );
+    } on SpbError catch (e) {
+      attempt.markUnknown();
+      SpbLog.warn('quick capture 原载荷重试失败', {'error': e.message});
+      return QuickCaptureEnqueueResult(
+        delivered: false,
+        failedUploads: const [],
+        uploaded: const [],
+        error: e,
+        acceptance: SubmissionAcceptance.acceptanceUnknown,
+        attempt: attempt,
+      );
+    }
+    attempt.markAccepted();
+    return QuickCaptureEnqueueResult(
+      delivered: true,
+      failedUploads: const [],
+      uploaded: const [],
+      acceptance: SubmissionAcceptance.accepted,
+      attempt: attempt,
     );
   }
 }

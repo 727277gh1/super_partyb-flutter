@@ -56,6 +56,8 @@ class _FakeSubmit {
     required String input,
     required List<QuickCaptureAttachment> attachments,
     void Function(int done, int total)? onUploadProgress,
+    SubmissionAttempt? attempt,
+    bool Function()? canEnqueue,
   }) async {
     calls.add(input);
     return const QuickCaptureEnqueueResult(delivered: true);

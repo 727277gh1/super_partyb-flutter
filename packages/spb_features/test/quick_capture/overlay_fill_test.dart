@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_platform/spb_platform.dart';
 
@@ -60,7 +61,13 @@ void main() {
           fillController: fill,
           fillMode: mode,
           submit:
-              ({required input, required attachments, onUploadProgress}) async {
+              ({
+                required input,
+                required attachments,
+                onUploadProgress,
+                SubmissionAttempt? attempt,
+                bool Function()? canEnqueue,
+              }) async {
                 submissions++;
                 throw StateError('不应进入普通投递');
               },
@@ -110,6 +117,8 @@ void main() {
             required input,
             required attachments,
             onUploadProgress,
+            SubmissionAttempt? attempt,
+            bool Function()? canEnqueue,
           }) async => throw StateError('普通投递'),
           dragDrop: const NoopDragDropCapability(),
         ),
@@ -142,6 +151,8 @@ void main() {
             required input,
             required attachments,
             onUploadProgress,
+            SubmissionAttempt? attempt,
+            bool Function()? canEnqueue,
           }) async => throw StateError('普通投递'),
           dragDrop: const NoopDragDropCapability(),
         ),

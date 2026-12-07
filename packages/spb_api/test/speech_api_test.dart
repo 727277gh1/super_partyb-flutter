@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:http_mock_adapter/http_mock_adapter.dart';
 import 'package:spb_api/spb_api.dart';
@@ -72,6 +74,70 @@ void main() {
         contentType: 'audio/wav',
       ),
       throwsA(isA<FormatException>()),
+    );
+  });
+
+  test('调用方取消会中止请求，并归为不可重试错误', () async {
+    adapter.onPost(
+      '/api/speech/transcriptions',
+      (server) => server.reply(200, {
+        'text': '不该到达',
+      }, delay: const Duration(seconds: 5)),
+      data: Matchers.isA<FormData>(),
+    );
+    final token = CancelToken();
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 20), token.cancel),
+    );
+
+    await expectLater(
+      api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+        cancelToken: token,
+      ),
+      throwsA(
+        isA<NetworkError>()
+            .having((e) => e.retryable, 'retryable', isFalse)
+            .having((e) => e.message, 'message', contains('取消')),
+      ),
+    );
+  });
+
+  test('总预算到点取消请求，错误含固定预算提示', () async {
+    adapter.onPost(
+      '/api/speech/transcriptions',
+      (server) => server.reply(200, {
+        'text': '不该到达',
+      }, delay: const Duration(seconds: 5)),
+      data: Matchers.isA<FormData>(),
+    );
+
+    await expectLater(
+      api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+        totalBudget: const Duration(milliseconds: 30),
+      ),
+      throwsA(
+        isA<NetworkError>()
+            .having((e) => e.retryable, 'retryable', isFalse)
+            .having((e) => e.message, 'message', contains('预算')),
+      ),
+    );
+  });
+
+  test('非正的预算直接拒绝，不发起请求', () async {
+    await expectLater(
+      api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+        totalBudget: Duration.zero,
+      ),
+      throwsArgumentError,
     );
   });
 }

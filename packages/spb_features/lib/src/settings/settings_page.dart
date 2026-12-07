@@ -20,6 +20,7 @@ import 'local_capability_widgets.dart';
 import 'notice_center_card.dart';
 import 'support_cases_card.dart';
 import 'user_preferences_card.dart';
+import 'continuous_voice_settings_card.dart';
 import 'voice_activation_card.dart';
 
 /// 弹出目录选择器。返回 null = 用户取消。
@@ -226,6 +227,9 @@ class SettingsPage extends StatefulWidget {
     this.deleteDownloadedFiles,
     this.desktopInfo = DesktopIntegrationInfo.hidden,
     this.voiceActivation,
+    this.voiceSendPreferences = const VoiceSendPreferences(),
+    this.onVoiceSendModeChanged,
+    this.onVoiceprintFilterChanged,
     this.runSync,
     this.scanDirtyFiles,
     this.uploadChanges,
@@ -270,6 +274,11 @@ class SettingsPage extends StatefulWidget {
 
   /// 本机语音唤醒；移动端由宿主限制在前台运行。
   final VoiceActivationController? voiceActivation;
+
+  /// 按账号保存的连续语音发送偏好。
+  final VoiceSendPreferences voiceSendPreferences;
+  final ValueChanged<VoiceSendMode>? onVoiceSendModeChanged;
+  final ValueChanged<bool>? onVoiceprintFilterChanged;
 
   final LoadSyncSettings loadSettings;
   final SaveSyncSettings saveSettings;
@@ -1948,6 +1957,16 @@ class _SettingsPageState extends State<SettingsPage>
                 VoiceActivationSettingsCard(
                   controller: widget.voiceActivation!,
                 ),
+                if (widget.onVoiceSendModeChanged != null &&
+                    widget.onVoiceprintFilterChanged != null) ...[
+                  const SizedBox(height: SpbSpacing.md),
+                  ContinuousVoiceSettingsCard(
+                    preferences: widget.voiceSendPreferences,
+                    onModeChanged: widget.onVoiceSendModeChanged!,
+                    onVoiceprintFilterChanged:
+                        widget.onVoiceprintFilterChanged!,
+                  ),
+                ],
               ],
 
               // 桌面能力项：移动端（visible == false）整段不展示。

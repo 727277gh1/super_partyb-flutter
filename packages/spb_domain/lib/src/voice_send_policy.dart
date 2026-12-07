@@ -1,0 +1,410 @@
+/// 严格语音发送确认与自然语言 shadow 门控。
+///
+/// ## 为什么不能复用 [normalizeVoiceText]
+///
+/// 命令匹配的归一化会删掉所有标点、剥离开头客套语，于是
+/// 「不发送」「发送吗」「把“发送”这个词翻译一下」都会被压成同一个字符串。
+/// 对界面导航来说最坏结果是误跳页；对**发送**来说就是误发消息，不可撤销。
+/// 所以本文件先检查 ASR 原始整句的否定/条件/疑问/引用/额外正文，再只对
+/// **句末**标点做受控裁剪，最后与闭集短语精确比较。
+///
+/// ## 为什么自然语言默认只 shadow
+///
+/// 模型判 intent 与规则判整句是两条独立证据。只有同时具备「Jev 校准候选」
+/// 与「经评审的本地完整语句规则/整句模板」才允许未来 enforce；当前没有任何
+/// 校准数据，故 [NaturalLanguageSendGate] 只能产出 shadow 统计，不执行发送。
+library;
+
+/// 严格发送确认的闭集短语（**已裁剪句末标点后**的精确形式）。
+const Set<String> strictVoiceSendPhrases = {
+  '发送',
+  '发送吧',
+  '发出去',
+  '提交',
+  '确认发送',
+  '立即发送',
+};
+
+/// 整句检查中判为「不是纯确认」的类别。
+enum VoiceSendTextViolation {
+  empty,
+  quoted,
+  negated,
+  conditional,
+  question,
+  extraBody,
+}
+
+/// 严格匹配结果。
+class StrictVoiceSendMatch {
+  const StrictVoiceSendMatch({
+    required this.matched,
+    this.phrase,
+    this.violations = const [],
+  });
+
+  final bool matched;
+  final String? phrase;
+  final List<VoiceSendTextViolation> violations;
+
+  bool get hasViolation => violations.isNotEmpty;
+}
+
+const List<String> _negationTokens = [
+  '不',
+  '没',
+  '别',
+  '勿',
+  '无需',
+  '禁止',
+  '不用',
+  '不要',
+  '不必',
+];
+
+const List<String> _conditionalTokens = ['如果', '假如', '要是', '若是', '只有', '除非'];
+
+const List<String> _questionTokens = ['?', '？', '吗', '呢'];
+
+const String _quoteChars = '"\'“”‘’「」『』';
+
+/// 只裁剪句末空白与句号/感叹号；**不**裁剪问号（问句不是确认）。
+String _trimSentenceEnd(String raw) {
+  var text = raw.trim();
+  while (text.isNotEmpty) {
+    final last = text.substring(text.length - 1);
+    if (last == '。' || last == '.' || last == '！' || last == '!') {
+      text = text.substring(0, text.length - 1).trimRight();
+      continue;
+    }
+    break;
+  }
+  return text;
+}
+
+/// 对 ASR 原始整句做严格发送确认匹配。
+///
+/// 顺序固定：先整句证据，再句末标点，最后闭集精确比较。任一步失败都返回
+/// [StrictVoiceSendMatch.matched] 为 false，并带上可展示的拒绝类别（不展示正文）。
+StrictVoiceSendMatch matchStrictVoiceSend(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    return const StrictVoiceSendMatch(
+      matched: false,
+      violations: [VoiceSendTextViolation.empty],
+    );
+  }
+  final violations = <VoiceSendTextViolation>[];
+  if (trimmed.split('').any(_quoteChars.contains)) {
+    violations.add(VoiceSendTextViolation.quoted);
+  }
+  if (_negationTokens.any(trimmed.contains)) {
+    violations.add(VoiceSendTextViolation.negated);
+  }
+  if (_conditionalTokens.any(trimmed.contains)) {
+    violations.add(VoiceSendTextViolation.conditional);
+  }
+  if (_questionTokens.any(trimmed.contains)) {
+    violations.add(VoiceSendTextViolation.question);
+  }
+
+  final candidate = _trimSentenceEnd(trimmed);
+  // 「发送发送」「请帮我发送」这类多出正文的输入不属于闭集确认。
+  if (!strictVoiceSendPhrases.contains(candidate)) {
+    violations.add(VoiceSendTextViolation.extraBody);
+  }
+  if (violations.isNotEmpty) {
+    return StrictVoiceSendMatch(matched: false, violations: violations);
+  }
+  return StrictVoiceSendMatch(matched: true, phrase: candidate);
+}
+
+/// 声纹过滤证据。**未知**与不匹配都必须拒绝自动发送，不能当成本人。
+enum VoiceprintEvidence { notRequested, unknown, matched, mismatched }
+
+/// 显式开启的自动发送设置（默认关闭）。
+class VoiceSendSettings {
+  const VoiceSendSettings({
+    this.enabled = false,
+    this.voiceprintFilterEnabled = false,
+    this.calibration = const VoiceSendCalibrationEvidence.none(),
+  });
+
+  /// 用户显式试用「说完发送即发送」；默认关闭。
+  final bool enabled;
+
+  /// 是否启用了声纹过滤；启用后证据未知也不能自动发送。
+  final bool voiceprintFilterEnabled;
+
+  /// 自然语言 enforce 的校准证据；默认没有。
+  final VoiceSendCalibrationEvidence calibration;
+}
+
+/// 当前草稿与运行状态快照；授权必须绑定这些版本。
+class VoiceSendContext {
+  const VoiceSendContext({
+    required this.accountId,
+    required this.sessionId,
+    required this.draftText,
+    required this.revision,
+    required this.echoedRevision,
+    required this.attachmentVersion,
+    this.foreground = true,
+    this.processing = false,
+    this.hasPendingCandidate = false,
+    this.hasRerecordTarget = false,
+  });
+
+  final String accountId;
+  final String sessionId;
+  final String draftText;
+  final int revision;
+
+  /// UI 已回显的草稿版本；与 [revision] 不等时不得自动发送。
+  final int echoedRevision;
+
+  final int attachmentVersion;
+  final bool foreground;
+  final bool processing;
+  final bool hasPendingCandidate;
+  final bool hasRerecordTarget;
+}
+
+/// 拒绝自动发送的原因。
+enum VoiceSendRejection {
+  disabled,
+  emptyDraft,
+  revisionMismatch,
+  notEchoed,
+  notForeground,
+  processing,
+  pendingCandidate,
+  rerecordTarget,
+  voiceprintUnknown,
+  voiceprintMismatch,
+  notStrictMatch,
+}
+
+/// 授权结果。只有 [allowed] 为 true 才能原子认领 V3a 事务。
+class VoiceSendAuthorization {
+  const VoiceSendAuthorization({
+    required this.allowed,
+    this.rejection,
+    this.match,
+  });
+
+  final bool allowed;
+  final VoiceSendRejection? rejection;
+  final StrictVoiceSendMatch? match;
+}
+
+/// 评估一次严格语音发送确认。
+VoiceSendAuthorization authorizeVoiceSend({
+  required VoiceSendSettings settings,
+  required VoiceSendContext context,
+  required String rawTranscript,
+  VoiceprintEvidence voiceprint = VoiceprintEvidence.unknown,
+}) {
+  final match = matchStrictVoiceSend(rawTranscript);
+  if (!settings.enabled) {
+    return const VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.disabled,
+    );
+  }
+  if (context.draftText.trim().isEmpty) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.emptyDraft,
+      match: match,
+    );
+  }
+  if (context.revision != context.echoedRevision) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.notEchoed,
+      match: match,
+    );
+  }
+  if (!context.foreground) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.notForeground,
+      match: match,
+    );
+  }
+  if (context.processing) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.processing,
+      match: match,
+    );
+  }
+  if (context.hasPendingCandidate) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.pendingCandidate,
+      match: match,
+    );
+  }
+  if (context.hasRerecordTarget) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.rerecordTarget,
+      match: match,
+    );
+  }
+  if (settings.voiceprintFilterEnabled &&
+      voiceprint != VoiceprintEvidence.matched) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: voiceprint == VoiceprintEvidence.mismatched
+          ? VoiceSendRejection.voiceprintMismatch
+          : VoiceSendRejection.voiceprintUnknown,
+      match: match,
+    );
+  }
+  if (!match.matched) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.notStrictMatch,
+      match: match,
+    );
+  }
+  return VoiceSendAuthorization(allowed: true, match: match);
+}
+
+/// 自然语言 enforce 的两项独立前置证据。
+class VoiceSendCalibrationEvidence {
+  const VoiceSendCalibrationEvidence({
+    this.jevCalibrationCandidate = false,
+    this.reviewedLocalRules = false,
+  });
+
+  const VoiceSendCalibrationEvidence.none()
+    : jevCalibrationCandidate = false,
+      reviewedLocalRules = false;
+
+  final bool jevCalibrationCandidate;
+  final bool reviewedLocalRules;
+
+  bool get complete => jevCalibrationCandidate && reviewedLocalRules;
+}
+
+/// shadow 结果：只统计「若 enforce 会发送」，永不执行。
+class NaturalLanguageSendShadow {
+  const NaturalLanguageSendShadow({
+    required this.wouldSend,
+    required this.enforced,
+    required this.reason,
+  });
+
+  final bool wouldSend;
+  final bool enforced;
+  final String reason;
+}
+
+/// 自然语言发送门控。默认只 shadow，没有执行入口。
+class NaturalLanguageSendGate {
+  const NaturalLanguageSendGate({
+    this.calibration = const VoiceSendCalibrationEvidence.none(),
+    this.enforceEnabled = false,
+  });
+
+  final VoiceSendCalibrationEvidence calibration;
+  final bool enforceEnabled;
+
+  /// 未来 enforce 必须同时具备 Jev 校准候选、经评审的本地规则与显式开关。
+  bool get canEnforce =>
+      enforceEnabled &&
+      calibration.jevCalibrationCandidate &&
+      calibration.reviewedLocalRules;
+
+  /// 产生 shadow 统计；当前版本无论证据如何都**不执行**发送。
+  NaturalLanguageSendShadow evaluate(String raw) {
+    final trimmed = raw.trim();
+    final wouldSend =
+        !matchStrictVoiceSend(trimmed).matched &&
+        (trimmed.contains('发出去') ||
+            trimmed.contains('发送') ||
+            trimmed.contains('提交')) &&
+        !trimmed.contains('不') &&
+        !trimmed.contains('别');
+    final reason = !calibration.jevCalibrationCandidate
+        ? '缺少 Jev 校准候选'
+        : !calibration.reviewedLocalRules
+        ? '缺少经评审的本地整句规则/模板'
+        : !enforceEnabled
+        ? 'enforce 开关未开启'
+        : '自然语言发送当前只做 shadow，不执行';
+    return NaturalLanguageSendShadow(
+      wouldSend: wouldSend,
+      enforced: false,
+      reason: reason,
+    );
+  }
+}
+
+/// 设置页暴露的三种语音发送模式。
+enum VoiceSendMode {
+  /// 默认：语音只追加正文，绝不发送。
+  off,
+
+  /// 显式试用：严格闭集确认才允许自动发送。
+  strictConfirmation,
+
+  /// 自然语言只做 shadow 统计；当前版本永不执行发送。
+  naturalLanguageShadow,
+}
+
+/// 按账号持久化的语音发送偏好。
+class VoiceSendPreferences {
+  const VoiceSendPreferences({
+    this.mode = VoiceSendMode.off,
+    this.voiceprintFilterEnabled = false,
+  });
+
+  final VoiceSendMode mode;
+  final bool voiceprintFilterEnabled;
+
+  /// 只有严格确认模式才产生自动发送资格；模式选择本身不授权任何一次发送。
+  VoiceSendSettings toSettings({
+    VoiceSendCalibrationEvidence calibration =
+        const VoiceSendCalibrationEvidence.none(),
+  }) => VoiceSendSettings(
+    enabled: mode == VoiceSendMode.strictConfirmation,
+    voiceprintFilterEnabled: voiceprintFilterEnabled,
+    calibration: calibration,
+  );
+
+  VoiceSendPreferences copyWith({
+    VoiceSendMode? mode,
+    bool? voiceprintFilterEnabled,
+  }) => VoiceSendPreferences(
+    mode: mode ?? this.mode,
+    voiceprintFilterEnabled:
+        voiceprintFilterEnabled ?? this.voiceprintFilterEnabled,
+  );
+
+  factory VoiceSendPreferences.fromStored({
+    String? mode,
+    bool voiceprintFilterEnabled = false,
+  }) => VoiceSendPreferences(
+    mode: parseVoiceSendMode(mode),
+    voiceprintFilterEnabled: voiceprintFilterEnabled,
+  );
+}
+
+/// 偏好键按账号隔离；切账号不能沿用别人的发送模式。
+String voiceSendModePreferenceKey(String accountId) =>
+    'voice.send_mode.v1.$accountId';
+
+String voiceSendVoiceprintPreferenceKey(String accountId) =>
+    'voice.voiceprint_filter.v1.$accountId';
+
+VoiceSendMode parseVoiceSendMode(String? raw) {
+  for (final mode in VoiceSendMode.values) {
+    if (mode.name == raw) return mode;
+  }
+  return VoiceSendMode.off;
+}

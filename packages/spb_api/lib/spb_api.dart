@@ -31,3 +31,4 @@ export 'src/session_credential.dart';
 export 'src/speech_api.dart';
 export 'src/token_store.dart';
 export 'src/ufs_api.dart';
+export 'src/voice_api.dart';

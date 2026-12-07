@@ -3251,6 +3251,14 @@ class _SettingsPage extends ConsumerWidget {
       // 都没有）。与移动端同名同构。
       pickDirectory: ref.watch(pickDirectoryProvider),
       voiceActivation: ref.watch(voiceActivationProvider),
+      voiceSendPreferences:
+          ref.watch(voiceSendPreferencesProvider).value ??
+          const VoiceSendPreferences(),
+      onVoiceSendModeChanged: (mode) =>
+          ref.read(voiceSendPreferencesProvider.notifier).setMode(mode),
+      onVoiceprintFilterChanged: (enabled) => ref
+          .read(voiceSendPreferencesProvider.notifier)
+          .setVoiceprintFilterEnabled(enabled),
       desktopInfo: DesktopIntegrationInfo(
         visible: ref.watch(desktopCapabilitiesProvider).isSupported,
         hotkeyLabel: HotkeyBinding.quickCapture.label,
@@ -3368,8 +3376,17 @@ class _SettingsPage extends ConsumerWidget {
       },
       onSignOut: () async {
         final userId = ref.read(currentUserIdProvider).value;
+        // 撤销本机能力可能需要停协程/清设备归属，不能阻塞凭证清除：
+        // 登出必须立即生效，失败只记录，不影响用户回登录页。
         if (userId != null) {
-          await ref.read(localCapabilityRuntimeManagerProvider).revoke(userId);
+          unawaited(
+            ref
+                .read(localCapabilityRuntimeManagerProvider)
+                .revoke(userId)
+                .catchError((Object e) {
+                  SpbLog.warn('登出时撤销本机能力失败', {'error': e.toString()});
+                }),
+          );
         }
         await ref.read(authControllerProvider).signOut();
         if (context.mounted) context.go(SpbRoutes.login);
@@ -3449,6 +3466,9 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       fillController: fill,
       fillMode: host?.quickCaptureFillMode,
       voiceActivation: ref.watch(voiceActivationProvider),
+      // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
+      voiceDecide: ref.watch(voiceDecisionApiProvider).decide,
+      voiceEdit: ref.watch(voiceDraftEditApiProvider).edit,
       // 桌面端是**单窗口**：`showWindow(settings)` 会把当前路由换成 `/settings`
       // 并还原窗口形态，悬浮窗里的草稿随之消失（即 `settingsDiscardsDraft`
       // 保持默认的 true，页面会先弹确认框）。
@@ -3457,12 +3477,26 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
             .read(desktopCapabilitiesProvider)
             .showWindow(WindowRole.settings);
       },
-      submit: ({required input, required attachments, onUploadProgress}) =>
-          useCase.submit(
+      submit:
+          ({
+            required input,
+            required attachments,
+            onUploadProgress,
+            attempt,
+            canEnqueue,
+          }) => useCase.submit(
             input: input,
             attachments: attachments,
             onUploadProgress: onUploadProgress,
+            attempt: attempt,
+            canEnqueue: canEnqueue,
           ),
+      submissionStore: ref.watch(submissionAttemptStoreProvider),
+      submissionAccountId: () => ref.read(currentUserIdProvider).value ?? '',
+      submissionActive: () => true,
+      voiceSendSettings: ref.watch(voiceSendSettingsProvider),
+      // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
+      voiceprintEvidence: () => VoiceprintEvidence.unknown,
       dragDrop: ref.watch(dragDropCapabilityProvider),
       // 内容高度上报 → 把窗口高度贴合内容（否则固定高度会留一大片空白，
       // 见 `OverlayQuickCapturePage.onContentHeight` 的说明）。

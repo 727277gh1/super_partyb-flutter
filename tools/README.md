@@ -43,3 +43,4 @@ for f in tools/check_*.sh; do bash "$f" || break; done
 | `tools/sync_event_catalog.sh` | 刷新 vendored 的事件契约目录（服务端 `docs/event-catalog.json`，流程见 `packages/spb_models/fixtures/README.md`）|
 | `tools/sync_notification_contract.sh` | 同步 Go 通知 DTO/类型样本，PWA 与 SPBF 共用行为对拍 |
 | `tools/scrub-history.sh` | 开源前清理历史中的真实标识；只重写历史，用法见脚本头 |
+| `tools/voice_eval.dart` | 连续语音离线评测（V0 基线）：读取标注与预测，报意图 precision/recall、unknown 比例、发送误发/漏发、risk-coverage 与零误发 95% 上界，按 speaker/device/policy 分组。只输出统计与假案例 ID，不输出正文；不调用 provider。`--self-test` 用合成样例 `tools/voice_eval_cases.json` 验证口径。契约仍为候选提案 |

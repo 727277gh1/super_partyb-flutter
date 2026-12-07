@@ -258,6 +258,8 @@ void main() {
               required String input,
               required List<QuickCaptureAttachment> attachments,
               void Function(int done, int total)? onUploadProgress,
+              SubmissionAttempt? attempt,
+              bool Function()? canEnqueue,
             }) async => const QuickCaptureEnqueueResult(delivered: true),
             dragDrop: dragDrop,
           ),

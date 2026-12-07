@@ -199,7 +199,13 @@ void main() {
         voiceActivation: activation,
         dragDrop: const NoopDragDropCapability(),
         submit:
-            ({required input, required attachments, onUploadProgress}) async {
+            ({
+              required input,
+              required attachments,
+              onUploadProgress,
+              SubmissionAttempt? attempt,
+              bool Function()? canEnqueue,
+            }) async {
               submits++;
               return const QuickCaptureEnqueueResult(delivered: true);
             },
@@ -239,8 +245,13 @@ void main() {
           onClose: () {
             closed = true;
           },
-          submit: ({required input, required attachments, onUploadProgress}) =>
-              delivery.future,
+          submit: ({
+            required input,
+            required attachments,
+            onUploadProgress,
+            SubmissionAttempt? attempt,
+            bool Function()? canEnqueue,
+          }) => delivery.future,
         ),
       ),
     );
@@ -270,6 +281,8 @@ void main() {
             required input,
             required attachments,
             onUploadProgress,
+            SubmissionAttempt? attempt,
+            bool Function()? canEnqueue,
           }) async => const QuickCaptureEnqueueResult(delivered: true),
         ),
       ),

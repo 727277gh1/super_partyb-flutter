@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
+import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 import 'package:spb_ui/spb_ui.dart';
 
@@ -28,7 +30,23 @@ typedef OverlaySubmit = Future<QuickCaptureEnqueueResult> Function({
   required String input,
   required List<QuickCaptureAttachment> attachments,
   void Function(int done, int total)? onUploadProgress,
+  SubmissionAttempt? attempt,
+  bool Function()? canEnqueue,
 });
+
+/// 连续语音决策回调（真实端点 `POST /api/voice/decisions`）。
+///
+/// null 表示宿主没有接入决策端点：连续听写退化为 V1 的直接追加，候选与
+/// 发送资格都不生效（旧宿主/旧测试保持原行为）。
+typedef VoiceDecide = Future<VoiceDecisionResponse> Function(
+  VoiceDecisionRequest request,
+);
+
+/// 草稿改写回调（真实端点 `POST /api/voice/draft-edits`）。
+/// null 表示宿主未接入改写：采纳 edit 候选只解决候选，不改写草稿。
+typedef VoiceDraftEdit = Future<VoiceDraftEditResponse> Function(
+  VoiceDraftEditRequest request,
+);
 
 /// 单个附件的上限（字节）。
 ///
@@ -104,17 +122,31 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.initialFiles = const [],
     this.initialError,
     this.voiceActivation,
+    this.voiceDecide,
+    this.voiceEdit,
     this.commandIntent,
     this.onOpenSettings,
     this.settingsDiscardsDraft = true,
     this.fillController,
     this.fillMode,
+    this.submissionStore,
+    this.submissionAccountId,
+    this.submissionSessionId,
+    this.submissionActive,
+    this.voiceSendSettings,
+    this.voiceprintEvidence,
   });
 
   /// 桌面端可选的“生成并填入”能力；移动端不装配。
   final QuickCaptureFillController? fillController;
   final ValueNotifier<bool>? fillMode;
   final VoiceActivationController? voiceActivation;
+
+  /// 连续语音决策回调；null 时连续听写按 V1 直接追加。
+  final VoiceDecide? voiceDecide;
+
+  /// 草稿改写回调；null 时 edit 候选只解决候选、不改写。
+  final VoiceDraftEdit? voiceEdit;
 
   /// 宿主投递「请开始一条语音命令」的通道（快捷方式 / 桌面小组件用）。
   ///
@@ -152,6 +184,24 @@ class OverlayQuickCapturePage extends StatefulWidget {
 
   /// 提交实现。生产传 `QuickCaptureEnqueueUseCase.submit` 的适配闭包。
   final OverlaySubmit submit;
+
+  /// app 级事务表：跨页面重建保留固定请求键与受理状态。
+  final SubmissionAttemptStore? submissionStore;
+
+  /// 当前账号（同步读取）；变化后不得发出旧账号的 enqueue。
+  final String Function()? submissionAccountId;
+
+  /// 采集会话 id；仅记录在事务中，跨页面重建不换键。
+  final String Function()? submissionSessionId;
+
+  /// 宿主是否在前台；false 时尚未发出的 enqueue 必须再等一次。
+  final bool Function()? submissionActive;
+
+  /// 显式启用语音发送确认；null/未启用时「发送」只是正文。
+  final VoiceSendSettings? voiceSendSettings;
+
+  /// 声纹过滤证据；未接入时返回未知，绝不伪造 matched。
+  final VoiceprintEvidence Function()? voiceprintEvidence;
 
   /// 拖拽能力（移动端注入 [NoopDragDropCapability]）。
   ///
@@ -274,10 +324,46 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// 故用「见过 active 相位」作为已开始的证据，再按 `off` 判结束。
   bool _commandArmed = false;
 
+  /// 连续听写会话（默认关闭；只有用户点「连续听写」才启动）。
+  ///
+  /// 草稿版本、撤销和「哪一句算过期」只在 [ContinuousVoiceSession] 里判断，
+  /// 页面只负责把平台采集相位适配成 domain 事件（`beginUtterance` 在进入
+  /// 转写时调用）。
+  late ContinuousVoiceSession _continuousSession;
+
+  /// 决策候选会话：有界候选 + 发送资格（V2）。
+  late VoiceDecisionSession _decisionSession;
+
+  /// 改写/重录会话：快照、diff、撤销与重录目标。
+  late VoiceDraftEditSession _editSession;
+
+  /// 待重录的候选 ID（下一句转写替换该候选文本，而不是追加）。
+  String? _rerecordCandidateId;
+
+  bool _editBusy = false;
+  int _editSeq = 0;
+
+  /// 决策请求的会话关联 ID（同一页面实例稳定；仅用于关联，不是凭证）。
+  late String _voiceSessionId;
+
+  bool _decideBusy = false;
+
+  bool get _continuousActive =>
+      _continuousSession.phase != ContinuousVoicePhase.off;
+
   @override
   void initState() {
     super.initState();
     _controller.text = widget.initialText;
+    _continuousSession = ContinuousVoiceSession(
+      initialText: widget.initialText,
+    );
+    _decisionSession = VoiceDecisionSession(voice: _continuousSession);
+    _editSession = VoiceDraftEditSession(
+      voice: _continuousSession,
+      decisions: _decisionSession,
+    );
+    _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     if (widget.initialError != null) {
       _hint = Hint(widget.initialError!, HintKind.error);
     }
@@ -355,6 +441,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       if (!mounted) return;
       final voice = widget.voiceActivation;
       final text = voice?.transcript;
+      if (_continuousActive) {
+        _onContinuousVoiceChanged(voice);
+        return;
+      }
       if (text != null && text.isNotEmpty && _commandMode) {
         // 命令模式只处理转写，不把命令词当正文追加。
         _dispatchVoiceCommand(voice!, text);
@@ -372,6 +462,225 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       }
       setState(() {});
     });
+  }
+
+  /// 连续听写：把采集相位适配成 domain 事件，并回写草稿。
+  ///
+  /// 三个转换点：
+  /// - 进入 `transcribing` → `beginUtterance()` 绑定当前草稿版本；
+  /// - 转写到达 → `applyTranscript()`，只有基础版本未变才追加；
+  /// - 空闲/租约丢失/外部停止 → `pauseForIdle()` / `stop()`。
+  void _onContinuousVoiceChanged(VoiceActivationController? voice) {
+    final session = _continuousSession;
+    if (voice == null) return;
+    final text = voice.transcript;
+    if (voice.phase == VoiceActivationPhase.transcribing && session.canListen) {
+      session.beginUtterance();
+    }
+    if (text != null && text.isNotEmpty) {
+      final token = session.pendingToken;
+      if (token != null && _rerecordCandidateId != null) {
+        final candidateId = _rerecordCandidateId!;
+        _rerecordCandidateId = null;
+        final plan = _editSession.planRerecord(candidateId: candidateId);
+        session.discardUtterance(token);
+        voice.acknowledgeTranscript(voice.transcriptRevision);
+        final applied =
+            !plan.requiresClarification &&
+            _editSession.applyRerecord(plan, text);
+        if (applied) {
+          _syncDraftFromSession();
+          _hint = Hint('已用新录音替换「${plan.replacementTarget}」', HintKind.info);
+        } else {
+          _hint = Hint(plan.reason ?? '无法确定要替换哪一句，请先处理候选', HintKind.warn);
+        }
+        setState(() {});
+        return;
+      }
+      if (token != null) {
+        final outcome = session.applyTranscript(
+          token,
+          text,
+          quality: voice.lastCaptureQuality,
+        );
+        voice.acknowledgeTranscript(voice.transcriptRevision);
+        if (outcome == VoiceTranscriptOutcome.applied ||
+            outcome == VoiceTranscriptOutcome.stale) {
+          _syncDraftFromSession();
+        }
+        if (outcome == VoiceTranscriptOutcome.applied) {
+          _maybeAutoSend(text);
+        }
+        if (outcome == VoiceTranscriptOutcome.applied &&
+            widget.voiceDecide != null) {
+          _startVoiceDecision(
+            utteranceId: token.utteranceId,
+            latestText: text.trim(),
+          );
+        }
+        if (session.message != null) {
+          _hint = Hint(session.message!, HintKind.info);
+        }
+        setState(() {});
+        return;
+      }
+    }
+    if (session.isProcessing &&
+        voice.phase == VoiceActivationPhase.error &&
+        !voice.canRetry) {
+      session.fail(voice.error ?? '转写失败，请重试');
+    }
+    if (voice.continuousIdle && !session.isProcessing) {
+      session.pauseForIdle();
+    } else if (!voice.continuousMode &&
+        voice.phase == VoiceActivationPhase.off &&
+        session.canListen) {
+      session.stop();
+      _hint = Hint(voice.error ?? '连续听写已结束，草稿已保留', HintKind.warn);
+    }
+    if (voice.leaseLossReason != null && session.isProcessing) {
+      session.fail(voice.leaseLossReason!);
+    }
+    setState(() {});
+  }
+
+  /// 显式试用「说完发送即发送」：严格确认只触发一次既有提交事务。
+  ///
+  /// 确认短语本身不是正文：授权通过后先撤销这次追加，再用撤销后的草稿与
+  /// 版本认领 V3a 事务。未授权时保留正文（便于用户手动删除/改写），不发送。
+  void _maybeAutoSend(String rawTranscript) {
+    final settings = widget.voiceSendSettings;
+    if (settings == null || !settings.enabled) return;
+    if (_fillMode) {
+      // 「生成并填入」是生成，不是发送；语音确认不能把它转成 enqueue。
+      return;
+    }
+    if (widget.submissionStore == null) {
+      // 没有事务表就不能保证固定请求键；宁可不发，也不制造可重复的隐式发送。
+      setState(() {
+        _hint = const Hint('语音发送未接入提交事务，未自动发送', HintKind.warn);
+      });
+      return;
+    }
+    if (widget.voiceDecide != null || _decideBusy) {
+      // 决策链路在途时先让它落地；这里不抢跑发送资格。
+      return;
+    }
+    final match = matchStrictVoiceSend(rawTranscript);
+    if (!match.matched) return;
+    final session = _continuousSession;
+    final before = session.lastOperation?.before ?? session.text;
+    final context = VoiceSendContext(
+      accountId: widget.submissionAccountId?.call() ?? '',
+      sessionId: _voiceSessionId,
+      draftText: before,
+      revision: session.revision,
+      echoedRevision: session.revision,
+      attachmentVersion: _attachments.length,
+      foreground: widget.submissionActive?.call() ?? true,
+      processing:
+          session.isProcessing ||
+          _editBusy ||
+          _fillBusy ||
+          _busy ||
+          _editSession.hasPending ||
+          _editSession.retryInstruction != null,
+      hasPendingCandidate: _decisionSession.hasPending,
+      hasRerecordTarget: _rerecordCandidateId != null,
+    );
+    final authorization = authorizeVoiceSend(
+      settings: settings,
+      context: context,
+      rawTranscript: rawTranscript,
+      voiceprint:
+          widget.voiceprintEvidence?.call() ?? VoiceprintEvidence.unknown,
+    );
+    if (!authorization.allowed) {
+      setState(() {
+        _hint = Hint(
+          _autoSendRejectionText(authorization.rejection),
+          HintKind.warn,
+        );
+      });
+      return;
+    }
+    // 撤销确认短语；undo 会递增版本，提交事务必须绑定撤销后的当前版本。
+    if (!session.undo()) return;
+    _syncDraftFromSession();
+    setState(() => _hint = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(_handleSubmit(automatic: true));
+    });
+  }
+
+  String _autoSendRejectionText(VoiceSendRejection? rejection) {
+    switch (rejection) {
+      case VoiceSendRejection.disabled:
+        return '语音发送未启用，「发送」只作为正文保留';
+      case VoiceSendRejection.emptyDraft:
+        return '草稿为空，未自动发送';
+      case VoiceSendRejection.revisionMismatch:
+      case VoiceSendRejection.notEchoed:
+        return '草稿版本已变化，确认未自动发送';
+      case VoiceSendRejection.notForeground:
+        return '应用不在前台，未自动发送';
+      case VoiceSendRejection.processing:
+        return '还有工作在处理中，未自动发送';
+      case VoiceSendRejection.pendingCandidate:
+        return '还有未解决的语音候选，先处理后才能发送';
+      case VoiceSendRejection.rerecordTarget:
+        return '正在等待重录，未自动发送';
+      case VoiceSendRejection.voiceprintUnknown:
+        return '声纹证据未知，已拒绝自动发送';
+      case VoiceSendRejection.voiceprintMismatch:
+        return '声纹不匹配，已拒绝自动发送';
+      case VoiceSendRejection.notStrictMatch:
+        return '这句话不是纯发送确认，已作为正文保留';
+      case null:
+        return '未自动发送';
+    }
+  }
+
+  /// 把 domain 草稿回写到输入框（光标置于末尾）。
+  ///
+  /// 同步触发 [_onTextChanged]，后者会用同一文本调用 `setText`，因值相同而
+  /// 不递增版本，不会打破版本关联。
+  void _syncDraftFromSession() {
+    final text = _continuousSession.text;
+    if (_controller.text == text) return;
+    _controller.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
+  /// 连续模式下的状态行文案：处理中绝不宣称「正在听」。
+  String _continuousStatus(VoiceActivationController? voice) {
+    final session = _continuousSession;
+    if (session.isProcessing ||
+        voice?.phase == VoiceActivationPhase.transcribing ||
+        voice?.phase == VoiceActivationPhase.review) {
+      return '正在转写…';
+    }
+    if (_decisionSession.hasPending) {
+      return '有 ${_decisionSession.pendingCount} 条语音候选待处理';
+    }
+    if (_decideBusy) return '正在理解这句话…';
+    if (session.phase == ContinuousVoicePhase.paused ||
+        voice?.phase == VoiceActivationPhase.paused) {
+      return '已暂停（草稿已保留）';
+    }
+    if (voice?.phase == VoiceActivationPhase.error) {
+      return voice?.error ?? '语音采集失败';
+    }
+    final message = session.message;
+    if (message != null && message.isNotEmpty) return message;
+    if (voice?.phase == VoiceActivationPhase.recording) {
+      return '正在听…（说完停顿即可）';
+    }
+    if (voice?.phase == VoiceActivationPhase.starting) return '正在打开麦克风…';
+    return '正在听…';
   }
 
   /// 命令采集是否已**开始过**，或已**在没有结果的情况下结束**。
@@ -475,6 +784,373 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     });
   }
 
+  /// 显式开启连续听写（默认关闭；不允许唤醒词或听写入口隐式开启）。
+  Future<void> _startContinuousMode() async {
+    final voice = widget.voiceActivation;
+    if (voice == null) {
+      setState(() => _hint = const Hint('当前入口不支持语音输入', HintKind.warn));
+      return;
+    }
+    if (_busy || _fillBusy) {
+      setState(() => _hint = const Hint('正在发送，请稍候…', HintKind.info));
+      return;
+    }
+    if (_continuousActive) return;
+    if (_commandMode) _exitCommandMode();
+    final session = _continuousSession..start();
+    _focusNode.unfocus();
+    setState(() => _hint = null);
+    await voice.startContinuousListening();
+    if (!mounted) return;
+    const started = {
+      VoiceActivationPhase.starting,
+      VoiceActivationPhase.listening,
+      VoiceActivationPhase.recording,
+    };
+    if (!voice.continuousMode || !started.contains(voice.phase)) {
+      session.stop();
+      setState(
+        () =>
+            _hint = Hint(voice.error ?? '无法开始连续听写，请检查麦克风权限后重试', HintKind.warn),
+      );
+      return;
+    }
+    setState(() {});
+  }
+
+  /// 暂停 / 恢复连续听写（暂停只关麦，草稿与撤销历史保留）。
+  Future<void> _toggleContinuousPause() async {
+    final voice = widget.voiceActivation;
+    if (voice == null || !_continuousActive) return;
+    final paused =
+        _continuousSession.phase == ContinuousVoicePhase.paused ||
+        voice.continuousIdle;
+    if (paused) {
+      _continuousSession.resume();
+      setState(() {});
+      await voice.resumeContinuous();
+    } else {
+      _continuousSession.pause();
+      setState(() {});
+      await voice.pauseContinuous();
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// 结束连续听写：草稿保留，麦克风释放。
+  Future<void> _stopContinuousMode({String? message}) async {
+    if (!_continuousActive) return;
+    _continuousSession.stop();
+    _decisionSession.clear();
+    _editSession.invalidate('连续听写已结束');
+    setState(() => _hint = Hint(message ?? '已结束连续听写；草稿已保留', HintKind.info));
+    await widget.voiceActivation?.stopContinuous();
+  }
+
+  /// 撤销上一句仍可撤销的语音追加。
+  void _undoVoiceAppend() {
+    if (!_continuousSession.undo()) {
+      setState(() => _hint = const Hint('暂无可撤销的语音追加', HintKind.info));
+      return;
+    }
+    _syncDraftFromSession();
+    setState(() => _hint = const Hint('已撤销上一句语音追加', HintKind.info));
+  }
+
+  /// 发起一次语音决策（回调为 null 时不做任何事，保持 V1 直接追加）。
+  ///
+  /// 请求的 `base_revision` 取当前草稿版本：响应回来时若用户已改字，候选仍会
+  /// 保留但绑定旧版本；页面不会拿旧候选改新草稿。
+  void _startVoiceDecision({
+    required String utteranceId,
+    required String latestText,
+  }) {
+    final decide = widget.voiceDecide;
+    if (decide == null) return;
+    final request = VoiceDecisionRequest(
+      sessionId: _voiceSessionId,
+      utteranceId: utteranceId,
+      baseRevision: _continuousSession.revision,
+      draftText: _continuousSession.text,
+      latestText: latestText,
+      allowedIntents: VoiceIntent.values,
+    );
+    setState(() => _decideBusy = true);
+    unawaited(_runVoiceDecision(decide, request));
+  }
+
+  Future<void> _runVoiceDecision(
+    VoiceDecide decide,
+    VoiceDecisionRequest request,
+  ) async {
+    try {
+      final response = await decide(request);
+      if (!mounted) return;
+      _decisionSession.recordDecision(
+        response,
+        draftText: request.draftText,
+        latestText: request.latestText,
+      );
+      // 有未解决候选时停止采集：用户必须先回答，不能边说边攒。
+      await widget.voiceActivation?.pauseContinuous(
+        message: _decisionSession.pending.last.requiresClarification
+            ? '这条语音需要确认，处理后继续'
+            : '已生成语音候选，处理后继续',
+      );
+    } on Object catch (error) {
+      if (!mounted) return;
+      // 失败不吞本句：保留为 unknown 候选，并给出固定提示。
+      final failure = error is VoiceApiException
+          ? error.category.name
+          : 'unknown';
+      _decisionSession.recordFailure(
+        failure: failure,
+        sessionId: request.sessionId,
+        utteranceId: request.utteranceId,
+        baseRevision: request.baseRevision,
+        draftText: request.draftText,
+        latestText: request.latestText,
+      );
+      await widget.voiceActivation?.pauseContinuous(
+        message: error is VoiceApiException ? error.message : '语音理解失败，候选已保留',
+      );
+    } finally {
+      if (mounted) setState(() => _decideBusy = false);
+    }
+  }
+
+  /// 按候选 ID 回答（采纳/丢弃/重试/重录）。
+  Future<void> _resolveCandidate(
+    VoicePendingCandidate candidate,
+    VoiceClarificationReply reply,
+  ) async {
+    if (reply == VoiceClarificationReply.rerecord) {
+      // 重录先绑定目标、保留候选；下一句转写替换该文本而不是追加。
+      _rerecordCandidateId = candidate.candidateId;
+      setState(() => _hint = const Hint('请重说这一句（会替换而不是追加）', HintKind.info));
+      // 候选让 domain 停在 paused；重录需要重新允许收句。
+      if (_continuousSession.phase == ContinuousVoicePhase.paused) {
+        _continuousSession.resume();
+      }
+      final voice = widget.voiceActivation;
+      if (voice != null &&
+          voice.continuousMode &&
+          voice.phase == VoiceActivationPhase.paused) {
+        await voice.resumeContinuous();
+      }
+      return;
+    }
+    // resolveCandidate 会清掉候选的 requiresClarification 标记；先取值再解决。
+    final needsClarification = candidate.requiresClarification;
+    if (!_decisionSession.resolveCandidate(candidate.candidateId, reply)) {
+      return;
+    }
+    setState(() {
+      _hint = Hint(
+        reply == VoiceClarificationReply.adopt
+            ? '已采纳「${candidate.latestText}」'
+            : '已处理「${candidate.latestText}」',
+        HintKind.info,
+      );
+    });
+    if (reply == VoiceClarificationReply.adopt &&
+        candidate.topIntent == VoiceIntent.edit &&
+        !needsClarification &&
+        widget.voiceEdit != null) {
+      await _runDraftEdit(instruction: candidate.latestText);
+    }
+    if (reply == VoiceClarificationReply.retry &&
+        _continuousActive &&
+        widget.voiceDecide != null) {
+      _startVoiceDecision(
+        utteranceId: candidate.utteranceId,
+        latestText: candidate.latestText,
+      );
+      return;
+    }
+    if (!_decisionSession.hasPending) {
+      final voice = widget.voiceActivation;
+      if (voice != null &&
+          voice.continuousMode &&
+          voice.phase == VoiceActivationPhase.paused) {
+        await voice.resumeContinuous();
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  /// 发起一次草稿改写；结果落地前 `_canSubmit` 保持禁用。
+  Future<void> _runDraftEdit({required String instruction}) async {
+    final edit = widget.voiceEdit;
+    if (edit == null) return;
+    final data = _editSession.begin(
+      sessionId: _voiceSessionId,
+      utteranceId: 'e${++_editSeq}',
+      instruction: instruction,
+    );
+    if (data == null) {
+      setState(() => _hint = const Hint('改写要求为空或过长，未发起改写', HintKind.warn));
+      return;
+    }
+    setState(() => _editBusy = true);
+    try {
+      final response = await edit(
+        VoiceDraftEditRequest(
+          sessionId: data.sessionId,
+          utteranceId: data.utteranceId,
+          baseRevision: data.baseRevision,
+          originalText: data.originalText,
+          instruction: data.instruction,
+        ),
+      );
+      if (!mounted) return;
+      final outcome = _editSession.apply(response);
+      if (outcome == VoiceEditOutcome.applied) {
+        _syncDraftFromSession();
+        setState(() => _hint = const Hint('已改写草稿；可撤销或继续编辑', HintKind.info));
+      } else {
+        setState(() => _hint = const Hint('改写结果已过期，草稿未变；可重试', HintKind.warn));
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      final failure = error is VoiceApiException
+          ? error.category.name
+          : 'unknown';
+      _editSession.fail(failure);
+      setState(
+        () => _hint = Hint(
+          error is VoiceApiException ? error.message : '改写失败，草稿已保留，可重试',
+          HintKind.warn,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _editBusy = false);
+    }
+  }
+
+  void _undoEdit() {
+    if (!_editSession.undoLastEdit()) {
+      setState(() => _hint = const Hint('没有可撤销的改写', HintKind.info));
+      return;
+    }
+    _syncDraftFromSession();
+    setState(() => _hint = const Hint('已撤销这次改写', HintKind.info));
+  }
+
+  /// 改写结果面板：diff（辅助展示）、撤销与失败重试。
+  Widget _buildEditPanel() {
+    final changes = _editSession.lastChanges;
+    final retry = _editSession.retryInstruction;
+    if (changes.isEmpty && retry == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: SpbSpacing.xs),
+      child: Column(
+        key: const ValueKey('overlay-voice-edit-diff'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (changes.isNotEmpty)
+            Text('改写差异：${changes.map((c) => '${c.from} → ${c.to}').join('；')}'),
+          if (_editSession.lastWarnings.isNotEmpty)
+            Text('提示：${_editSession.lastWarnings.join('；')}'),
+          Wrap(
+            spacing: SpbSpacing.xs,
+            children: [
+              if (changes.isNotEmpty)
+                TextButton(
+                  key: const ValueKey('overlay-voice-edit-undo'),
+                  onPressed: _undoEdit,
+                  child: const Text('撤销改写'),
+                ),
+              if (retry != null)
+                TextButton(
+                  key: const ValueKey('overlay-voice-edit-retry'),
+                  onPressed: _editBusy
+                      ? null
+                      : () => unawaited(_runDraftEdit(instruction: retry)),
+                  child: const Text('重试改写'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 待解决候选列表（保留快照，不与当前草稿静默合并）。
+  Widget _buildCandidateList() {
+    return Padding(
+      padding: const EdgeInsets.only(top: SpbSpacing.xs),
+      child: Column(
+        key: const ValueKey('overlay-voice-candidates'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final candidate in _decisionSession.pending)
+            _buildCandidateCard(candidate),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCandidateCard(VoicePendingCandidate candidate) {
+    return Column(
+      key: ValueKey('overlay-voice-candidate-${candidate.candidateId}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          candidate.isUnknown
+              ? '未识别：${candidate.latestText}'
+              : '语音候选（${candidate.label}）：${candidate.latestText}',
+        ),
+        if (candidate.requiresClarification)
+          Text(
+            candidate.isUnknown
+                ? '这句没有可靠结果，请丢弃或重试'
+                : '需要确认：这句要${candidate.label}吗？',
+            key: ValueKey('overlay-candidate-clarify-${candidate.candidateId}'),
+          ),
+        Wrap(
+          spacing: SpbSpacing.xs,
+          children: [
+            TextButton(
+              key: ValueKey('overlay-candidate-adopt-${candidate.candidateId}'),
+              onPressed: candidate.isUnknown
+                  ? null
+                  : () => _resolveCandidate(
+                      candidate,
+                      VoiceClarificationReply.adopt,
+                    ),
+              child: const Text('采纳'),
+            ),
+            TextButton(
+              key: ValueKey(
+                'overlay-candidate-discard-${candidate.candidateId}',
+              ),
+              onPressed: () =>
+                  _resolveCandidate(candidate, VoiceClarificationReply.discard),
+              child: const Text('丢弃'),
+            ),
+            TextButton(
+              key: ValueKey('overlay-candidate-retry-${candidate.candidateId}'),
+              onPressed: () =>
+                  _resolveCandidate(candidate, VoiceClarificationReply.retry),
+              child: const Text('重试'),
+            ),
+            TextButton(
+              key: ValueKey(
+                'overlay-candidate-rerecord-${candidate.candidateId}',
+              ),
+              onPressed: () => _resolveCandidate(
+                candidate,
+                VoiceClarificationReply.rerecord,
+              ),
+              child: const Text('重录'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   /// 把一条**转写**结果分派到命令；不发起任何未列入闭集的动作。
   ///
   /// ## 为什么先 `acknowledgeTranscript`
@@ -564,6 +1240,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   @override
   void dispose() {
+    // 页面临走时停掉连续会话：否则麦克风会在页面已不存在时继续采集。
+    if (_continuousActive) {
+      _continuousSession.stop();
+      _decisionSession.clear();
+      unawaited(
+        widget.voiceActivation?.stopContinuous() ?? Future<void>.value(),
+      );
+    }
     // 页面临走时收回未消费的意图：否则下一次（听写）挂载会把它当成新请求。
     widget.commandIntent?.clear();
     widget.commandIntent?.removeListener(_onCommandIntent);
@@ -578,7 +1262,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     super.dispose();
   }
 
-  void _onTextChanged() => setState(() {});
+  void _onTextChanged() {
+    // 用户手动编辑也算新版本：在途转写的 baseRevision 随即使旧结果失效。
+    if (_continuousSession.text != _controller.text) {
+      _continuousSession.setText(_controller.text);
+    }
+    setState(() {});
+  }
 
   /// 输入框提示语（未显式指定时按平台能力选）。
   ///
@@ -615,6 +1305,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   bool get _hasPendingVoice {
     final voice = widget.voiceActivation;
     return _commandMode ||
+        _continuousActive ||
+        _decisionSession.hasPending ||
+        _editSession.hasPending ||
+        _editSession.retryInstruction != null ||
         voice?.phase == VoiceActivationPhase.recording ||
         voice?.phase == VoiceActivationPhase.transcribing ||
         voice?.canRetry == true ||
@@ -627,13 +1321,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       (!_fillMode || widget.fillController?.reply == null) &&
       !_loadingInitialFiles &&
       _hasDraft &&
-      !(widget.voiceActivation?.busy ?? false);
+      !(widget.voiceActivation?.busy ?? false) &&
+      // 在途转写时提交会把还没回填的一句挡在外面；等它落地或失败。
+      !_continuousSession.isProcessing &&
+      // 决策在途时也不能提交：候选还没落地，提交等于跳过领域资格。
+      !_decideBusy &&
+      !_editBusy &&
+      !_editSession.hasPending &&
+      // 有未解决语音候选时按钮/Enter 都不能绕过领域资格（V2 不自动发送）。
+      _decisionSession.sendAllowed;
 
   /// 是否有附件超限（超限时禁止提交并给出明确提示）。
   bool get _hasOversizedAttachment =>
       _attachments.any((a) => a.tooLarge || a.size < 0);
 
-  Future<void> _handleSubmit() async {
+  Future<void> _handleSubmit({bool automatic = false}) async {
     if (!_canSubmit) return;
     if (_fillMode) {
       if (_attachments.isNotEmpty) {
@@ -660,6 +1362,32 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     // Enter（重复投递）。
     final files = _attachments.map((a) => a.file).toList();
 
+    // 原子认领必须发生在任何异步读文件/上传之前：双击、Enter 与语音抢跑时，
+    // 事务表只会返回同一个 request_id，不会出现两个替代键。
+    final accountId = widget.submissionAccountId?.call() ?? '';
+    final store = widget.submissionStore;
+    SubmissionAttempt? attempt;
+    if (store != null) {
+      attempt = store.claim(
+        accountId: accountId,
+        sessionId: widget.submissionSessionId?.call() ?? _voiceSessionId,
+        revision: _continuousSession.revision,
+        input: text,
+        attachments: [
+          for (final f in files)
+            SubmissionAttachment(filename: f.name, path: f.path),
+        ],
+        requiresAllAttachments: automatic,
+      );
+    }
+
+    if (_continuousActive) {
+      // 认领后立刻暂停下一句采集，避免提交事务与下一条语音互相改写草稿。
+      unawaited(
+        widget.voiceActivation?.pauseContinuous() ?? Future<void>.value(),
+      );
+    }
+
     setState(() {
       _busy = true;
       _hint = null;
@@ -678,7 +1406,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       //
       // 剪贴板粘贴是唯一没有路径的来源（字节本就在内存里），回退到 bytes。
       final attachments = <QuickCaptureAttachment>[];
-      for (final f in files) {
+      for (var i = 0; i < files.length; i++) {
+        final f = files[i];
+        final snapshot = attempt?.attachments[i];
         final path = f.path;
         if (path != null) {
           attachments.add(QuickCaptureAttachment(path: path, filename: f.name));
@@ -686,6 +1416,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         }
         try {
           final bytes = await f.readBytes();
+          snapshot?.attachBytes(bytes);
           attachments.add(
             QuickCaptureAttachment(bytes: bytes, filename: f.name),
           );
@@ -696,9 +1427,23 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         }
       }
 
+      // 紧邻 enqueue 复核账号、前台、会话与草稿版本；异步上传可能耗时很久。
+      bool canEnqueue() {
+        if (!mounted) return false;
+        final nowAccount = widget.submissionAccountId?.call() ?? '';
+        if (accountId.isNotEmpty && nowAccount != accountId) return false;
+        if (attempt != null &&
+            _continuousSession.revision != attempt.revision) {
+          return false;
+        }
+        return widget.submissionActive?.call() ?? true;
+      }
+
       final result = await widget.submit(
         input: text,
         attachments: attachments,
+        attempt: attempt,
+        canEnqueue: canEnqueue,
         onUploadProgress: (done, total) {
           if (!mounted) return;
           setState(() => _uploadProgress = (done, total));
@@ -707,34 +1452,63 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
       if (!mounted) return;
 
+      final stillSameVersion =
+          attempt == null ||
+          (_continuousSession.revision == attempt.revision &&
+              (widget.submissionAccountId?.call() ?? '') == accountId);
       if (result.delivered) {
-        // 成功：清空输入与附件。
-        _controller.clear();
-        setState(() {
-          _busy = false;
-          _uploadProgress = null;
-          _attachments.clear();
-          // 部分附件失败时**不关窗**：让用户看到哪几个没发成功，
-          // 否则消息发出去了但少带文件，用户完全无从察觉。
-          _hint = result.hasFailedUploads
-              ? Hint(
-                  '已发送，但 ${result.failedUploads.length} 个附件失败：'
-                  '${result.failedUploads.map((f) => f.filename).join('、')}',
-                  HintKind.warn,
-                )
-              : null;
-        });
+        // 成功：清空输入与附件；连续听写也结束（麦克风不应跟着草稿一起留着）。
+        if (_continuousActive) {
+          _continuousSession.stop();
+          unawaited(
+            widget.voiceActivation?.stopContinuous() ?? Future<void>.value(),
+          );
+        }
+        if (attempt != null && store != null && stillSameVersion) {
+          store.clearAccepted(
+            accountId: accountId,
+            requestId: attempt.requestId,
+            revision: attempt.revision,
+          );
+        }
+        if (stillSameVersion) {
+          _controller.clear();
+          setState(() {
+            _busy = false;
+            _uploadProgress = null;
+            _attachments.clear();
+            // 部分附件失败时**不关窗**：让用户看到哪几个没发成功，
+            // 否则消息发出去了但少带文件，用户完全无从察觉。
+            _hint = result.hasFailedUploads
+                ? Hint(
+                    '已发送，但 ${result.failedUploads.length} 个附件失败：'
+                    '${result.failedUploads.map((f) => f.filename).join('、')}',
+                    HintKind.warn,
+                  )
+                : null;
+          });
+        } else {
+          // 迟到的成功只属于旧版本：不清空用户正在编辑的新草稿。
+          setState(() {
+            _busy = false;
+            _uploadProgress = null;
+            _hint = const Hint('消息已受理，但草稿已变化，未清空当前内容', HintKind.info);
+          });
+          return;
+        }
         if (!result.hasFailedUploads &&
             !(widget.voiceActivation?.busy ?? false) &&
             widget.voiceActivation?.transcript == null) {
           widget.onClose?.call();
         }
       } else {
-        // 未投递：**保留输入与附件**（用户多半想重试同一句话，清空会让他重打）。
+        // 未投递/未知都**保留输入与附件**（用户多半想重试同一句话，清空会让他重打）。
         setState(() {
           _busy = false;
           _uploadProgress = null;
-          _hint = Hint(result.error?.message ?? '提交失败', HintKind.error);
+          _hint = result.status == SubmissionAcceptance.acceptanceUnknown
+              ? const Hint('受理结果未知，草稿已保留；重试会复用同一请求键', HintKind.warn)
+              : Hint(result.error?.message ?? '提交失败', HintKind.error);
         });
       }
     } on SpbError catch (e) {
@@ -1088,7 +1862,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
                 // 展示，若把按钮挤在它里，没开监听时就永远找不到入口。
                 TextButton.icon(
                   key: const ValueKey('overlay-voice-command'),
-                  onPressed: _busy || _fillBusy
+                  onPressed: _busy || _fillBusy || _continuousActive
                       ? null
                       : (_commandMode
                             ? () => _exitCommandMode()
@@ -1101,6 +1875,55 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
                   ),
                   label: Text(_commandMode ? '退出命令模式' : '语音命令'),
                 ),
+                // 连续听写：默认关闭，显式点「连续听写」才开麦；命令模式与
+                // 连续听写互斥（两个入口抢同一个采集设备）。
+                TextButton.icon(
+                  key: const ValueKey('overlay-continuous-voice'),
+                  onPressed: _busy || _fillBusy
+                      ? null
+                      : (_continuousActive
+                            ? () => _stopContinuousMode()
+                            : (_commandMode ? null : _startContinuousMode)),
+                  icon: Icon(
+                    _continuousActive
+                        ? Icons.stop_circle_outlined
+                        : Icons.multitrack_audio,
+                    size: 18,
+                  ),
+                  label: Text(_continuousActive ? '结束连续听写' : '连续听写'),
+                ),
+                if (_continuousActive) ...[
+                  TextButton.icon(
+                    key: const ValueKey('overlay-continuous-pause'),
+                    onPressed: _toggleContinuousPause,
+                    icon: const Icon(Icons.pause_circle_outline, size: 18),
+                    label: Text(
+                      _continuousSession.phase == ContinuousVoicePhase.paused ||
+                              (widget.voiceActivation?.continuousIdle ?? false)
+                          ? '继续'
+                          : '暂停',
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const ValueKey('overlay-continuous-undo'),
+                    onPressed: _continuousSession.hasUndo
+                        ? _undoVoiceAppend
+                        : null,
+                    icon: const Icon(Icons.undo, size: 18),
+                    label: const Text('撤销上一句'),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: SpbSpacing.xs,
+                    ),
+                    child: Text(
+                      _continuousStatus(widget.voiceActivation),
+                      key: const ValueKey('overlay-continuous-status'),
+                    ),
+                  ),
+                ],
+                if (_decisionSession.hasPending) _buildCandidateList(),
+                _buildEditPanel(),
                 const SizedBox(height: SpbSpacing.sm),
               ],
               if (_attachments.isNotEmpty) _buildAttachmentList(scheme),

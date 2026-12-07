@@ -1,0 +1,255 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:spb_platform/spb_platform.dart';
+
+/// 连续听写的采集端用例。
+///
+/// 守的是四条：
+/// 1. 同一会话内多句只开一次采集流（每句结束不关麦）；
+/// 2. 会话空闲预算只累计采集态时间，转写耗时不算；
+/// 3. 转写期间丢弃的音频不能成为下一句的 pre-roll；
+/// 4. 麦克风租约丢失后结束会话，不自动续录；旧的一次性命令端点保持不变。
+class _FakeSource implements PcmAudioSource, PcmAudioEventSource {
+  final _events = StreamController<PcmAudioSourceEvent>.broadcast();
+  StreamController<Uint8List>? stream;
+  int starts = 0;
+  int stops = 0;
+
+  @override
+  Stream<PcmAudioSourceEvent> get events => _events.stream;
+
+  @override
+  Future<Stream<Uint8List>> start() async {
+    starts++;
+    stream = StreamController<Uint8List>(sync: true);
+    return stream!.stream;
+  }
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    final current = stream;
+    stream = null;
+    if (current != null && !current.isClosed) await current.close();
+  }
+
+  @override
+  Future<void> dispose() async {
+    await stop();
+    await _events.close();
+  }
+
+  void feed(Uint8List frame) => stream!.add(frame);
+}
+
+Uint8List _speechFrame(int seed) {
+  return _encode(
+    List.generate(320, (i) {
+      final t = (i + seed * 320) / 16000;
+      return 0.2 * math.sin(2 * math.pi * 440 * t) +
+          0.08 * math.sin(2 * math.pi * 880 * t);
+    }),
+  );
+}
+
+Uint8List _encode(List<double> samples) {
+  final bytes = Uint8List(samples.length * 2);
+  final view = ByteData.sublistView(bytes);
+  for (var i = 0; i < samples.length; i++) {
+    view.setInt16(i * 2, (samples[i] * 32767).round(), Endian.little);
+  }
+  return bytes;
+}
+
+Uint8List _silence() => Uint8List(640);
+
+Future<void> _flush() => Future<void>.delayed(Duration.zero);
+
+void main() {
+  late _FakeSource source;
+  late VoiceActivationController controller;
+  late List<VoiceRecording> uploads;
+  late List<String> transcripts;
+  late DateTime now;
+
+  setUp(() {
+    source = _FakeSource();
+    uploads = [];
+    transcripts = ['第一句', '第二句', '第三句'];
+    now = DateTime(2026, 1, 1, 12);
+    controller = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (recording) async {
+        uploads.add(recording);
+        return transcripts.isEmpty ? '' : transcripts.removeAt(0);
+      },
+      onWake: () async {},
+      now: () => now,
+      continuousConfig: const ContinuousCaptureConfig(
+        silenceFrames: 15,
+        idleTimeout: Duration(seconds: 30),
+        preRollFrames: 10,
+      ),
+    );
+  });
+
+  tearDown(() async {
+    controller.dispose();
+    await _flush();
+  });
+
+  /// 以 20 ms 帧推进假时钟后再投喂，使空闲预算可确定性地累计。
+  void feed(List<Uint8List> frames) {
+    for (final frame in frames) {
+      now = now.add(const Duration(milliseconds: 20));
+      source.feed(frame);
+    }
+  }
+
+  List<Uint8List> speech(int frames) =>
+      List.generate(frames, (i) => _speechFrame(i));
+
+  Future<void> completeUtterance() async {
+    feed(speech(20));
+    expect(controller.phase, VoiceActivationPhase.recording);
+    feed(List.generate(15, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.review);
+  }
+
+  test('同一会话两句话只开一次采集流，顺序回填且需消费后才继续', () async {
+    await controller.startContinuousListening();
+    expect(source.starts, 1);
+    expect(controller.phase, VoiceActivationPhase.listening);
+
+    await completeUtterance();
+    expect(uploads, hasLength(1));
+    expect(controller.transcript, '第一句');
+    expect(controller.lastCaptureQuality?.durationMs, greaterThan(0));
+    // 未消费前不得继续录：否则下一句会覆盖尚未显示的草稿。
+    expect(controller.transcriptRevision, 1);
+
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(controller.transcript, isNull);
+    expect(source.starts, 1, reason: '继续听不得重开采集流');
+
+    await completeUtterance();
+    expect(uploads, hasLength(2));
+    expect(source.starts, 1);
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    expect(controller.phase, VoiceActivationPhase.listening);
+  });
+
+  test('30 秒空闲只累计采集时间：转写期间不计时，空闲后暂停且不关会话', () async {
+    await controller.startContinuousListening();
+
+    // 28 秒静音：还没到预算。
+    feed(List.generate(1400, (_) => _silence()));
+    expect(controller.phase, VoiceActivationPhase.listening);
+
+    // 进入转写并停留 60 秒的帧量：处理时间不计入空闲。
+    feed(speech(20));
+    expect(controller.phase, VoiceActivationPhase.recording);
+    feed(List.generate(15, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.review);
+    for (var i = 0; i < 3000; i++) {
+      now = now.add(const Duration(milliseconds: 20));
+      source.feed(_silence());
+    }
+    expect(controller.phase, VoiceActivationPhase.review);
+    expect(controller.continuousIdle, isFalse);
+
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    // 回到监听后空闲预算从那一刻重新计：再静音 5 秒仍应继续听。
+    feed(List.generate(250, (_) => _silence()));
+    expect(controller.phase, VoiceActivationPhase.listening);
+
+    // 超过 30 秒：暂停采集并提示，但会话与设备状态可恢复。
+    feed(List.generate(1530, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.paused);
+    expect(controller.continuousIdle, isTrue);
+    expect(controller.error, contains('长时间没有说话'));
+    expect(controller.continuousMode, isTrue, reason: '暂停不等于结束会话');
+
+    await controller.resumeContinuous();
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(controller.continuousIdle, isFalse);
+    expect(source.starts, 2, reason: '恢复会重新开流');
+  });
+
+  test('转写期间投喂的音频不会成为下一句 pre-roll', () async {
+    await controller.startContinuousListening();
+    await completeUtterance();
+    final firstBytes = uploads.single.bytes.length;
+    expect(firstBytes, greaterThan(44));
+
+    // 仍在 review：插件可能积压的音频必须被丢弃。
+    for (var i = 0; i < 100; i++) {
+      now = now.add(const Duration(milliseconds: 20));
+      source.feed(_speechFrame(i));
+    }
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    expect(controller.phase, VoiceActivationPhase.listening);
+
+    // 第二句只说了 10 帧有声；若 100 帧被残留，WAV 会显著变长。
+    await completeUtterance();
+    expect(uploads, hasLength(2));
+    final secondFrames = (uploads[1].bytes.length - 44) ~/ 640;
+    expect(
+      secondFrames,
+      lessThanOrEqualTo(45),
+      reason: '第二句最多 5 帧 pre-roll + 20 帧有声 + 15 帧静音',
+    );
+  });
+
+  test('麦克风租约丢失：结束连续会话，不自动续录', () async {
+    await controller.startContinuousListening();
+    expect(controller.continuousMode, isTrue);
+
+    source._events.add(PcmAudioSourceEvent.interrupted);
+    await _flush();
+
+    expect(controller.phase, VoiceActivationPhase.error);
+    expect(controller.continuousMode, isFalse);
+    expect(controller.leaseLossRevision, 1);
+    expect(controller.leaseLossReason, contains('麦克风被系统'));
+
+    final starts = source.starts;
+    await controller.resumeContinuous();
+    await _flush();
+    expect(source.starts, starts, reason: '租约丢失后不允许自动恢复采集');
+    expect(controller.phase, VoiceActivationPhase.error);
+  });
+
+  test('手动录音占用麦克风也按租约丢失结束会话', () async {
+    await controller.startContinuousListening();
+    await controller.pauseForManualRecording();
+    expect(controller.continuousMode, isFalse);
+    expect(controller.leaseLossReason, contains('录音或媒体播放占用'));
+    expect(controller.phase, VoiceActivationPhase.paused);
+    await controller.resumeAfterManualRecording();
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(source.starts, 1, reason: '连续会话结束后不再自动开麦');
+  });
+
+  test('一次性命令端点保持不变：8 秒无语音结束，60 秒硬上限', () async {
+    await controller.startVoiceCommand();
+    expect(controller.continuousMode, isFalse);
+    feed(List.generate(399, (_) => _silence()));
+    expect(controller.phase, VoiceActivationPhase.recording);
+    feed(List.generate(2, (_) => _silence()));
+    await _flush();
+    expect(controller.phase, VoiceActivationPhase.off);
+    expect(controller.error, contains('未听到完整指令'));
+    expect(source.stops, greaterThan(0), reason: '一次性命令结束应释放设备');
+  });
+}

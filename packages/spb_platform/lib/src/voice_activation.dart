@@ -96,6 +96,35 @@ enum VoiceActivationPhase {
   error,
 }
 
+/// 连续听写的采集端点参数（帧 = 20 ms）。
+///
+/// 与一次性命令的默认值分开：连续模式关闭「无语音自动结束」（那会先于会话
+/// 空闲预算触发，永远等不到 30 秒），改由会话空闲暂停；收句仍靠静音判停。
+class ContinuousCaptureConfig {
+  const ContinuousCaptureConfig({
+    this.silenceFrames = 60,
+    this.noSpeechFrames = 0,
+    this.maxFrames = 1500,
+    this.idleTimeout = const Duration(seconds: 30),
+    this.preRollFrames = 25,
+  });
+
+  /// 有声后连续静音多少帧收句（默认 1.2 秒，与旧命令一致）。
+  final int silenceFrames;
+
+  /// 全程无语音多少帧结束；0 表示不结束（由 [idleTimeout] 接管）。
+  final int noSpeechFrames;
+
+  /// 单句硬上限（默认 30 秒）。
+  final int maxFrames;
+
+  /// 会话空闲预算：只累计处于采集态的时间。
+  final Duration idleTimeout;
+
+  /// 连续路径回填多少前置音频，覆盖用户开口到检测之间的空白（默认 0.5 秒）。
+  final int preRollFrames;
+}
+
 /// 模板匹配与指令录音的本机生命周期。网络和持久化由 app 注入。
 /// 默认关闭，重启不自动打开麦克风；停止/登出令旧 ASR 结果失效。
 class VoiceActivationController extends ChangeNotifier {
@@ -108,6 +137,7 @@ class VoiceActivationController extends ChangeNotifier {
     this.foregroundOnly = false,
     this.loadAutoResume,
     this.saveAutoResume,
+    this.continuousConfig = const ContinuousCaptureConfig(),
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
@@ -118,6 +148,9 @@ class VoiceActivationController extends ChangeNotifier {
   final Future<void> Function(String) saveTemplates;
   final Future<String> Function(VoiceRecording) transcribe;
   final Future<void> Function() onWake;
+
+  /// 连续听写的采集端点在装配时确定，不随单次命令变化。
+  final ContinuousCaptureConfig continuousConfig;
 
   /// 移动端只在前台监听；宿主推送可见状态。
   ///
@@ -194,6 +227,29 @@ class VoiceActivationController extends ChangeNotifier {
       phase == VoiceActivationPhase.enrolling ||
       phase == VoiceActivationPhase.recording ||
       phase == VoiceActivationPhase.transcribing;
+
+  /// 是否处于连续听写会话（采集流在同一会话内复用，不因每次转写重开）。
+  bool get continuousMode => _continuous;
+  bool _continuous = false;
+
+  /// 连续会话是否因空闲/用户暂停而停在 `paused`，草稿仍保留。
+  bool get continuousIdle => _continuousIdle;
+  bool _continuousIdle = false;
+
+  /// 采集租约丢失（通话/媒体/手动录音/设备切换）的原因；非 null 表示会话已结束。
+  String? get leaseLossReason => _leaseLossReason;
+  String? _leaseLossReason;
+
+  /// 租约丢失计数，宿主可用它去重提示或使旧授权失效。
+  int leaseLossRevision = 0;
+
+  /// 最近一句的音频质量；只在“提示”层使用，不参与发送资格。
+  VoiceCaptureQuality? get lastCaptureQuality => _lastQuality;
+  VoiceCaptureQuality? _lastQuality;
+
+  /// 连续空闲预算：只累计采集态时间，处理/暂停不计。
+  Duration _captureElapsed = Duration.zero;
+  DateTime? _captureTick;
   int _epoch = 0;
   StreamSubscription<Uint8List>? _subscription;
   StreamSubscription<PcmAudioSourceEvent>? _sourceEvents;
@@ -381,6 +437,8 @@ class VoiceActivationController extends ChangeNotifier {
 
   Future<void> setEnabled(bool value) async {
     if (!value) return stop();
+    // 连续模式与唤醒监听互斥：两个订阅会同时写缓冲，设备也只能有一个流。
+    if (_continuous) return;
     await initialize();
     if (_disposed ||
         !_foreground ||
@@ -416,6 +474,8 @@ class VoiceActivationController extends ChangeNotifier {
     if (_disposed || !_foreground || _editingTemplates || _manualUsers > 0) {
       return;
     }
+    // 连续会话优先：切到命令模式必须先显式结束连续听写。
+    if (_continuous) return;
     // `starting` 可以被打断：它只代表上一次开麦还没返回（例如回前台自动恢复
     // 监听正在等 `source.start()`）。`_open` 的 epoch 会让旧续体自行退出并
     // 交还设备，所以这里若按 [busy] 直接返回，用户点了快捷入口就什么也不会
@@ -433,6 +493,61 @@ class VoiceActivationController extends ChangeNotifier {
     }
     if (_disposed || !_foreground) return;
     await _open(enrollment: false, command: true);
+  }
+
+  /// 显式开启连续听写：只开一次采集流，每句收句后在同一流上继续监听。
+  ///
+  /// 与 [startVoiceCommand] 的差别：不需要唤醒词、不要求模板，也不在每句
+  /// 结束后关麦；由 [pauseContinuous]/[stopContinuous] 或租约丢失结束会话。
+  Future<void> startContinuousListening() async {
+    await initialize();
+    if (_disposed || !_foreground || _editingTemplates || _manualUsers > 0) {
+      return;
+    }
+    if (_continuous || busy) return;
+    try {
+      await _closeAudio();
+    } catch (_) {
+      // 设备已不可用；下面的 _open 会给出可控提示。
+    }
+    if (_disposed || !_foreground) return;
+    _continuous = true;
+    _continuousIdle = false;
+    _leaseLossReason = null;
+    _lastQuality = null;
+    await _open(enrollment: false, continuous: true);
+  }
+
+  /// 用户暂停（也可由页面在空闲超时后调用）：关麦但保留连续会话与草稿。
+  Future<void> pauseContinuous({String? message}) async {
+    if (!_continuous) return;
+    _epoch++;
+    _continuousIdle = true;
+    phase = VoiceActivationPhase.paused;
+    error = message ?? '已暂停连续听写；草稿已保留';
+    _resetAudio();
+    _diagnosticEvent('连续听写暂停');
+    _notify();
+    try {
+      await _closeAudio();
+    } catch (_) {
+      // 设备已不可用，续录时会重新报错。
+    }
+  }
+
+  /// 从暂停恢复：重新开流，空闲预算归零。
+  Future<void> resumeContinuous() async {
+    if (!_continuous || _continuousIdle == false || busy) return;
+    if (_disposed || !_foreground) return;
+    _continuousIdle = false;
+    error = null;
+    await _open(enrollment: false, continuous: true);
+  }
+
+  /// 结束连续会话（回到关闭状态，草稿由页面保留）。
+  Future<void> stopContinuous() async {
+    if (!_continuous) return;
+    await stop();
   }
 
   Future<void> clearTemplates() async {
@@ -453,7 +568,11 @@ class VoiceActivationController extends ChangeNotifier {
     }
   }
 
-  Future<void> _open({required bool enrollment, bool command = false}) async {
+  Future<void> _open({
+    required bool enrollment,
+    bool command = false,
+    bool continuous = false,
+  }) async {
     if (_disposed || !_foreground) return;
     final epoch = ++_epoch;
     phase = VoiceActivationPhase.starting;
@@ -462,6 +581,12 @@ class VoiceActivationController extends ChangeNotifier {
     _retryAudio = null;
     _resetAudio();
     _commandOnly = command;
+    if (continuous) {
+      _continuous = true;
+      _continuousIdle = false;
+      _captureElapsed = Duration.zero;
+      _captureTick = _now();
+    }
     _noSpeechHint = command ? '未听到完整指令，请重新开始语音输入' : '未听到完整指令，请重新说唤醒词';
     _tooShortHint = command ? '指令太短，请重新开始语音输入' : '指令太短，请重新说唤醒词';
     _packets = _emptyPackets = _validFrames = _zeroFrames = _wakes = 0;
@@ -493,11 +618,11 @@ class VoiceActivationController extends ChangeNotifier {
                 PcmAudioSourceEvent.unsupportedFormat =>
                   '麦克风实际格式不支持 16 kHz 单声道，请切换输入设备后重新开启',
               };
-              unawaited(_fail(message));
+              unawaited(_handleCaptureLeaseLoss(message));
             },
             onError: (Object _) {
               if (!_disposed && epoch == _epoch) {
-                unawaited(_fail('无法读取麦克风状态，请重新开启监听'));
+                unawaited(_handleCaptureLeaseLoss('无法读取麦克风状态，请重新开启监听'));
               }
             },
           );
@@ -564,6 +689,13 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   void _accept(Uint8List bytes) {
+    if (_continuous &&
+        (phase == VoiceActivationPhase.listening ||
+            phase == VoiceActivationPhase.recording)) {
+      _tickContinuousIdle();
+      // 空闲预算耗尽：本次包不再写入缓冲，避免暂停后还残留音频。
+      if (phase == VoiceActivationPhase.paused) return;
+    }
     _packets++;
     if (bytes.isEmpty) {
       _emptyPackets++;
@@ -622,12 +754,20 @@ class VoiceActivationController extends ChangeNotifier {
       if (speech) {
         _speechFrames++;
         _silence = 0;
+        // 有声视为活动：连续模式空闲预算归零。
+        _captureElapsed = Duration.zero;
       } else {
         _silence++;
       }
-      if ((_speechFrames >= 10 && _silence >= 60) || _frames >= 3000) {
+      final silenceLimit = _continuous ? continuousConfig.silenceFrames : 60;
+      final maxLimit = _continuous ? continuousConfig.maxFrames : 3000;
+      final noSpeechLimit = _continuous ? continuousConfig.noSpeechFrames : 400;
+      if ((_speechFrames >= 10 && _silence >= silenceLimit) ||
+          _frames >= maxLimit) {
         unawaited(finishRecording());
-      } else if (_speechFrames < 10 && _frames >= 400) {
+      } else if (noSpeechLimit > 0 &&
+          _speechFrames < 10 &&
+          _frames >= noSpeechLimit) {
         _returnToListening(_noSpeechHint);
       }
       return;
@@ -647,6 +787,10 @@ class VoiceActivationController extends ChangeNotifier {
       } else if (_enrollment.length >= 175 || _frames >= 400) {
         unawaited(_fail('录制未完成：请在安静环境中说一遍 0.4～3 秒的唤醒词，然后停顿'));
       }
+      return;
+    }
+    if (_continuous) {
+      _continuousListeningFrame(raw, speech);
       return;
     }
     _preRoll.addLast(raw);
@@ -705,6 +849,145 @@ class VoiceActivationController extends ChangeNotifier {
     );
   }
 
+  /// 连续模式下的空闲累计：只在采集态推进，处理/暂停不计时。
+  void _tickContinuousIdle() {
+    final now = _now();
+    final previous = _captureTick;
+    _captureTick = now;
+    if (previous == null) return;
+    final delta = now.difference(previous);
+    if (delta <= Duration.zero) return;
+    _captureElapsed += delta;
+    if (_captureElapsed >= continuousConfig.idleTimeout) {
+      unawaited(_pauseContinuousForIdle());
+    }
+  }
+
+  /// 连续监听中：不跑 DTW，靠能量判定开口；proll 覆盖检测延迟。
+  void _continuousListeningFrame(Uint8List raw, bool speech) {
+    _preRoll.addLast(raw);
+    while (_preRoll.length > continuousConfig.preRollFrames) {
+      _preRoll.removeFirst();
+    }
+    if (_cooldown > 0) {
+      _cooldown--;
+      _decision = '等待下一句';
+      return;
+    }
+    if (speech) {
+      _speechFrames++;
+      _silence = 0;
+      _captureElapsed = Duration.zero;
+    } else if (++_silence >= 25) {
+      _speechFrames = 0;
+    }
+    _decision = speech ? '听到声音，准备收句' : '等待说话';
+    if (speech && _speechFrames >= 5) _startContinuousUtterance();
+  }
+
+  void _startContinuousUtterance() {
+    phase = VoiceActivationPhase.recording;
+    _command = BytesBuilder(copy: false);
+    for (final chunk in _preRoll) {
+      _command.add(chunk);
+    }
+    _preRoll.clear();
+    _frames = _silence = _speechFrames = 0;
+    _diagnosticEvent('连续听写开始收句');
+    _notify();
+  }
+
+  /// 从完整 PCM 统计一次采集的质量元数据。
+  ///
+  /// 用最终字节重算，而不是逐帧增量：pre-roll 帧也算入本句，增量计数会漏掉
+  /// 它们，导致时长/全零比例偏小。
+  VoiceCaptureQuality _measureQuality(Uint8List pcm) {
+    const frameSamples = WakeWordMfcc.frameSamples;
+    final frames = pcm.length ~/ (frameSamples * 2);
+    if (frames == 0) {
+      return const VoiceCaptureQuality(
+        durationMs: 0,
+        zeroRatio: 0,
+        clippedRatio: 0,
+        meanRms: 0,
+      );
+    }
+    var zeroFrames = 0;
+    var clippedFrames = 0;
+    var rmsSum = 0.0;
+    for (var frame = 0; frame < frames; frame++) {
+      var energy = 0.0;
+      var allZero = true;
+      var clipped = false;
+      for (var i = 0; i < frameSamples; i++) {
+        final offset = (frame * frameSamples + i) * 2;
+        var value = pcm[offset] | (pcm[offset + 1] << 8);
+        if (value >= 32768) value -= 65536;
+        final sample = value / 32768.0;
+        energy += sample * sample;
+        if (value != 0) allZero = false;
+        if (sample.abs() >= 0.985) clipped = true;
+      }
+      if (allZero) zeroFrames++;
+      if (clipped) clippedFrames++;
+      rmsSum += math.sqrt(energy / frameSamples);
+    }
+    return VoiceCaptureQuality(
+      durationMs: frames * 20,
+      zeroRatio: zeroFrames / frames,
+      clippedRatio: clippedFrames / frames,
+      meanRms: rmsSum / frames,
+    );
+  }
+
+  Future<void> _pauseContinuousForIdle() async {
+    if (!_continuous || _disposed) return;
+    if (phase != VoiceActivationPhase.listening &&
+        phase != VoiceActivationPhase.recording) {
+      return;
+    }
+    _epoch++;
+    _continuousIdle = true;
+    phase = VoiceActivationPhase.paused;
+    error = '长时间没有说话，已暂停；草稿已保留';
+    _resetAudio();
+    _diagnosticEvent('连续听写空闲超时，暂停采集');
+    _notify();
+    try {
+      await _closeAudio();
+    } catch (_) {
+      // 设备已不可用；恢复时会重新报错。
+    }
+  }
+
+  /// 采集租约丢失：结束连续会话，不自动开麦续录。
+  Future<void> _handleCaptureLeaseLoss(String message) async {
+    if (_continuous) {
+      _leaseLossReason = message;
+      leaseLossRevision++;
+      _continuous = false;
+      _continuousIdle = false;
+      _diagnosticEvent('采集租约丢失，连续会话结束');
+    }
+    await _fail(message);
+  }
+
+  /// 转写已消费：同一采集流上重置缓冲，回到监听（不关麦）。
+  void _resumeContinuousCapture() {
+    _command = BytesBuilder(copy: false);
+    _preRoll.clear();
+    _pending = [];
+    _retryAudio = null;
+    _frames = _silence = _speechFrames = _candidateHits = _cooldown = 0;
+    // 处理耗时不计入空闲预算。
+    _captureTick = _now();
+    _captureElapsed = Duration.zero;
+    phase = VoiceActivationPhase.listening;
+    error = null;
+    _diagnosticEvent('回到连续听写');
+    _notify();
+  }
+
   Future<void> _saveEnrollment() async {
     final epoch = _epoch;
     final features = _enrollment.take(_enrollment.length - _silence).toList();
@@ -744,7 +1027,12 @@ class VoiceActivationController extends ChangeNotifier {
       _returnToListening(_tooShortHint);
       return;
     }
-    _retryAudio = _wav(_command.takeBytes());
+    final pcm = _command.takeBytes();
+    _lastQuality = _measureQuality(pcm);
+    // 收句后立即丢弃缓冲：转写期间的插件音频不能成为下一句的 pre-roll。
+    _preRoll.clear();
+    _pending = [];
+    _retryAudio = _wav(pcm);
     await retryTranscription();
   }
 
@@ -803,13 +1091,17 @@ class VoiceActivationController extends ChangeNotifier {
     _notify();
   }
 
-  /// 草稿已消费后再恢复监听，避免页面尚未显示时被下一次唤醒覆盖。
+  /// 草稿已消费后再恢复采集，避免页面尚未显示时被下一句覆盖。
   void acknowledgeTranscript(int revision) {
     if (revision != transcriptRevision ||
         phase != VoiceActivationPhase.review) {
       return;
     }
     transcript = null;
+    if (_continuous) {
+      _resumeContinuousCapture();
+      return;
+    }
     _returnToListening();
   }
 
@@ -820,6 +1112,21 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   void _returnToListening([String? message]) {
+    if (_continuous) {
+      // 没拿到结果（无语音/太短/取消）：同一条流继续听，关麦由会话控制。
+      _command = BytesBuilder(copy: false);
+      _retryAudio = null;
+      _preRoll.clear();
+      _pending = [];
+      _frames = _silence = _speechFrames = _candidateHits = 0;
+      _captureTick = _now();
+      if (phase != VoiceActivationPhase.paused) {
+        phase = VoiceActivationPhase.listening;
+      }
+      error = message;
+      _notify();
+      return;
+    }
     // 快捷入口不是监听会话：结束时必须关麦，否则「录完一条指令」会留下
     // 一个永远不会再用的麦克风占用（用户看到持续录音提示）。
     final closeDevice = _commandOnly && !_enabled;
@@ -843,6 +1150,14 @@ class VoiceActivationController extends ChangeNotifier {
 
   Future<void> pauseForManualRecording() async {
     if (_disposed) return;
+    // 连续会话遇手动录音/媒体占用：按租约丢失结束会话，不自动开麦续录。
+    if (_continuous) {
+      _leaseLossReason = '录音或媒体播放占用麦克风，连续听写已结束';
+      leaseLossRevision++;
+      _continuous = false;
+      _continuousIdle = false;
+      _diagnosticEvent('采集租约转交手动录音，连续会话结束');
+    }
     _manualUsers++;
     _epoch++;
     transcript = null;
@@ -888,6 +1203,10 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> stop() async {
     _epoch++;
     _enabled = false;
+    _continuous = false;
+    _continuousIdle = false;
+    _captureTick = null;
+    _captureElapsed = Duration.zero;
     transcript = null;
     _retryAudio = null;
     phase = VoiceActivationPhase.off;

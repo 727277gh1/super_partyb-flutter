@@ -12,6 +12,7 @@ import 'package:spb_features/spb_features.dart';
 import 'package:spb_platform/spb_platform.dart';
 
 import 'desktop_integration.dart';
+import 'local_capability_runtime.dart';
 import 'providers.dart';
 import 'router.dart';
 import 'tray_tooltip.dart';
@@ -81,6 +82,7 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
 
   /// 托盘提示的接线。null 表示本平台不支持（移动端/测试环境）。
   TrayTooltipController? _trayTooltip;
+  LocalCapabilityPromptBridge? _localCapabilityBridge;
 
   /// 托盘提示的订阅（同步在途状态变化时重推）。
   ProviderSubscription<bool>? _syncInFlightSub;
@@ -139,6 +141,7 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
 
   void _installLocalCapabilities() {
     final bridge = ref.read(localCapabilityPromptBridgeProvider);
+    _localCapabilityBridge = bridge;
     bridge.openSettings = () => _router.go(SpbRoutes.settings);
     bridge.openSearch = (query) => _router.go(
       Uri(path: SpbRoutes.search, queryParameters: {'q': query}).toString(),
@@ -397,10 +400,12 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
     _localCapabilityUserSub?.close();
     _localCapabilityAuthSub?.close();
     _localCapabilityFocusSub?.close();
-    final bridge = ref.read(localCapabilityPromptBridgeProvider);
-    bridge.present = null;
-    bridge.openSettings = null;
-    bridge.openSearch = null;
+    final bridge = _localCapabilityBridge;
+    if (bridge != null) {
+      bridge.present = null;
+      bridge.openSettings = null;
+      bridge.openSearch = null;
+    }
     _authSub?.close();
     _trayTooltip?.dispose();
     _integration?.detach();

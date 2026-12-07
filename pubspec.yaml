@@ -22,3 +22,5 @@ workspace:
 
 dev_dependencies:
   melos: ^7.0.0
+  spb_domain:
+    path: packages/spb_domain

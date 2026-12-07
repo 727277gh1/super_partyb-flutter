@@ -67,6 +67,18 @@ producer/consumers/actions`（`entries`），以及用户动作表（`actions`�
 
 ### notification-contract.json
 
+### notification-contract.json
+
 由 Go `internal/notices/contract_test.go` 从 DTO 与通知能力矩阵生成，刷新命令为
 `bash tools/sync_notification_contract.sh`。PWA 与 SPBF 使用同一份样本验证未知类型兼容、
 同 ID 更新、卡片过期展示和深链；流程见 `docs/api-contract.md` 的站内通知契约。
+
+### voice-contract.json
+
+**候选契约，不是现有 API**：镜像 PartyB 提案 `apps/go-api/docs/voice-contract-proposal.md`
+中的连续语音决策/改写 DTO，由 `packages/spb_models/test/voice_contract_test.dart` 校验解析
+（合法样本、未知枚举、缺字段、非法分数与分布、`base_revision` 边界）。手写 JSON，**不是**
+codegen 输入、不打破 `/api/speech/transcriptions` 现有 `{text}` 契约、不从运行时拉取；
+仅含合成文本与 `mock-*` 版本串，不含真实录音、用户数据或凭据。路由落地后须同一工作中
+更新 Go DTO/测试、本 fixture、`lib/src/voice_contract.dart` 与 `docs/api-contract.md`，
+并把 `status` 从 `candidate` 改成正式契约状态。
