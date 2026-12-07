@@ -4,11 +4,13 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_data/spb_data.dart';
 import 'package:spb_desktop/providers.dart';
+import 'package:spb_desktop/router.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -122,7 +124,123 @@ class _Speech extends SpeechApi {
   }
 }
 
+class _WakeCaps extends FakeDesktopCapabilities
+    implements WindowDisplayTarget, TrayActionTarget {
+  @override
+  bool get trayAvailable => false;
+  @override
+  void registerTrayAction(String id, void Function() action) {}
+  @override
+  Future<void> popUpTrayContextMenu() async {}
+  @override
+  Future<void> setHideOnClose(bool value) async {}
+  void Function(WindowRole)? show;
+  @override
+  set onShowWindow(void Function(WindowRole)? callback) => show = callback;
+  @override
+  set onHideWindow(void Function(WindowRole)? callback) {}
+  @override
+  Future<void> showWindow(WindowRole role) async {
+    await super.showWindow(role);
+    show?.call(role);
+  }
+}
+
+class _WakeDecision extends VoiceDecisionApi {
+  _WakeDecision() : super(Dio());
+  final requests = <VoiceDecisionRequest>[];
+  @override
+  Future<VoiceDecisionResponse> decide(
+    VoiceDecisionRequest request, {
+    CancelToken? cancelToken,
+    Duration totalBudget = VoiceDecisionApi.defaultBudget,
+  }) async {
+    requests.add(request);
+    return VoiceDecisionResponse(
+      sessionId: request.sessionId,
+      utteranceId: request.utteranceId,
+      baseRevision: request.baseRevision,
+      decisionId: 'wake-cancel',
+      candidates: [
+        for (final intent in VoiceIntent.values)
+          VoiceIntentCandidate(
+            intent: intent,
+            score: intent == VoiceIntent.cancel ? 0.9 : 0.1 / 6,
+          ),
+      ],
+      margin: 0.9 - 0.1 / 6,
+      concentration: 0.9,
+      negatedOrConditional: VoiceEvidence.no,
+      compoundOrAmbiguous: VoiceEvidence.no,
+      requiresClarification: false,
+      modelVersion: 'test',
+      policyVersion: 'test',
+    );
+  }
+}
+
 void main() {
+  testWidgets('桌面生产免手路由再唤醒接管在途转写，同页保稿并继续交 Jev', (tester) async {
+    final audio = _Audio();
+    final voice = VoiceActivationController(
+      source: audio,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+    );
+    addTearDown(voice.dispose);
+    final decision = _WakeDecision();
+    final caps = _WakeCaps();
+    final harness = await pumpApp(
+      tester,
+      capabilities: caps,
+      voiceActivation: voice,
+      voiceDecisionApi: decision,
+    );
+    await harness.container
+        .read(voiceSendPreferencesProvider.notifier)
+        .setHandsFreeWakeEnabled(true);
+    await caps.showWindow(WindowRole.quickCapture);
+    await tester.pumpAndSettle();
+    expect(harness.router.state.uri.path, SpbRoutes.handsFree);
+    expect(voice.continuousMode, isTrue);
+    expect(audio.starts, 1);
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '原草稿');
+    await tester.pumpAndSettle();
+    final controller = tester
+        .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+        .controller;
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pumpAndSettle();
+    // 注入唤醒采集已收句的相位；真实采集流接管由 platform 套件验证。
+    final starts = audio.starts;
+    voice.phase = VoiceActivationPhase.transcribing;
+    voice.notifyListeners();
+    await caps.showWindow(WindowRole.quickCapture);
+    await caps.showWindow(WindowRole.quickCapture);
+    await tester.pump();
+    await tester.pump();
+    voice
+      ..phase = VoiceActivationPhase.review
+      ..transcript = '取消'
+      ..transcriptRevision = voice.transcriptRevision + 1
+      ..notifyListeners();
+    await tester.pumpAndSettle();
+    expect(decision.requests.map((r) => r.latestText), ['取消']);
+    expect(controller!.text, '原草稿');
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+          .controller,
+      same(controller),
+    );
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(audio.starts, starts);
+    expect(voice.continuousMode, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
   test('桌面装配按登录用户隔离模板，复用 ASR 与悬浮窗，登出销毁采集', () async {
     final db = AppDatabase(NativeDatabase.memory());
     final preferences = PreferencesStore(db);

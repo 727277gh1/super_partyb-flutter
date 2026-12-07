@@ -135,6 +135,7 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
         // 托盘菜单推送时取值（见该字段文档：快照会让「先启动后配置」永久禁用）。
         isSyncConfigured: () =>
             ref.read(syncLocalRootProvider).value?.trim().isNotEmpty ?? false,
+        onHandsFreeWake: () => ref.read(handsFreeWakeIntentProvider).request(),
         handsFreeWakeEnabled: () =>
             ref
                 .read(voiceSendPreferencesProvider)

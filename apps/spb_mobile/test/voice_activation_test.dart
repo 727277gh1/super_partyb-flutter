@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
+import 'package:spb_api/spb_api.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_domain/spb_domain.dart';
@@ -9,6 +11,7 @@ import 'package:spb_features/spb_features.dart';
 import 'package:spb_mobile/providers.dart';
 import 'package:spb_mobile/router.dart';
 import 'package:spb_platform/spb_platform.dart';
+import 'package:spb_models/spb_models.dart';
 
 import 'support/mobile_harness.dart';
 
@@ -34,6 +37,40 @@ class _Audio implements PcmAudioSource {
 
   @override
   Future<void> dispose() => stop();
+}
+
+class _Decision extends VoiceDecisionApi {
+  _Decision() : super(Dio());
+  final requests = <VoiceDecisionRequest>[];
+
+  @override
+  Future<VoiceDecisionResponse> decide(
+    VoiceDecisionRequest request, {
+    CancelToken? cancelToken,
+    Duration totalBudget = VoiceDecisionApi.defaultBudget,
+  }) async {
+    requests.add(request);
+    return VoiceDecisionResponse(
+      sessionId: request.sessionId,
+      utteranceId: request.utteranceId,
+      baseRevision: request.baseRevision,
+      decisionId: 'wake-cancel',
+      candidates: [
+        for (final intent in VoiceIntent.values)
+          VoiceIntentCandidate(
+            intent: intent,
+            score: intent == VoiceIntent.cancel ? 0.9 : 0.1 / 6,
+          ),
+      ],
+      margin: 0.9 - 0.1 / 6,
+      concentration: 0.9,
+      negatedOrConditional: VoiceEvidence.no,
+      compoundOrAmbiguous: VoiceEvidence.no,
+      requiresClarification: false,
+      modelVersion: 'test',
+      policyVersion: 'test',
+    );
+  }
 }
 
 void main() {
@@ -91,6 +128,54 @@ void main() {
     );
     expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
     expect(find.textContaining('正在听'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('已在免手页再次唤醒：不叠页不丢稿，已到的取消仍交 Jev', (tester) async {
+    createVoice();
+    final decision = _Decision();
+    final harness = await pumpApp(
+      tester,
+      voiceActivation: voice,
+      voiceDecisionApi: decision,
+    );
+    await harness.container
+        .read(voiceSendPreferencesProvider.notifier)
+        .setHandsFreeWakeEnabled(true);
+    harness.container.read(voiceWakeRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '已有草稿');
+    await tester.pumpAndSettle();
+    final controller = tester
+        .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+        .controller;
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pumpAndSettle();
+    // 注入唤醒结果已到达的相位；实际采集流接管在 platform 套件验证。
+    final starts = audio.starts;
+    voice
+      ..phase = VoiceActivationPhase.review
+      ..transcript = '取消'
+      ..transcriptRevision = voice.transcriptRevision + 1
+      ..notifyListeners();
+    harness.container.read(voiceWakeRequestProvider.notifier).request();
+    harness.container.read(voiceWakeRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    expect(decision.requests.map((r) => r.latestText), ['取消']);
+    expect(controller!.text, '已有草稿');
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+          .controller,
+      same(controller),
+    );
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(audio.starts, starts);
+    expect(voice.continuousMode, isFalse);
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.handsFree,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -451,10 +451,12 @@ void main() {
       final caps = _WiringCapabilities();
       final router = _testRouter();
       addTearDown(router.dispose);
+      var wakeRequests = 0;
       DesktopIntegration(
         capabilities: caps,
         router: router,
         handsFreeWakeEnabled: () => true,
+        onHandsFreeWake: () => wakeRequests++,
       ).attach();
 
       await tester.pumpWidget(MaterialApp.router(routerConfig: router));
@@ -464,6 +466,12 @@ void main() {
       expect(router.state.uri.path, SpbRoutes.handsFree);
       expect(find.text('handsFree'), findsOneWidget);
       expect(caps.enteredSpecs, isEmpty);
+      expect(wakeRequests, 1);
+      final state = tester.element(find.text('handsFree'));
+      caps.showCallback!(WindowRole.quickCapture);
+      await tester.pumpAndSettle();
+      expect(wakeRequests, 2, reason: '同路由仍通知原页接管，不重复导航');
+      expect(tester.element(find.text('handsFree')), same(state));
     });
 
     testWidgets('settings → /settings', (tester) async {

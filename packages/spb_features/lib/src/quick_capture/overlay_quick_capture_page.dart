@@ -145,6 +145,7 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.voiceDecideCancellable,
     this.voiceEditCancellable,
     this.commandIntent,
+    this.handsFreeWakeIntent,
     this.onOpenSettings,
     this.settingsDiscardsDraft = true,
     this.fillController,
@@ -187,6 +188,9 @@ class OverlayQuickCapturePage extends StatefulWidget {
   /// 用户说的一句「打开设置」会被当成正文追加（既没执行，也是伪造内容）。
   /// 故快捷入口只投递意图，由本页统一开麦、渲染与收尾。
   final VoiceCommandIntent? commandIntent;
+
+  /// 唤醒词命中后可消费的连续输入接管请求；只由免手宿主注入。
+  final HandsFreeWakeIntent? handsFreeWakeIntent;
 
   /// 打开设置页。null 表示本宿主没有设置页可达（如临时分享 engine）。
   ///
@@ -515,6 +519,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     widget.fillMode?.addListener(_onFillChanged);
     widget.voiceActivation?.addListener(_onVoiceChanged);
     widget.commandIntent?.addListener(_onCommandIntent);
+    widget.handsFreeWakeIntent?.addListener(_onVoiceChanged);
     if (widget.handsFree) {
       // 首帧后再点亮：initState 内直接调平台通道会与首帧渲染互相等待。
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -581,6 +586,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 后台/路由覆盖永久收回本代发送和播放资格，返回不会恢复旧授权。
   void _deactivateInputPage({bool deferCapture = false}) {
     _pageActivityEpoch++;
+    widget.handsFreeWakeIntent?.clear();
     _cancelInFlightVoice('输入页已不可见');
     final ownsCapture =
         _continuousActive || _continuousStarting || _commandMode;
@@ -670,6 +676,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       widget.voiceActivation?.addListener(_onVoiceChanged);
       _onVoiceChanged();
     }
+    if (oldWidget.handsFreeWakeIntent != widget.handsFreeWakeIntent) {
+      oldWidget.handsFreeWakeIntent?.removeListener(_onVoiceChanged);
+      oldWidget.handsFreeWakeIntent?.clear();
+      widget.handsFreeWakeIntent?.addListener(_onVoiceChanged);
+      _onVoiceChanged();
+    }
     if (oldWidget.commandIntent != widget.commandIntent) {
       // 宿主换了通道（测试与重新装配）时把未消费的请求从旧通道上摘下来，
       // 否则旧通道会一直保留 pending，下一次挂载被误判成新请求。
@@ -697,11 +709,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   bool _voiceUpdateScheduled = false;
 
   void _onVoiceChanged() {
+    // 转写可在同一帧内成功/失败；先绑定发起时的草稿版本，再合并 UI 通知。
+    // 不能在 review 时补登记：那会把迟到或已消费的结果当成新句子。
+    if (mounted &&
+        _pageActive &&
+        _continuousActive &&
+        _continuousSession.canListen &&
+        widget.voiceActivation?.phase == VoiceActivationPhase.transcribing) {
+      _continuousSession.beginUtterance();
+    }
     if (_voiceUpdateScheduled) return;
     _voiceUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _voiceUpdateScheduled = false;
       if (!mounted || !_pageActive) return;
+      _consumeHandsFreeWake();
       final voice = widget.voiceActivation;
       final text = voice?.transcript;
       if (_continuousActive) {
@@ -725,6 +747,29 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       }
       setState(() {});
     });
+    // 唤醒可发生在没有动画的留页状态；显式请求一帧来消费意图。
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _consumeHandsFreeWake() {
+    if (!widget.handsFree || !(widget.handsFreeWakeIntent?.take() ?? false)) {
+      return;
+    }
+    if (_busy || _fillBusy || _continuousStarting) return;
+    _cancelVoiceReply();
+    if (_continuousActive &&
+        !(widget.voiceActivation?.continuousMode ?? false)) {
+      _continuousSession.stop();
+      _decisionSession.clear();
+      _rerecordPlan = null;
+      _editSession.invalidate('唤醒后重新接管连续输入');
+    }
+    if (!_continuousActive) {
+      unawaited(_startContinuousMode());
+    } else if (_continuousSession.phase == ContinuousVoicePhase.paused ||
+        (widget.voiceActivation?.continuousIdle ?? false)) {
+      unawaited(_toggleContinuousPause());
+    }
   }
 
   /// 连续听写：把采集相位适配成 domain 事件，并回写草稿。
@@ -736,6 +781,25 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void _onContinuousVoiceChanged(VoiceActivationController? voice) {
     final session = _continuousSession;
     if (voice == null) return;
+    if (!_continuousStarting &&
+        !voice.continuousMode &&
+        (voice.phase == VoiceActivationPhase.off ||
+            voice.phase == VoiceActivationPhase.error ||
+            voice.phase == VoiceActivationPhase.paused)) {
+      // 租约丢失/采集失败可能发生在处理一句话时；立即撤掉该句动作权限，
+      // 回到显式「开始听」，不能留下虚假的监听态或不可继续的 processing。
+      _cancelInFlightVoice('连续采集已结束');
+      session.stop();
+      _decisionSession.clear();
+      _rerecordPlan = null;
+      _editSession.invalidate('连续采集已结束');
+      _hint = Hint(
+        voice.error ?? voice.leaseLossReason ?? '连续听写已结束，草稿已保留',
+        HintKind.warn,
+      );
+      setState(() {});
+      return;
+    }
     final text = voice.transcript;
     if (voice.phase == VoiceActivationPhase.transcribing && session.canListen) {
       session.beginUtterance();
@@ -991,6 +1055,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   String _continuousStatus(VoiceActivationController? voice) {
     final session = _continuousSession;
     if (_decideBusy) return '正在理解这句话…';
+    if (voice?.phase == VoiceActivationPhase.error) {
+      return voice?.error ?? '语音采集失败';
+    }
     if (session.isProcessing ||
         voice?.phase == VoiceActivationPhase.transcribing ||
         voice?.phase == VoiceActivationPhase.review) {
@@ -1191,10 +1258,26 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         _continuousSession.phase == ContinuousVoicePhase.paused ||
         voice.continuousIdle;
     if (paused) {
+      _continuousStarting = true;
       _continuousSession.resume();
       setState(() {});
-      await voice.resumeContinuous();
+      try {
+        await voice.resumeContinuous();
+      } finally {
+        _continuousStarting = false;
+      }
+      if (!mounted || !_pageActive) return;
+      if (!voice.continuousMode ||
+          voice.phase == VoiceActivationPhase.error ||
+          voice.phase == VoiceActivationPhase.paused) {
+        _continuousSession.stop();
+        _hint = Hint(voice.error ?? '无法恢复采集，请点“开始听”重试', HintKind.warn);
+      }
     } else {
+      _cancelInFlightVoice('暂停连续听写');
+      if (_continuousSession.isProcessing) {
+        _continuousSession.fail('已暂停，未完成的语音动作已取消');
+      }
       _continuousSession.pause();
       setState(() {});
       await voice.pauseContinuous();
@@ -1951,6 +2034,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
     }
     // 页面临走时收回未消费的意图：否则下一次（听写）挂载会把它当成新请求。
+    widget.handsFreeWakeIntent?.clear();
+    widget.handsFreeWakeIntent?.removeListener(_onVoiceChanged);
     widget.commandIntent?.clear();
     widget.commandIntent?.removeListener(_onCommandIntent);
     widget.fillController?.removeListener(_onFillChanged);
@@ -2119,6 +2204,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
     }
     final requestId = attempt?.requestId;
+    final retryUnknown = attempt?.isUnknown ?? false;
+    final submissionRevision = _continuousSession.revision;
+    final submittedText = retryUnknown ? attempt!.input : text;
 
     if (_continuousActive) {
       // 认领后立刻暂停下一句采集，避免提交事务与下一条语音互相改写草稿。
@@ -2144,8 +2232,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       // 读取，内存占用降到定长缓冲区。
       //
       // 剪贴板粘贴是唯一没有路径的来源（字节本就在内存里），回退到 bytes。
+      // 受理未知时上传句柄已冻结，由原事务直接重试；不读取现稿的新附件。
       final attachments = <QuickCaptureAttachment>[];
-      for (var i = 0; i < files.length; i++) {
+      for (var i = 0; !retryUnknown && i < files.length; i++) {
         final f = files[i];
         final snapshot = attempt?.attachments[i];
         final path = f.path;
@@ -2171,15 +2260,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         if (!mounted) return false;
         final nowAccount = widget.submissionAccountId?.call() ?? '';
         if (accountId.isNotEmpty && nowAccount != accountId) return false;
-        if (attempt != null &&
-            _continuousSession.revision != attempt.revision) {
-          return false;
-        }
+        if (_continuousSession.revision != submissionRevision) return false;
         return activityEpoch == _pageActivityEpoch && _pageActive;
       }
 
       final result = await widget.submit(
-        input: text,
+        input: submittedText,
         attachments: attachments,
         attempt: attempt,
         canEnqueue: canEnqueue,
@@ -2241,7 +2327,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             requestId != null &&
             widget.createVoiceReply != null) {
           // 免手页开启自动播报时不立刻关窗：等同一请求的回复语音落库后播放。
-          _startVoiceReply(input: text, requestId: requestId);
+          _startVoiceReply(input: submittedText, requestId: requestId);
           return;
         }
         if (!result.hasFailedUploads &&
@@ -2896,6 +2982,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               ),
               const SizedBox(height: SpbSpacing.md),
               if (fitContent) draft else Expanded(child: draft),
+              if (voice?.canRetry ?? false)
+                TextButton.icon(
+                  key: const ValueKey('hands-free-transcription-retry'),
+                  onPressed: _busy || _fillBusy
+                      ? null
+                      : voice!.retryTranscription,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('重试转写'),
+                ),
+              _buildEditPanel(),
               if (hint != null) ...[
                 const SizedBox(height: SpbSpacing.sm),
                 Text(
@@ -2979,10 +3075,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (_fillBusy) return '正在生成…';
     if (_decideBusy) return '正在听懂这句话…';
     if (_editBusy) return '正在修改草稿…';
+    if (voice?.phase == VoiceActivationPhase.error) {
+      return voice?.error ?? '语音采集失败，请重试';
+    }
     if (_continuousActive) {
       if (_continuousSession.phase == ContinuousVoicePhase.paused ||
           (voice?.continuousIdle ?? false)) {
-        return '已暂停，点“继续”或说“继续”';
+        return '已暂停，点“继续”恢复采集';
+      }
+      if (voice?.phase == VoiceActivationPhase.starting) {
+        return '正在打开麦克风…';
       }
       if (_continuousSession.isProcessing) return '正在处理上一句…';
       return voice?.phase == VoiceActivationPhase.recording

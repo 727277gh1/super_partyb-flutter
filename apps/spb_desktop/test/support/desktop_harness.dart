@@ -235,6 +235,8 @@ Future<TestHarness> pumpApp(
 
   /// 平台能力。默认空实现（不展示桌面集成项）。
   DesktopCapabilities? capabilities,
+  VoiceActivationController? voiceActivation,
+  VoiceDecisionApi? voiceDecisionApi,
 
   /// 本地通知发送桩（issue #21）。默认 [NoopNotificationSink]。
   ///
@@ -403,6 +405,10 @@ Future<TestHarness> pumpApp(
 
   final container = ProviderContainer(
     overrides: [
+      if (voiceActivation != null)
+        voiceActivationProvider.overrideWithValue(voiceActivation),
+      if (voiceDecisionApi != null)
+        voiceDecisionApiProvider.overrideWithValue(voiceDecisionApi),
       desktopCapabilitiesProvider.overrideWithValue(
         capabilities ?? const NoopDesktopCapabilities(),
       ),

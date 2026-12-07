@@ -3141,6 +3141,13 @@ Future<int?> _readSinceDays(PreferencesStore prefs) async {
 ///
 /// ## 为什么不让 app 直接调控制器开麦
 ///
+/// 免手页的可消费唤醒接管请求，独立于一次性命令入口。
+final handsFreeWakeIntentProvider = Provider<HandsFreeWakeIntent>((ref) {
+  final intent = HandsFreeWakeIntent();
+  ref.onDispose(intent.dispose);
+  return intent;
+});
+
 /// 命令模式是输入页的状态（提示文案、结束收尾、把转写分派成命令还是正文）。
 /// app 若自己开麦，页面会按听写渲染：用户说「打开设置」，结果被追加成草稿。
 /// 于是入口只投意图，页面自己开麦并负责模式；见 `VoiceCommandIntent` 的说明。

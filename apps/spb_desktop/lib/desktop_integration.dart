@@ -71,6 +71,7 @@ class DesktopIntegration {
     this.onOpenSyncDirectory,
     this.isSyncConfigured,
     this.handsFreeWakeEnabled,
+    this.onHandsFreeWake,
   }) : _capabilities = capabilities,
        _router = router;
 
@@ -85,6 +86,7 @@ class DesktopIntegration {
 
   /// 唤醒后是否进入免手大字页；每次导航时现读，偏好改动立即生效。
   final bool Function()? handsFreeWakeEnabled;
+  final void Function()? onHandsFreeWake;
 
   /// 是否已配置同步目录。
   ///
@@ -207,6 +209,7 @@ class DesktopIntegration {
     // 已在目标路由时跳过：`go` 到同一路径会重建页面，清掉用户正在编辑的
     // 表单草稿（悬浮窗里正打了一半的字会消失）。
     if (_router.state.uri.path == target) {
+      if (handsFree) onHandsFreeWake?.call();
       SpbLog.debug('已在目标路由，跳过导航', {'path': target});
       return;
     }
@@ -231,6 +234,7 @@ class DesktopIntegration {
     // 过滤。而「按了快捷键、窗口变了形、但页面没换」这种报障，第一步就要
     // 看「导航有没有发生、去了哪里」。导航是低频操作，不会刷屏。
     SpbLog.info('桌面能力触发导航', {'role': role.name, 'path': target});
+    if (handsFree) onHandsFreeWake?.call();
     _router.go(target);
 
     // 显示放在导航**之后**：这样用户看到的第一帧就是悬浮页本身，而不是

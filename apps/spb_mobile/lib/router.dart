@@ -3602,6 +3602,9 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       // 快捷入口（长按图标 / 桌面小组件）投来的「录一条语音命令」意图：
       // 由本页开麦并负责整个命令模式，见 `VoiceCommandIntent` 的说明。
       commandIntent: ref.watch(voiceCommandIntentProvider),
+      handsFreeWakeIntent: handsFree
+          ? ref.watch(handsFreeWakeIntentProvider)
+          : null,
       onOpenSettings: () async {
         if (!context.mounted) return;
         // `push` 的 Future 在设置页 pop 时才完成，等它会把命令模式挂到用户返回为止。

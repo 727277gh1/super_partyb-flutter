@@ -618,6 +618,13 @@ final pcmAudioSourceProvider = Provider<PcmAudioSource Function()?>(
   (ref) => null,
 );
 
+/// 免手页的可消费唤醒接管请求，独立于一次性命令入口。
+final handsFreeWakeIntentProvider = Provider<HandsFreeWakeIntent>((ref) {
+  final intent = HandsFreeWakeIntent();
+  ref.onDispose(intent.dispose);
+  return intent;
+});
+
 /// 每个登录账号一份模板；监听开关不持久化，登出立即释放音频并丢弃迟到的 ASR。
 final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final sourceFactory = ref.watch(pcmAudioSourceProvider);

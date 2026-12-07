@@ -19,6 +19,8 @@ class _FakeSubmit {
     delivered: true,
   );
   int enqueues = 0;
+  final files = <List<QuickCaptureAttachment>>[];
+  SpbError? error;
 
   Future<QuickCaptureEnqueueResult> call({
     required String input,
@@ -28,6 +30,7 @@ class _FakeSubmit {
     bool Function()? canEnqueue,
   }) async {
     calls.add(input);
+    files.add(attachments);
     attempts.add(attempt);
     guards.add(canEnqueue);
     if (gate != null) await gate!.future;
@@ -40,7 +43,11 @@ class _FakeSubmit {
       );
     }
     enqueues++;
+    if (error != null) throw error!;
     if (result.delivered) attempt?.markAccepted();
+    if (result.status == SubmissionAcceptance.acceptanceUnknown) {
+      attempt?.markUnknown();
+    }
     return result;
   }
 }
@@ -99,11 +106,15 @@ void main() {
     _FakeSubmit submit, {
     String initialText = '明天下午三点开会',
     String Function()? account,
+    bool handsFree = false,
+    List<DroppedFile> initialFiles = const [],
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
       dragDrop: _NoDrop(),
       initialText: initialText,
+      handsFree: handsFree,
+      initialFiles: initialFiles,
       submissionStore: store,
       submissionAccountId: account ?? () => 'user-a',
       submissionActive: () => true,
@@ -186,6 +197,77 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('overlay-submit')));
     await tester.pumpAndSettle();
     expect(submit.attempts.last!.requestId, first.requestId);
+  });
+
+  for (final throwsError in [false, true]) {
+    testWidgets('免手提交失败（异常=$throwsError）保留草稿及附件，等待显式重试', (tester) async {
+      final submit = _FakeSubmit()
+        ..result = const QuickCaptureEnqueueResult(
+          delivered: false,
+          error: NetworkError('暂时断网'),
+          acceptance: SubmissionAcceptance.notSubmitted,
+        );
+      if (throwsError) submit.error = const NetworkError('暂时断网');
+      await tester.pumpWidget(
+        build(
+          submit,
+          handsFree: true,
+          initialFiles: [
+            DroppedFile.fromBytes(name: 'note.txt', bytes: const [1, 2, 3]),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await tester.pumpAndSettle();
+      expect(find.text('明天下午三点开会'), findsOneWidget);
+      expect(submit.calls, hasLength(1));
+      expect(submit.files.single.single.filename, 'note.txt');
+      await tester.pump(const Duration(seconds: 1));
+      expect(submit.calls, hasLength(1), reason: '失败不能自动重发');
+      submit.error = null;
+      submit.result = const QuickCaptureEnqueueResult(delivered: true);
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await tester.pumpAndSettle();
+      expect(submit.attempts.last!.requestId, submit.attempts.first!.requestId);
+      expect(submit.files.last.single.filename, 'note.txt');
+      expect(submit.files.last.single.bytes, [1, 2, 3]);
+    });
+  }
+
+  testWidgets('免手未知受理后修改草稿仍只重试原事务原载荷，不清新稿', (tester) async {
+    final submit = _FakeSubmit()
+      ..result = const QuickCaptureEnqueueResult(
+        delivered: false,
+        error: NetworkError('连接中断'),
+        acceptance: SubmissionAcceptance.acceptanceUnknown,
+      );
+    await tester.pumpWidget(
+      build(
+        submit,
+        handsFree: true,
+        initialFiles: [
+          DroppedFile.fromBytes(name: 'original.txt', bytes: const [1, 2, 3]),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await tester.pumpAndSettle();
+    final first = submit.attempts.single!;
+    expect(first.isUnknown, isTrue);
+    expect(first.attachments.single.bytes, [1, 2, 3]);
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '新的草稿');
+    await tester.pumpAndSettle();
+    expect(submit.calls, hasLength(1));
+    submit.result = const QuickCaptureEnqueueResult(delivered: true);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await tester.pumpAndSettle();
+    expect(submit.attempts.last, same(first));
+    expect(submit.calls.last, '明天下午三点开会');
+    expect(submit.files.last, isEmpty, reason: '冻结事务不重新读文件/上传');
+    expect(submit.guards.last!(), isTrue, reason: '显式原事务重试绑定点击时的现稿版本');
+    expect(find.text('新的草稿'), findsOneWidget, reason: '原事务成功不清理后来改的稿');
   });
 
   testWidgets('自动提交在附件失败时保持未发送（不少附件发出）', (tester) async {

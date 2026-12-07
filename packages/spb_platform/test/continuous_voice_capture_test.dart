@@ -17,6 +17,7 @@ class _FakeSource implements PcmAudioSource, PcmAudioEventSource {
   StreamController<Uint8List>? stream;
   int starts = 0;
   int stops = 0;
+  bool failStart = false;
 
   @override
   Stream<PcmAudioSourceEvent> get events => _events.stream;
@@ -24,6 +25,7 @@ class _FakeSource implements PcmAudioSource, PcmAudioEventSource {
   @override
   Future<Stream<Uint8List>> start() async {
     starts++;
+    if (failStart) throw StateError('device unavailable');
     stream = StreamController<Uint8List>(sync: true);
     return stream!.stream;
   }
@@ -121,6 +123,29 @@ void main() {
     await _flush();
     expect(controller.phase, VoiceActivationPhase.review);
   }
+
+  test('暂停恢复开麦失败有明确原因，不假装仍采集；显式重开可恢复', () async {
+    await controller.startContinuousListening();
+    await controller.pauseContinuous();
+    expect(controller.phase, VoiceActivationPhase.paused);
+    expect(source.stream, isNull);
+    final starts = source.starts;
+    source.failStart = true;
+    await controller.resumeContinuous();
+    expect(controller.phase, VoiceActivationPhase.error);
+    expect(controller.continuousMode, isFalse);
+    expect(controller.error, contains('麦克风'));
+    expect(source.starts, starts + 1);
+    await _flush();
+    expect(source.starts, starts + 1, reason: '失败不自动重试设备');
+    source.failStart = false;
+    await controller.startContinuousListening();
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(controller.continuousMode, isTrue);
+    await controller.pauseContinuous();
+    await controller.resumeContinuous();
+    expect(controller.phase, VoiceActivationPhase.listening);
+  });
 
   test('唤醒录音尚未收句时开启连续模式：并入本句，不关麦重开', () async {
     await controller.startVoiceCommand();

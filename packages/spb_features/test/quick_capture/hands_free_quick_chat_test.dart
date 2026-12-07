@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
@@ -20,10 +22,12 @@ import 'package:spb_platform/spb_platform.dart';
 class _FakeSource implements PcmAudioSource {
   StreamController<Uint8List>? stream;
   int starts = 0;
+  bool failStart = false;
 
   @override
   Future<Stream<Uint8List>> start() async {
     starts++;
+    if (failStart) throw StateError('device unavailable');
     stream = StreamController<Uint8List>(sync: true, onCancel: () async {});
     return stream!.stream;
   }
@@ -235,7 +239,7 @@ void main() {
 
   /// 必须在 testWidgets 内创建：setUp 属于真实异步 zone，widget 测试的 fake
   /// async 等待那里的 Future 会永远挂起（采集启动不了）。
-  void createVoice() {
+  void createVoice({Future<String> Function(VoiceRecording)? transcribe}) {
     source = _FakeSource();
     submit = _FakeSubmit();
     decide = _FakeDecide();
@@ -243,7 +247,7 @@ void main() {
       source: source,
       loadTemplates: () async => null,
       saveTemplates: (_) async {},
-      transcribe: (_) async => '',
+      transcribe: transcribe ?? (_) async => '',
       onWake: () async {},
     );
     addTearDown(voice.dispose);
@@ -261,12 +265,16 @@ void main() {
     LoadAgentMedia? loadMedia,
     MediaPlaybackFactory? createPlayer,
     String Function()? account,
+    HandsFreeWakeIntent? wakeIntent,
+    VoiceDraftEdit? voiceEdit,
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
       dragDrop: _NoDrop(),
       voiceActivation: voice,
       voiceDecide: decide.call,
+      voiceEdit: voiceEdit,
+      handsFreeWakeIntent: wakeIntent,
       initialText: initialText,
       handsFree: true,
       autoStartVoice: autoStartVoice,
@@ -293,6 +301,195 @@ void main() {
     await tester.pump();
     await tester.pumpAndSettle();
   }
+
+  for (final phase in [
+    VoiceActivationPhase.recording,
+    VoiceActivationPhase.transcribing,
+    VoiceActivationPhase.review,
+  ]) {
+    for (final intent in [VoiceIntent.cancel, VoiceIntent.edit]) {
+      testWidgets('留页再唤醒接管 $phase，$intent 仍交 Jev 且重复通知不重开麦', (tester) async {
+        createVoice();
+        final wake = HandsFreeWakeIntent();
+        addTearDown(wake.dispose);
+        final edits = <VoiceDraftEditRequest>[];
+        await tester.pumpWidget(
+          build(
+            initialText: '明天下午三点开会',
+            wakeIntent: wake,
+            voiceEdit: (request) async {
+              edits.add(request);
+              return VoiceDraftEditResponse(
+                sessionId: request.sessionId,
+                utteranceId: request.utteranceId,
+                baseRevision: request.baseRevision,
+                resultText: '明天下午四点开会',
+                changes: const [VoiceDraftChange(from: '三点', to: '四点')],
+                warnings: const [],
+                modelVersion: 'test',
+                policyVersion: 'test',
+              );
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        // 结束后保留原页面与草稿，再模拟唤醒录音已开始或本句已到达。
+        final originalInput = tester
+            .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+            .controller;
+        await tester.tap(
+          find.byKey(const ValueKey('overlay-continuous-voice')),
+        );
+        await tester.pumpAndSettle();
+        await voice.startVoiceCommand();
+        final starts = source.starts;
+        decide.intent = intent;
+        final text = intent == VoiceIntent.cancel ? '取消' : '把三点改为四点';
+        voice.phase = phase;
+        if (phase == VoiceActivationPhase.review) {
+          voice.transcript = text;
+          voice.transcriptRevision++;
+        }
+        voice.notifyListeners();
+        wake.request();
+        wake.request();
+        await tester.pump();
+        await tester.pump();
+        if (phase != VoiceActivationPhase.review) {
+          if (phase == VoiceActivationPhase.recording) {
+            voice.phase = VoiceActivationPhase.transcribing;
+            voice.notifyListeners();
+            await tester.pump();
+          }
+          _deliverTranscript(voice, text);
+        }
+        await tester.pumpAndSettle();
+        expect(decide.calls, 1);
+        expect(wake.pending, isFalse);
+        expect(source.starts, starts);
+        expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+        expect(
+          tester
+              .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+              .controller,
+          same(originalInput),
+        );
+        expect(
+          draftText(tester),
+          intent == VoiceIntent.cancel ? '明天下午三点开会' : '明天下午四点开会',
+        );
+        expect(edits, hasLength(intent == VoiceIntent.edit ? 1 : 0));
+        expect(submit.calls, isEmpty);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      });
+    }
+  }
+
+  testWidgets('暂停只提示点击继续；恢复失败说明原因并可重新开始', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(initialText: '保留草稿'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.pumpAndSettle();
+    expect(source.stream, isNull);
+    expect(find.textContaining('说“继续”'), findsNothing);
+    expect(find.text('已暂停，点“继续”恢复采集'), findsOneWidget);
+    source.failStart = true;
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.pumpAndSettle();
+    expect(find.text('开始听'), findsOneWidget);
+    final status = tester.widget<Text>(
+      find.byKey(const ValueKey('hands-free-status')),
+    );
+    expect(status.data, contains('麦克风'));
+    expect(status.data, isNot(contains('正在听')));
+    expect(draftText(tester), '保留草稿');
+    source.failStart = false;
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pumpAndSettle();
+    expect(voice.phase, VoiceActivationPhase.listening);
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.pumpAndSettle();
+    expect(voice.phase, VoiceActivationPhase.listening);
+    expect(draftText(tester), '保留草稿');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('转写失败保稿且可用原录音显式重试，首句只交 Jev 一次', (tester) async {
+    final uploads = <VoiceRecording>[];
+    createVoice(
+      transcribe: (recording) async {
+        uploads.add(recording);
+        if (uploads.length == 1) throw StateError('暂时断网');
+        return '补充一句';
+      },
+    );
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(build(initialText: '原稿'));
+    await tester.pumpAndSettle();
+    // 实际投喂 PCM，失败音频由控制器保存，页面不伪造 canRetry。
+    for (var frame = 0; frame < 20; frame++) {
+      final bytes = Uint8List(640);
+      final pcm = ByteData.sublistView(bytes);
+      for (var i = 0; i < 320; i++) {
+        final t = (i + frame * 320) / 16000;
+        pcm.setInt16(
+          i * 2,
+          (6000 * math.sin(2 * math.pi * 440 * t)).round(),
+          Endian.little,
+        );
+      }
+      source.stream!.add(bytes);
+    }
+    expect(voice.phase, VoiceActivationPhase.recording);
+    unawaited(voice.finishRecording());
+    await tester.pumpAndSettle();
+    expect(voice.canRetry, isTrue);
+    expect(draftText(tester), '原稿');
+    expect(decide.calls, 0);
+    expect(uploads, hasLength(1));
+    expect(find.textContaining('转写失败'), findsWidgets);
+    final retry = find.byKey(const ValueKey('hands-free-transcription-retry'));
+    expect(retry, findsOneWidget);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(uploads, hasLength(2));
+    expect(uploads.last.bytes, orderedEquals(uploads.first.bytes));
+    expect(decide.calls, 1);
+    expect(draftText(tester), contains('原稿'));
+    expect(draftText(tester), contains('补充一句'));
+    expect(voice.phase, VoiceActivationPhase.listening);
+    expect(source.starts, 1);
+    expect(submit.calls, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('处理本句时租约丢失回到开始听，不留假监听或旧动作', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(initialText: '草稿'));
+    await tester.pumpAndSettle();
+    voice.phase = VoiceActivationPhase.transcribing;
+    voice.notifyListeners();
+    await tester.pump();
+    await voice.pauseForManualRecording();
+    await tester.pumpAndSettle();
+    expect(find.text('开始听'), findsOneWidget);
+    expect(find.textContaining('麦克风'), findsWidgets);
+    expect(draftText(tester), '草稿');
+    expect(decide.calls, 0);
+    await voice.resumeAfterManualRecording();
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await tester.pumpAndSettle();
+    expect(voice.continuousMode, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
 
   testWidgets('免手页只展示大字状态、草稿与兜底按钮，并在首帧后自动开麦', (tester) async {
     createVoice();

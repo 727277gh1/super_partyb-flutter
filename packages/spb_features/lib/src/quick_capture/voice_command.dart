@@ -289,3 +289,7 @@ class VoiceCommandIntent extends ChangeNotifier {
     _pending = false;
   }
 }
+
+/// 宿主请求免手页接管当前唤醒录音/结果或重新开始连续输入。
+/// 独立于一次性命令通道；重复通知合并，页面只消费一次。
+class HandsFreeWakeIntent extends VoiceCommandIntent {}

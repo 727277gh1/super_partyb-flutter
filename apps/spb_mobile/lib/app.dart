@@ -353,7 +353,6 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
       // 计数器只表示「有入口请求」，用于前台/后台时机的判定与挂起；命令
       // 本身的投递由下面的意图对象完成，页面取走后不会重复消费。
       ref.read(voiceCommandRequestProvider.notifier).consume();
-      ref.read(voiceCommandIntentProvider).request();
     }
     final handsFree =
         ref.read(voiceSendPreferencesProvider).value?.handsFreeWakeEnabled ??
@@ -361,6 +360,12 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
     final target = handsFree ? SpbRoutes.handsFree : SpbRoutes.overlay;
     final current =
         _router.routerDelegate.currentConfiguration.last.matchedLocation;
+    if (startCommand) {
+      ref.read(voiceCommandIntentProvider).request();
+    } else if (current == SpbRoutes.handsFree ||
+        (current != SpbRoutes.overlay && handsFree)) {
+      ref.read(handsFreeWakeIntentProvider).request();
+    }
     if (current == SpbRoutes.overlay || current == SpbRoutes.handsFree) {
       // 已经在输入页：不叠第二个页面，意图已投递，页面会直接再录一条。
       return true;

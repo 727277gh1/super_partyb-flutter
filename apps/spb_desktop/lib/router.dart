@@ -3487,6 +3487,9 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       fillController: fill,
       fillMode: host?.quickCaptureFillMode,
       voiceActivation: ref.watch(voiceActivationProvider),
+      handsFreeWakeIntent: handsFree
+          ? ref.watch(handsFreeWakeIntentProvider)
+          : null,
       // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
       voiceDecide: ref.watch(voiceDecisionApiProvider).decide,
       voiceEdit: ref.watch(voiceDraftEditApiProvider).edit,
