@@ -174,6 +174,18 @@ void main() {
     expect(controller.phase, VoiceActivationPhase.recording);
   }
 
+  test('唤醒监听开启后进入连续模式，停止连续会回到待唤醒', () async {
+    await controller.setEnabled(true);
+    expect(controller.phase, VoiceActivationPhase.listening);
+
+    await controller.startContinuousListening();
+    expect(controller.continuousMode, isTrue);
+
+    await controller.stopContinuous();
+    expect(controller.continuousMode, isFalse);
+    expect(controller.phase, VoiceActivationPhase.listening);
+  });
+
   test('400 ms 模板说完就停顿，各音频对齐位置均唤醒一次', () async {
     final raw = shortPhrase();
     saved = templatesJson(raw);

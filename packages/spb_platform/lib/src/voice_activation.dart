@@ -255,6 +255,9 @@ class VoiceActivationController extends ChangeNotifier {
   bool get continuousIdle => _continuousIdle;
   bool _continuousIdle = false;
 
+  /// 进入连续模式前唤醒监听是否已开启；停止连续时据此回到待唤醒。
+  bool _restoreWakeAfterContinuous = false;
+
   /// 采集租约丢失（通话/媒体/手动录音/设备切换）的原因；非 null 表示会话已结束。
   String? get leaseLossReason => _leaseLossReason;
   String? _leaseLossReason;
@@ -524,6 +527,7 @@ class VoiceActivationController extends ChangeNotifier {
       return;
     }
     if (_continuous) return;
+    _restoreWakeAfterContinuous = _enabled;
     // 唤醒词刚把相位切到 recording 时，页面才挂载并请求连续模式。此时关麦重开
     // 会丢掉用户唤醒后已经说的话，也让页面判定「无法开始」。直接把这段录音
     // 并入连续会话：本轮照常收句转写，acknowledge 后在同一流上继续听。
@@ -583,10 +587,24 @@ class VoiceActivationController extends ChangeNotifier {
     await _open(enrollment: false, continuous: true);
   }
 
-  /// 结束连续会话（回到关闭状态，草稿由页面保留）。
+  /// 结束连续会话（草稿由页面保留）。
+  ///
+  /// 若进入连续模式前唤醒监听是开启的，停止后回到待唤醒（重新开麦听唤醒词），
+  /// 否则用户说完一次就得再去设置里手动打开监听。手动进入连续模式（唤醒原本
+  /// 关闭）则保持关闭，不擅自开麦。
   Future<void> stopContinuous() async {
     if (!_continuous) return;
+    final restoreWake = _restoreWakeAfterContinuous;
+    _restoreWakeAfterContinuous = false;
     await stop();
+    if (!restoreWake ||
+        _disposed ||
+        !_foreground ||
+        _continuous ||
+        _templates.length < 3) {
+      return;
+    }
+    await setEnabled(true);
   }
 
   Future<void> clearTemplates() async {
