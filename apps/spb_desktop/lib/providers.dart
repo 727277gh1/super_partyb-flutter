@@ -315,6 +315,8 @@ List<Override> buildProductionOverrides({
       final coordinator = ref.watch(mediaPlaybackCoordinatorProvider);
       return () => MediaKitPlayback(coordinator);
     }),
+    // 免手页会临时保持亮屏；漏挂这一行会静默变成「页面亮屏但不阻止系统熄屏」。
+    screenAwakeProvider.overrideWithValue(const WakelockScreenAwake()),
     voiceRecorderProvider.overrideWith((ref) {
       final recorder = PlaybackAwareVoiceRecorder(
         WakeAwareVoiceRecorder(
@@ -567,6 +569,15 @@ VoiceDraftEditCancellable cancellableVoiceDraftEdit(VoiceDraftEditApi api) =>
 /// 测试默认不加载原生媒体库，生产注入真正的音视频播放器。
 final mediaPlaybackFactoryProvider = Provider<MediaPlaybackFactory?>(
   (ref) => null,
+);
+
+/// 免手页活跃期间的屏幕常亮。
+///
+/// 默认 [NoopScreenAwake]：widget test 没有任何原生通道，真实实现会留下
+/// `MissingPluginException`；生产由 [buildProductionOverrides] 注入
+/// [WakelockScreenAwake]。默认空实现也保证测试不会真的尝试点亮屏幕。
+final screenAwakeProvider = Provider<ScreenAwake>(
+  (ref) => const NoopScreenAwake(),
 );
 
 /// 登录态变化释放旧播放租约，防止退出后继续出声或使用旧账号资源。

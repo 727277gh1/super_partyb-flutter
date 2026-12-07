@@ -32,6 +32,9 @@ dependencies:
   # 音视频播放统一封装在平台层；video 原生库同时包含 audio。
   media_kit: ^1.2.6
   media_kit_video: ^2.0.1
+  # 免手页活跃期间保持屏幕常亮（Android/iOS/桌面同一接口）；不申请任何权限，
+  # 也不持有 CPU partial wake lock。
+  wakelock_plus: ^1.5.2
 
   # ⚠️ 曾声明 window_manager / tray_manager / hotkey_manager / screen_retriever /
   # launch_at_startup / path_provider，但本包 lib **一个都没 import**——实现全在

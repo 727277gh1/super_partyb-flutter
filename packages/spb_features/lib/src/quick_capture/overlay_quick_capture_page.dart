@@ -160,6 +160,7 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.createVoiceReply,
     this.loadVoiceReplyMedia,
     this.createVoiceReplyPlayer,
+    this.screenAwake,
   });
 
   /// 桌面端可选的“生成并填入”能力；移动端不装配。
@@ -244,6 +245,9 @@ class OverlayQuickCapturePage extends StatefulWidget {
   /// 播放 TTS 文件所需的鉴权下载与播放器工厂。
   final LoadAgentMedia? loadVoiceReplyMedia;
   final MediaPlaybackFactory? createVoiceReplyPlayer;
+
+  /// 免手页活跃期间的屏幕常亮；null 表示宿主不提供该能力。
+  final ScreenAwake? screenAwake;
 
   /// 拖拽能力（移动端注入 [NoopDragDropCapability]）。
   ///
@@ -338,7 +342,8 @@ class _PendingAttachment {
   bool get tooLarge => size > kOverlayMaxAttachmentBytes;
 }
 
-class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
+class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
+    with WidgetsBindingObserver {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
 
@@ -427,6 +432,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// `!continuousMode && phase == off` 才表示会话真的被外部结束。
   bool _continuousStarting = false;
 
+  /// 屏幕常亮的期望状态与实际已应用状态。
+  ///
+  /// 平台调用串行执行：页面可能在同一帧内被打开又进入后台，不能发出交错的
+  /// enable/disable。只有最后一次期望状态生效，退出时保证最终为 false。
+  bool _screenAwakeDesired = false;
+  bool _screenAwakeApplied = false;
+  Future<void> _screenAwakeTail = Future.value();
+
   /// 决策请求的会话关联 ID（同一页面实例稳定；仅用于关联，不是凭证）。
   late String _voiceSessionId;
 
@@ -438,6 +451,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ttsEnabled = widget.handsFreeTtsEnabled;
     _controller.text = widget.initialText;
     _continuousSession = ContinuousVoiceSession(
@@ -459,6 +473,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     widget.fillMode?.addListener(_onFillChanged);
     widget.voiceActivation?.addListener(_onVoiceChanged);
     widget.commandIntent?.addListener(_onCommandIntent);
+    if (widget.handsFree) {
+      // 首帧后再点亮：initState 内直接调平台通道会与首帧渲染互相等待。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncScreenAwake();
+      });
+    }
     if (widget.handsFree && widget.autoStartVoice) {
       // 首帧后开麦：initState 内开麦会让首帧渲染与采集启动互相等待。
       //
@@ -485,6 +505,50 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         if (mounted) setState(() => _loadingInitialFiles = false);
       });
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!widget.handsFree) return;
+    // inactive 只代表权限弹窗/来电遮挡，不释放常亮；真正不可见时释放，
+    // 回到 resumed 再按页面是否仍挂载重新申请。
+    if (state == AppLifecycleState.resumed) {
+      _syncScreenAwake();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _requestScreenAwake(false);
+    }
+  }
+
+  /// 免手页是否应保持亮屏：页面在前台且仍是免手布局。
+  void _syncScreenAwake() {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _requestScreenAwake(
+      widget.handsFree &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed),
+    );
+  }
+
+  /// 串行切换屏幕常亮；平台不支持或调用失败只影响体验，不能让页面崩溃。
+  void _requestScreenAwake(bool enabled) {
+    final target = widget.handsFree && enabled;
+    // 上次平台调用失败时 `applied` 不会前进；允许 dispose/下一次生命周期
+    // 再试一次。成功后的重复请求仍然短路，平台调用保持安静。
+    if (_screenAwakeDesired == target && _screenAwakeApplied == target) return;
+    _screenAwakeDesired = target;
+    final screen = widget.screenAwake;
+    if (screen == null) return;
+    _screenAwakeTail = _screenAwakeTail.then((_) async {
+      if (_screenAwakeApplied == _screenAwakeDesired) return;
+      final next = _screenAwakeDesired;
+      try {
+        await screen.setEnabled(next);
+        _screenAwakeApplied = next;
+      } on Object catch (error) {
+        SpbLog.warn('屏幕常亮切换失败', {'enabled': next, 'error': '$error'});
+      }
+    });
   }
 
   @override
@@ -1683,6 +1747,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    // 先排队关闭常亮，再走原有清理；异步平台调用不阻塞 dispose。
+    _requestScreenAwake(false);
     // 页面临走时停掉连续会话：否则麦克风会在页面已不存在时继续采集。
     _cancelInFlightVoice('输入页已关闭');
     if (_continuousActive) {

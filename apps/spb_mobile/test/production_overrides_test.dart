@@ -44,6 +44,18 @@ void main() {
       );
     });
 
+    test('免手页屏幕常亮生产装配为真实实现', () {
+      final container = buildProductionContainer();
+      expect(
+        container.read(screenAwakeProvider),
+        isA<WakelockScreenAwake>(),
+        reason: '漏挂 override 时页面仍渲染，但系统照常熄屏，免手流程被中断',
+      );
+      final plain = ProviderContainer();
+      addTearDown(plain.dispose);
+      expect(plain.read(screenAwakeProvider), isA<NoopScreenAwake>());
+    });
+
     test('语音采集生产装配为惰性 PCM 设备工厂', () {
       final container = buildProductionContainer();
       final source = container.read(pcmAudioSourceProvider)!();

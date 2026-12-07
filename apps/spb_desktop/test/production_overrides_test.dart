@@ -68,6 +68,14 @@ void main() {
       expect(sink, isA<LocalNotificationSink>());
     });
 
+    test('免手页屏幕常亮生产装配为真实实现', () {
+      final container = buildProductionContainer();
+      expect(container.read(screenAwakeProvider), isA<WakelockScreenAwake>());
+      final plain = ProviderContainer();
+      addTearDown(plain.dispose);
+      expect(plain.read(screenAwakeProvider), isA<NoopScreenAwake>());
+    });
+
     test('拖拽能力也在同一份清单里（防止只挂一半）', () {
       final container = buildProductionContainer();
       final dragDrop = container.read(dragDropCapabilityProvider);

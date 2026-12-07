@@ -52,6 +52,17 @@ class _FakeSubmit {
   }
 }
 
+class _FakeScreenAwake implements ScreenAwake {
+  bool enabled = false;
+  int calls = 0;
+
+  @override
+  Future<void> setEnabled(bool value) async {
+    calls++;
+    enabled = value;
+  }
+}
+
 class _FakeVoiceReply extends QuickCaptureVoiceReply {
   _FakeVoiceReply(this.result)
     : super(
@@ -173,6 +184,7 @@ void main() {
     ValueChanged<bool>? onTtsChanged,
     QuickCaptureVoiceReply Function()? replyFactory,
     VoidCallback? onClose,
+    ScreenAwake? screenAwake,
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
@@ -187,6 +199,7 @@ void main() {
       handsFreeTtsEnabled: ttsEnabled,
       onHandsFreeTtsChanged: onTtsChanged,
       createVoiceReply: replyFactory,
+      screenAwake: screenAwake,
       onClose: onClose,
     ),
   );
@@ -309,6 +322,40 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(reply.disposed, isTrue);
+  });
+
+  testWidgets('免手页活跃时保持亮屏，后台释放，关闭后收回', (tester) async {
+    createVoice();
+    final screen = _FakeScreenAwake();
+    await tester.pumpWidget(build(autoStartVoice: false, screenAwake: screen));
+    await tester.pumpAndSettle();
+    expect(screen.enabled, isTrue, reason: '免手页打开后应阻止系统自动熄屏');
+
+    // Flutter 要求生命周期按 resumed → inactive → hidden → paused 迁移；
+    // 不能从 paused 直接跳回 resumed，否则 AppLifecycleListener 会断言失败。
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+    expect(screen.enabled, isFalse, reason: '进入后台必须释放常亮，避免后台耗电');
+
+    for (final state in [
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+    expect(screen.enabled, isTrue, reason: '回前台继续免手流程时重新保持亮屏');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(screen.enabled, isFalse, reason: '页面关闭后不能把常亮留给其他页面');
   });
 
   testWidgets('免手页可切换“发送后自动播报回复”', (tester) async {

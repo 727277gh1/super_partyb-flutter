@@ -53,6 +53,9 @@ library;
 ///                                  （docs/memory-audit.md G4）
 ///   installMemoryPressureHandler —— 系统内存压力信号 → 清 imageCache +
 ///                                  app 层可再生态（docs/memory-audit.md G9）
+///   ScreenAwake / WakelockScreenAwake / NoopScreenAwake
+///                               —— 免手页活跃期间的屏幕常亮（不申请麦克风/音频
+///                                  后台权限，也不持有 CPU wake lock）
 ///   MemoryProbe / MemorySample / installMemoryProbe
 ///                               —— 进程内存采样（RSS / 峰值 / imageCache 占用
 ///                                  → 有界环形缓冲 → 导出诊断日志）
@@ -90,6 +93,7 @@ export 'src/memory_watchdog.dart';
 export 'src/overlay_files.dart';
 export 'src/overlay_window_state.dart';
 export 'src/qr_scanner.dart';
+export 'src/screen_awake.dart';
 export 'src/session_end.dart';
 export 'src/local_url_opener.dart';
 export 'src/system_open.dart';

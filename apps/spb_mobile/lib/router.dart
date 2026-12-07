@@ -3653,6 +3653,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
         cache: cache,
       ),
       createVoiceReplyPlayer: ref.watch(mediaPlaybackFactoryProvider),
+      screenAwake: ref.watch(screenAwakeProvider),
       handsFree: handsFree,
       autoStartVoice: handsFree,
       dragDrop: ref.watch(dragDropCapabilityProvider),

@@ -25,7 +25,7 @@
 | [产品边界与可运维性](runtime-and-ops.md) | `runtime-and-ops.md` | §6.9 §6.12 §6.20 §6.49 §6.57 §6.99 §6.102 §6.109 §6.111 |
 | [性能与内存](performance.md) | `performance.md` | §6.47 §6.59 §6.60 §6.72 §6.73 §6.74 §6.96 |
 | [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122（PartyB 技能→平台调用→客户端执行→回执原 turn 的已实现闭集；安全边界、自动化验收与未执行的真机矩阵） |
-| [后台语音入口评估](voice-wake-background-options.md) | `voice-wake-background-options.md` | 平台硬约束（前台服务类型、系统级热词、媒体键）、快捷方式与回前台恢复的已落地范围，以及后台常驻监听的决策清单（评估，非既有能力） |
+| [后台语音入口评估](voice-wake-background-options.md) | `voice-wake-background-options.md` | 平台硬约束（前台服务类型、系统级热词、媒体键）、快捷方式与回前台恢复的已落地范围、免手页临时亮屏与后台音频/麦克风边界，以及后台常驻监听的决策清单（除亮屏外均为评估，非既有能力） |
 | [语音连续交互与决策](voice-interaction-decision.md) | `voice-interaction-decision.md` | 持续监听、意图多分类与拒答、模型分工、草稿改写、VAD/声纹验证、发送风险门控与分阶段实施提案 |
 | [免手语音与 Agent 工具](voice-agent-tools.md) | `voice-agent-tools.md` | §6.124（自然语言草稿编辑、独立输入会话、Agent 工具提案与客户端执行、unknown 反馈与语音重输、发送边界及验收阶段；重输闭环客户端部分已实现、待真实验收，Agent 工具与输入会话协议仍为提案） |
 | [免手快速对话页与输入动作协议](hands-free-quick-chat.md) | `hands-free-quick-chat.md` | §6.125（大字免手页、指令与对话内容分流、Jev 固定映射与 Agent 工具两条线路、输入会话动作与回执、发送边界、分阶段实施与验收；大字布局、语音取消与唤醒落点偏好已落地，动作协议仍为提案） |
