@@ -523,7 +523,22 @@ class VoiceActivationController extends ChangeNotifier {
     if (_disposed || !_foreground || _editingTemplates || _manualUsers > 0) {
       return;
     }
-    if (_continuous || busy) return;
+    if (_continuous) return;
+    // 唤醒词刚把相位切到 recording 时，页面才挂载并请求连续模式。此时关麦重开
+    // 会丢掉用户唤醒后已经说的话，也让页面判定「无法开始」。直接把这段录音
+    // 并入连续会话：本轮照常收句转写，acknowledge 后在同一流上继续听。
+    if (phase == VoiceActivationPhase.recording) {
+      _continuous = true;
+      _continuousIdle = false;
+      _leaseLossReason = null;
+      _commandOnly = false;
+      _captureTick = _now();
+      _captureElapsed = Duration.zero;
+      _diagnosticEvent('把唤醒录音并入连续听写');
+      _notify();
+      return;
+    }
+    if (busy) return;
     try {
       await _closeAudio();
     } catch (_) {

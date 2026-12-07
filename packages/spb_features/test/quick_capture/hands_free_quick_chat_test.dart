@@ -172,6 +172,23 @@ void main() {
     expect(draftText(tester), '明天下午三点开会');
   });
 
+  testWidgets('唤醒录音已在采集中时进入免手页：并入本句而不是报无法开始', (tester) async {
+    createVoice();
+    // 模拟唤醒路径：控制器已在 recorder 相位录音，页面随后才挂载。
+    await voice.startVoiceCommand();
+    expect(voice.phase, VoiceActivationPhase.recording);
+    expect(source.starts, 1);
+
+    await tester.pumpWidget(build(autoStartVoice: true));
+    await tester.pumpAndSettle();
+
+    expect(voice.continuousMode, isTrue);
+    expect(voice.phase, VoiceActivationPhase.recording);
+    expect(source.starts, 1, reason: '不得关麦重开，否则丢掉唤醒后已说的话');
+    expect(find.textContaining('无法开始连续听写'), findsNothing);
+    expect(find.byKey(const ValueKey('hands-free-status')), findsOneWidget);
+  });
+
   testWidgets('Jev 返回 cancel 时结束语音交互并保留草稿', (tester) async {
     createVoice();
     await tester.pumpWidget(build(initialText: '三点开会', autoStartVoice: false));
