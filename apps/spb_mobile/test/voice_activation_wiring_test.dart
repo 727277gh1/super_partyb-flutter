@@ -143,6 +143,11 @@ void main() {
       final first = container.read(voiceActivationProvider)!;
       await first.initialize();
       expect(first.foregroundOnly, isTrue);
+      expect(
+        first.transcribeCancellable,
+        isNotNull,
+        reason: '移动端生产装配必须注入可取消转写（切后台/离页要能中止请求）',
+      );
       expect(first.templates, hasLength(3));
       expect(devices.single.starts, 0);
       await first.setEnabled(true);

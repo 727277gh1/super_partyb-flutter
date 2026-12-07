@@ -53,8 +53,21 @@
 每用户 1 个在途）、503 `not_configured`（Jev 未配置或 `TYPESAFE_DISABLED`）、
 504 `timeout`（5 秒预算）、499 `canceled`、502 `upstream`/`invalid_output`。
 不得回显 provider 原始错误。客户端实现 `packages/spb_api/lib/src/voice_api.dart`
-（固定错误映射与关联字段校验）与 `packages/spb_features` 的候选界面；
-领域候选/发送资格在 `packages/spb_domain/lib/src/voice_decision.dart`。
+（固定错误映射与关联字段校验）与 `packages/spb_features` 的连续输入页；领域候选/
+发送资格在 `packages/spb_domain/lib/src/voice_decision.dart`。
+
+**客户端行为（2026-12，服务端字段未变）**：页面不再逐句展示可点选的意图候选。
+下一句转写先暂存在 `ContinuousVoiceSession`，只有明确动作才写草稿：
+
+- 明确 `append/edit/undo` → 按各自边界执行/拒绝，`edit` 走 `/api/voice/draft-edits`，
+  指令只作为改写输入，永不进入正文；
+- `unknown`、`requires_clarification`、否定/条件、复合歧义 → 保持原稿，提示「没听懂
+  这句，请重新说一次」并恢复听写；重说成功后只应用一次；
+- 「跳过这句」是客户端闭集控制（问题存在时才生效），不请求决策，也不构成发送授权；
+- `send` 仍需闭集确认短语 + 领域资格（会话/正文版本/恢复轮次绑定的**一次性**授权），
+  确认句不进入正文。
+  服务端响应仍只有 `requires_clarification` 布尔值，没有自由文本追问字段，客户端因此
+  只提示**完整重述**，不伪造具体问题；如需追问文案须先改 Go API 与本契约。
 
 ### 语音草稿改写（V2，仅登录态）
 
@@ -84,12 +97,20 @@
   不能伪造匹配。Jev 未配置（`TYPESAFE_DISABLED`/空凭证）返回 503
   `not_configured`；`voice_edit` 未绑定返回 503。客户端保留草稿与待解决候选，
   显示固定错误类别，不回显 provider 正文。
+- 请求可以真正中止：客户端用 `CancelSignal` 桥到 Dio `CancelToken`，停止连续听写、
+  切后台、设备抢占、离页、切账号、手改草稿都会取消在途转写/决策/改写；迟到响应由
+  会话 `epoch` 与草稿版本校验丢弃。预算都是显式参数而非默认长超时：转写
+  `SpeechApi.transcriptionBudget`（60 秒上限，**不是**延迟承诺）、决策 5 秒、改写 15 秒。
+  调用方取消与预算超时是两种不同错误（`请求已取消` / 固定预算提示），都不诱导用户
+  反复重说；503 `not_configured`、鉴权类失败同样不提示重说。
 - 回退到现有“听写回填 + 手动发送”只需关闭连续听写/发送模式；已发出的 enqueue
   按 `SubmissionAttempt` 原事务处理，受理未知不得换键或清空新草稿。
 
-无头验证覆盖 Go 全量/构建/race、SPBF 各包与两端测试、analyze、守卫及本地 Linux
-debug/Android debug 构建；这些结果不证明真实音频意图准确率、ASR 漏否定词、声纹
-精度或真机前后台/锁屏/音频中断行为。发布前仍需真实 Jev/改写线路和真机音频验收。
+无头验证覆盖 SPBF 各包与两端测试、`dart analyze .`、仓库守卫及本地 Linux debug/
+Android debug 构建（2026-12 重输闭环交付时实测，数字见
+[语音实施计划](voice-interaction-implementation-plan.md)）；这些结果不证明真实音频意图
+准确率、ASR 漏否定词、声纹精度或真机前后台/锁屏/音频中断行为。发布前仍需真实
+Jev/改写线路和真机音频验收。
 
 桌面“生成并填入”仍复用 enqueue，额外传已有可选字段 `client_request_id`（客户端 UUID）。
 当前服务端将它映射为 MQ 消息 ID `{user_id}:{client_request_id}`，Worker 创建轮次时
