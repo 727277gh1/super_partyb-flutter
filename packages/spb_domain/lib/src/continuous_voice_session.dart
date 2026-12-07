@@ -76,6 +76,56 @@ class VoiceDraftOperation {
   final String after;
 }
 
+/// 已暂存、尚未写入草稿的一句转写。
+///
+/// 决策落地前它**不进正文**：无法识别的句子、修改指令和重说都不能先混进草稿，
+/// 否则重说一次就会把同一内容追加两遍。
+class VoiceStagedUtterance {
+  const VoiceStagedUtterance({
+    required this.utteranceId,
+    required this.baseRevision,
+    required this.text,
+    this.quality,
+  });
+
+  final String utteranceId;
+
+  /// 暂存时草稿的版本；提交时若已变则整句作废。
+  final int baseRevision;
+  final String text;
+  final VoiceCaptureQuality? quality;
+
+  @override
+  String toString() => 'VoiceStagedUtterance($utteranceId@$baseRevision)';
+}
+
+/// [ContinuousVoiceSession.stageTranscript] 的结果。
+enum VoiceStageOutcome {
+  /// 已暂存；决策落地前草稿不变、采集保持串行。
+  staged,
+
+  /// 没有待处理的话，或同一 token 已被消费过。
+  duplicate,
+
+  /// 基础版本已变化：结果过期，草稿不动。
+  stale,
+
+  /// 转写为空：没听清，草稿不动。
+  empty,
+}
+
+/// [ContinuousVoiceSession.commitStaged] 的结果。
+enum VoiceCommitOutcome {
+  /// 已写入草稿并进入新版本。
+  applied,
+
+  /// 暂存已失效（迟到/重复响应、草稿被改），草稿不动。
+  stale,
+
+  /// 没有暂存的句子（未被暂存或已被释放）。
+  noStaged,
+}
+
 class _DraftOperation {
   _DraftOperation({
     required this.utteranceId,
@@ -114,6 +164,7 @@ class ContinuousVoiceSession {
   VoiceCaptureQuality? _lastQuality;
   int _utteranceSeq = 0;
   VoiceUtteranceToken? _pending;
+  VoiceStagedUtterance? _staged;
   final _history = <_DraftOperation>[];
 
   /// 当前草稿正文（唯一真源，页面用它回写输入框）。
@@ -132,6 +183,9 @@ class ContinuousVoiceSession {
 
   /// 等待回填的 token；为 null 表示没有在途转写。
   VoiceUtteranceToken? get pendingToken => _pending;
+
+  /// 已暂存、尚未写入草稿的一句；null 表示没有暂存。
+  VoiceStagedUtterance? get staged => _staged;
 
   /// 是否正在听（可以开始下一句）。
   bool get canListen => _phase == ContinuousVoicePhase.listening;
@@ -196,12 +250,14 @@ class ContinuousVoiceSession {
   void stop() {
     _phase = ContinuousVoicePhase.off;
     _pending = null;
+    _staged = null;
     _message = null;
   }
 
   /// 记录一次失败：草稿不丢，回到可重试的监听态。
   void fail(String message) {
     _pending = null;
+    _staged = null;
     _phase = _phase == ContinuousVoicePhase.off
         ? ContinuousVoicePhase.off
         : ContinuousVoicePhase.listening;
@@ -262,17 +318,99 @@ class ContinuousVoiceSession {
       _message = text.isEmpty ? '没有听清这一句，请重说' : '这句转写回来时草稿已被修改，已丢弃';
       return VoiceTranscriptOutcome.stale;
     }
+    _appendUtterance(
+      text: text,
+      utteranceId: token.utteranceId,
+      quality: quality,
+    );
+    _endProcessing();
+    return VoiceTranscriptOutcome.applied;
+  }
+
+  /// 暂存本句转写：草稿、版本与撤销历史都不动。
+  ///
+  /// 与 [applyTranscript] 的区别是**不结束处理态**：决策还没落地，控制器必须
+  /// 继续停在复核相位，不能在用户等待理解时又收下一句（否则那一句会没有
+  /// token 而被丢弃）。只有明确追加才调 [commitStaged]。
+  VoiceStageOutcome stageTranscript(
+    VoiceUtteranceToken token,
+    String transcript, {
+    VoiceCaptureQuality? quality,
+  }) {
+    final pending = _pending;
+    if (pending == null || pending.utteranceId != token.utteranceId) {
+      _lastQuality = quality ?? _lastQuality;
+      return VoiceStageOutcome.duplicate;
+    }
+    _pending = null;
+    _lastQuality = quality ?? _lastQuality;
+    final text = transcript.trim();
+    if (text.isEmpty) {
+      _endProcessing();
+      _message = '没有听清这一句，请重说';
+      return VoiceStageOutcome.empty;
+    }
+    if (token.baseRevision != _revision) {
+      _endProcessing();
+      _message = '这句转写回来时草稿已被修改，已丢弃';
+      return VoiceStageOutcome.stale;
+    }
+    _staged = VoiceStagedUtterance(
+      utteranceId: token.utteranceId,
+      baseRevision: token.baseRevision,
+      text: text,
+      quality: quality,
+    );
+    return VoiceStageOutcome.staged;
+  }
+
+  /// 把暂存句提交到草稿（只有被明确判为追加的动作才调）。
+  ///
+  /// [expectedUtteranceId] 是该结果对应的句子 ID：迟到或重复的响应与已暂存的
+  /// 句子不符时一律返回 [VoiceCommitOutcome.stale]，不重复追加。
+  VoiceCommitOutcome commitStaged({String? expectedUtteranceId}) {
+    final staged = _staged;
+    if (staged == null) return VoiceCommitOutcome.noStaged;
+    if (expectedUtteranceId != null &&
+        staged.utteranceId != expectedUtteranceId) {
+      // 旧响应当前已有更新的暂存句：不应用、也不清掉新暂存。
+      return VoiceCommitOutcome.stale;
+    }
+    _staged = null;
+    _endProcessing();
+    if (staged.baseRevision != _revision) {
+      _message = '这句转写回来时草稿已被修改，已丢弃';
+      return VoiceCommitOutcome.stale;
+    }
+    _appendUtterance(
+      text: staged.text,
+      utteranceId: staged.utteranceId,
+      quality: staged.quality,
+    );
+    return VoiceCommitOutcome.applied;
+  }
+
+  /// 释放暂存句但不写草稿（无法识别、采集结束或转交重输时用）。
+  ///
+  /// 释放后回到监听：调用方负责把本句文字存入有界的重输上下文，或直接丢弃。
+  void releaseStaged({String? message}) {
+    _staged = null;
+    _endProcessing();
+    _message = message;
+  }
+
+  void _appendUtterance({
+    required String text,
+    required String utteranceId,
+    VoiceCaptureQuality? quality,
+  }) {
     final previous = _text;
     final separator = previous.isEmpty || previous.endsWith('\n') ? '' : '\n';
     _text = '$previous$separator$text';
     _revision++;
     _lastQuality = quality ?? _lastQuality;
     _history.add(
-      _DraftOperation(
-        utteranceId: token.utteranceId,
-        before: previous,
-        after: _text,
-      ),
+      _DraftOperation(utteranceId: utteranceId, before: previous, after: _text),
     );
     _trimHistory();
     if (_lastQuality?.lowEnergy ?? false) {
@@ -282,7 +420,13 @@ class ContinuousVoiceSession {
     } else {
       _message = null;
     }
-    return VoiceTranscriptOutcome.applied;
+  }
+
+  /// 处理结束：回到监听（用户已暂停或已结束会话则保持原相位）。
+  void _endProcessing() {
+    if (_phase == ContinuousVoicePhase.processing) {
+      _phase = ContinuousVoicePhase.listening;
+    }
   }
 
   /// 撤销最近一次仍可撤销的追加；返回 true 表示草稿已回退。

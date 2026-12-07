@@ -4,19 +4,21 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:spb_api/spb_api.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 
-/// 连续语音改写（V2）的页面用例。
+/// 修改/重录意图在本切片的边界（§6.124 §7）。
 ///
-/// 守的是四条：
-/// 1. 采纳 edit 候选 → 改写结果写回正文，diff 可见且可撤销；
-/// 2. 组合/歧义修改（requiresClarification）只澄清，不自动改写；
-/// 3. 重录替换正文不构成发送授权（不会调用提交）；
-/// 4. 改写失败保留草稿与修改要求，可重试。
+/// 本切片只交付「暂存 + unknown 后的自动重输」：识别为 edit/rerecord 的句子
+/// 暂不执行，草稿保持原样，改为要求用户完整重说。真正接通改写、撤销与重录
+/// 替换属于后续切片，届时这些断言会被替换成执行结果与 diff 的断言。
+///
+/// 守的是三条：
+/// 1. 修改指令绝不进入正文；
+/// 2. 需要澄清的修改同样不执行、不自动改写；
+/// 3. 重录意图不会替换正文，也不构成任何发送行为。
 class _FakeSource implements PcmAudioSource {
   StreamController<Uint8List>? stream;
   int starts = 0;
@@ -209,89 +211,48 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('改写 diff 可见且可撤销，正文按结果替换', (tester) async {
+  bool submitEnabled(WidgetTester tester) =>
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('overlay-submit')))
+          .onPressed !=
+      null;
+
+  testWidgets('改写意图暂不执行：指令不入正文，也不调用改写', (tester) async {
     createVoice();
     await tester.pumpWidget(build());
     await startContinuous(tester);
     await speak(tester, '改成四点');
 
-    expect(draftText(tester), '明天下午三点开会。\n改成四点');
-    await tester.tap(find.text('采纳'));
-    await tester.pumpAndSettle();
-
-    expect(edit.calls, 1);
-    expect(edit.requests.single.instruction, '改成四点');
-    expect(draftText(tester), '明天下午四点开会。');
-    expect(
-      find.byKey(const ValueKey('overlay-voice-edit-diff')),
-      findsOneWidget,
-    );
-    expect(find.text('改写差异：三点 → 四点'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('overlay-voice-edit-undo')));
-    await tester.pump();
-    expect(draftText(tester), '明天下午三点开会。\n改成四点');
-    expect(find.text('改写差异：三点 → 四点'), findsNothing);
+    expect(draftText(tester), '明天下午三点开会。', reason: '修改指令不能先进正文');
+    expect(edit.calls, 0, reason: '本切片尚未接通改写');
+    expect(find.textContaining('目前还不能执行'), findsOneWidget);
+    expect(submitEnabled(tester), isFalse);
     await stopVoice(tester);
   });
 
-  testWidgets('组合/歧义修改只澄清，不自动改写', (tester) async {
+  testWidgets('需要澄清的修改不自动改写，草稿保持原样', (tester) async {
     createVoice();
     decide.requiresClarification = true;
     await tester.pumpWidget(build());
     await startContinuous(tester);
     await speak(tester, '改成四点再发送');
 
-    expect(find.textContaining('需要确认'), findsWidgets);
-    await tester.tap(find.text('采纳'));
-    await tester.pump();
-    await tester.pump();
-
     expect(edit.calls, 0, reason: '歧义修改不得自动改写');
-    expect(draftText(tester), '明天下午三点开会。\n改成四点再发送');
+    expect(draftText(tester), '明天下午三点开会。');
+    expect(find.textContaining('完整说一次'), findsOneWidget);
     await stopVoice(tester);
   });
 
-  testWidgets('重录替换正文不构成发送授权', (tester) async {
+  testWidgets('重录意图不替换正文，也不构成发送授权', (tester) async {
     createVoice();
     decide.intent = VoiceIntent.rerecord;
     await tester.pumpWidget(build());
     await startContinuous(tester);
     await speak(tester, '下午三点整');
 
-    expect(find.text('语音候选（重录）：下午三点整'), findsOneWidget);
-    await tester.tap(
-      find.byKey(const ValueKey('overlay-candidate-rerecord-vc1')),
-    );
-    await tester.pumpAndSettle();
-    expect(find.textContaining('请重说这一句'), findsWidgets);
-
-    await speak(tester, '发送');
-    expect(draftText(tester), '明天下午三点开会。\n发送');
-    expect(submit.calls, isEmpty, reason: '重录只替换正文，不触发发送');
-    await stopVoice(tester);
-  });
-
-  testWidgets('改写失败保留草稿与修改要求，可重试成功', (tester) async {
-    createVoice();
-    edit.error = const VoiceApiException(VoiceErrorCategory.timeout);
-    await tester.pumpWidget(build());
-    await startContinuous(tester);
-    await speak(tester, '改成四点');
-
-    await tester.tap(find.text('采纳'));
-    await tester.pumpAndSettle();
-    expect(draftText(tester), '明天下午三点开会。\n改成四点');
-    expect(
-      find.byKey(const ValueKey('overlay-voice-edit-retry')),
-      findsOneWidget,
-    );
-
-    edit.error = null;
-    await tester.tap(find.byKey(const ValueKey('overlay-voice-edit-retry')));
-    await tester.pumpAndSettle();
-    expect(draftText(tester), '明天下午四点开会。');
-    expect(find.text('改写差异：三点 → 四点'), findsOneWidget);
+    expect(draftText(tester), '明天下午三点开会。');
+    expect(submit.calls, isEmpty);
+    expect(find.textContaining('目前还不能执行'), findsOneWidget);
     await stopVoice(tester);
   });
 }
