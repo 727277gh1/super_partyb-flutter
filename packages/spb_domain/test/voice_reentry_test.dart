@@ -236,6 +236,28 @@ void main() {
       expect(reentry.hasUnresolved, isFalse);
     });
 
+    test('恢复轮次只在实际变化时递增（供发送授权绑定）', () {
+      final reentry = VoiceReentrySession();
+      expect(reentry.epoch, 0);
+      expect(reentry.accept(), isFalse, reason: '没有问题时不递增');
+      expect(reentry.skip(), isFalse);
+      reentry.clear();
+      expect(reentry.epoch, 0);
+
+      reentry.begin(
+        utteranceId: 'u1',
+        baseRevision: 0,
+        originalText: '改成四点',
+        reason: VoiceReentryReason.unknown,
+      );
+      expect(reentry.epoch, 1);
+      expect(reentry.skip(), isTrue);
+      expect(reentry.epoch, 2);
+      // 重复 clear 不改变轮次：否则空闲清理会无故作废刚刚发放的授权。
+      reentry.clear();
+      expect(reentry.epoch, 2);
+    });
+
     test('清空上下文不触碰草稿', () {
       final voice = ContinuousVoiceSession(initialText: '三点开会')..start();
       final reentry = VoiceReentrySession();

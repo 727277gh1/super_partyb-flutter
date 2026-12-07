@@ -594,10 +594,59 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     setState(() {});
   }
 
-  /// 显式试用「说完发送即发送」：严格确认只触发一次既有提交事务。
+  /// 严格语音发送：整句闭集确认 + 领域资格，两者缺一不可。
   ///
-  /// 确认短语本身不是正文：授权通过后先撤销这次追加，再用撤销后的草稿与
-  /// 版本认领 V3a 事务。未授权时保留正文（便于用户手动删除/改写），不发送。
+  /// [draftText] 是「若授权成立将要发出的正文」，对已暂存的句子就是当前草稿
+  /// （确认短语从未进入正文），V1 追加路径则是撤销掉该句之前的草稿。
+  /// 模型判为 send 只是信号，绝不单独构成授权。
+  VoiceSendAuthorization _authorizeStrictSend({
+    required String rawTranscript,
+    required String draftText,
+  }) {
+    final settings = widget.voiceSendSettings ?? const VoiceSendSettings();
+    final context = VoiceSendContext(
+      accountId: widget.submissionAccountId?.call() ?? '',
+      sessionId: _voiceSessionId,
+      draftText: draftText.trim(),
+      revision: _continuousSession.revision,
+      echoedRevision: _continuousSession.revision,
+      attachmentVersion: _attachments.length,
+      foreground: widget.submissionActive?.call() ?? true,
+      // 这里**不**看 `ContinuousVoiceSession.isProcessing`：本次确认句自己就
+      // 处于暂存/处理态，那是串行化的前提而不是「还有别的工作在跑」。
+      // 其余在途工作（改写、附件、填列、提交）仍必须算作处理中。
+      processing:
+          _editBusy ||
+          _fillBusy ||
+          _busy ||
+          _editSession.hasPending ||
+          _editSession.retryInstruction != null,
+      hasPendingCandidate: _decisionSession.hasPending,
+      hasRerecordTarget: _rerecordPlan != null,
+      unresolvedReentry: _reentry.hasUnresolved,
+      unknownAttempt: _hasUnknownAttempt,
+      recoveryEpoch: _reentry.epoch,
+    );
+    return authorizeVoiceSend(
+      settings: settings,
+      context: context,
+      rawTranscript: rawTranscript,
+      voiceprint:
+          widget.voiceprintEvidence?.call() ?? VoiceprintEvidence.unknown,
+    );
+  }
+
+  /// 当前账号是否持有「受理结果未知」的事务（此时只能按原键原载荷重试）。
+  bool get _hasUnknownAttempt {
+    final store = widget.submissionStore;
+    if (store == null) return false;
+    final account = widget.submissionAccountId?.call() ?? '';
+    return store.attemptFor(account)?.isUnknown ?? false;
+  }
+
+  /// V1（无决策回调）的严格发送：先追加、再撤销该句并只认领一次事务。
+  ///
+  /// 未授权时保留正文（便于用户手动删除/改写），不发送。
   void _maybeAutoSend(String rawTranscript) {
     final settings = widget.voiceSendSettings;
     if (settings == null || !settings.enabled) return;
@@ -612,38 +661,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       });
       return;
     }
-    if (widget.voiceDecide != null || _decideBusy) {
-      // 决策链路在途时先让它落地；这里不抢跑发送资格。
-      return;
-    }
-    final match = matchStrictVoiceSend(rawTranscript);
-    if (!match.matched) return;
     final session = _continuousSession;
     final before = session.lastOperation?.before ?? session.text;
-    final context = VoiceSendContext(
-      accountId: widget.submissionAccountId?.call() ?? '',
-      sessionId: _voiceSessionId,
-      draftText: before,
-      revision: session.revision,
-      echoedRevision: session.revision,
-      attachmentVersion: _attachments.length,
-      foreground: widget.submissionActive?.call() ?? true,
-      processing:
-          session.isProcessing ||
-          _editBusy ||
-          _fillBusy ||
-          _busy ||
-          _editSession.hasPending ||
-          _editSession.retryInstruction != null,
-      hasPendingCandidate:
-          _decisionSession.hasPending || _reentry.hasUnresolved,
-    );
-    final authorization = authorizeVoiceSend(
-      settings: settings,
-      context: context,
+    final authorization = _authorizeStrictSend(
       rawTranscript: rawTranscript,
-      voiceprint:
-          widget.voiceprintEvidence?.call() ?? VoiceprintEvidence.unknown,
+      draftText: before,
     );
     if (!authorization.allowed) {
       setState(() {
@@ -658,9 +680,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     if (!session.undo()) return;
     _syncDraftFromSession();
     setState(() => _hint = null);
+    // 本方法在控制器的监听回调里同步执行；提交要读写输入框与附件，
+    // 放到下一帧再原子认领，避免在通知回调中重入页面状态。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_handleSubmit(automatic: true));
+      unawaited(_claimAndSubmit(automatic: true));
     });
   }
 
@@ -681,12 +705,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         return '还有未解决的语音候选，先处理后才能发送';
       case VoiceSendRejection.rerecordTarget:
         return '正在等待重录，未自动发送';
+      case VoiceSendRejection.reentryUnresolved:
+        return '还有没听清的一句，先说「跳过这句」或把要做的动作说完整，才能发送';
       case VoiceSendRejection.voiceprintUnknown:
         return '声纹证据未知，已拒绝自动发送';
       case VoiceSendRejection.voiceprintMismatch:
         return '声纹不匹配，已拒绝自动发送';
+      case VoiceSendRejection.unknownSubmission:
+        return '上次发送结果未知，请先点重试（会复用同一请求键），不会用新一句另发一份';
       case VoiceSendRejection.notStrictMatch:
-        return '这句话不是纯发送确认，已作为正文保留';
+        return '这句话不是纯发送确认，未发送';
       case null:
         return '未自动发送';
     }
@@ -974,8 +1002,82 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       if (response.topIntent == VoiceIntent.rerecord) {
         return _applyRerecord(request);
       }
+      if (response.topIntent == VoiceIntent.send) {
+        return _applySend(request);
+      }
     }
     await _enterReentry(request, response);
+  }
+
+  /// 严格发送：模型判为 send **只是必要条件**，必须整句闭集确认 + 领域资格。
+  ///
+  /// 确认句已暂存而从未进入正文；授权后在同一同步流程里释放暂存、消费控制器
+  /// 结果、认领事务并提交。未授权时不追加、不发送，把本句留给重说/跳过。
+  Future<void> _applySend(VoiceDecisionRequest request) async {
+    final session = _continuousSession;
+    final voice = widget.voiceActivation;
+    final settings = widget.voiceSendSettings;
+    if (settings == null || !settings.enabled) {
+      // 未启用时「发送」没有特殊含义：与 V1 一致按普通听写保留为正文。
+      session.commitStaged(expectedUtteranceId: request.utteranceId);
+      voice?.acknowledgeTranscript(voice.transcriptRevision);
+      _syncDraftFromSession();
+      setState(() => _hint = const Hint('语音发送未启用，「发送」只作为正文保留', HintKind.warn));
+      return;
+    }
+    if (widget.submissionStore == null) {
+      session.releaseStaged();
+      voice?.acknowledgeTranscript(voice.transcriptRevision);
+      setState(() => _hint = const Hint('语音发送未接入提交事务，未自动发送', HintKind.warn));
+      return;
+    }
+    final authorization = _authorizeStrictSend(
+      rawTranscript: request.latestText,
+      draftText: session.text,
+    );
+    // 无论拒绝与否，确认短语都不能进入草稿。
+    session.releaseStaged();
+    voice?.acknowledgeTranscript(voice.transcriptRevision);
+    if (!authorization.allowed) {
+      if (authorization.rejection == VoiceSendRejection.notStrictMatch) {
+        // 模型说是发送、但整句不是纯确认：不轻信分数，要求用户重说或跳过。
+        _reentry.begin(
+          utteranceId: request.utteranceId,
+          baseRevision: request.baseRevision,
+          originalText: request.latestText,
+          reason: VoiceReentryReason.unsupported,
+          intent: VoiceIntent.send,
+        );
+      }
+      setState(
+        () => _hint = Hint(
+          _autoSendRejectionText(authorization.rejection),
+          HintKind.warn,
+        ),
+      );
+      return;
+    }
+    if (!authorization.validFor(
+      VoiceSendContext(
+        accountId: widget.submissionAccountId?.call() ?? '',
+        sessionId: _voiceSessionId,
+        draftText: session.text.trim(),
+        revision: session.revision,
+        echoedRevision: session.revision,
+        attachmentVersion: _attachments.length,
+        recoveryEpoch: _reentry.epoch,
+      ),
+    )) {
+      // 释放暂存会短暂进出相位；若这期间版本/轮次已变，旧授权就作废。
+      setState(() => _hint = const Hint('草稿已变化，确认未生效；请重新说一次', HintKind.warn));
+      return;
+    }
+    // 授权成立：草稿已是待发正文，确认句不在其中；请一次只走既有提交事务。
+    _rerecordPlan = null;
+    _reentry.accept();
+    _syncDraftFromSession();
+    setState(() => _hint = null);
+    await _claimAndSubmit(automatic: true);
   }
 
   Future<void> _applyAppend(
@@ -1425,6 +1527,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       !_decideBusy &&
       !_editBusy &&
       !_editSession.hasPending &&
+      // 改写失败的可重试要求也算「正在修改」：先重试或撤销，不能在旧稿上发送。
+      _editSession.retryInstruction == null &&
       // 未完成的重输/澄清与候选共用同一门控：按钮、Enter、语音都不能跳过。
       !_reentry.hasUnresolved &&
       // 有未解决语音候选时按钮/Enter 都不能绕过领域资格（V2 不自动发送）。
@@ -1434,8 +1538,19 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   bool get _hasOversizedAttachment =>
       _attachments.any((a) => a.tooLarge || a.size < 0);
 
+  /// 入口（按钮/Enter）的受控提交：先统一过门控，再认领事务。
   Future<void> _handleSubmit({bool automatic = false}) async {
     if (!_canSubmit) return;
+    await _claimAndSubmit(automatic: automatic);
+  }
+
+  /// 认领事务并把正文/附件交给提交用例。
+  ///
+  /// 调用方必须已经验证过资格（按钮/Enter 走 [_canSubmit]，语音走
+  /// `VoiceSendAuthorization`）；这里只负责「原子认领 → 冻结版本 → 停采集」，
+  /// 因此确认句与提交事务不会在两次 await 之间被另一句语音改掉。
+  Future<void> _claimAndSubmit({required bool automatic}) async {
+    if (_busy) return;
     if (_fillMode) {
       if (_attachments.isNotEmpty) {
         setState(

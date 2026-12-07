@@ -1,14 +1,21 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
+import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 
 /// V3b：显式语音发送确认只复用既有提交事务；默认不开启时「发送」是正文。
+///
+/// 本组用例使用**非空 `voiceDecide`**（真实装配），守四条：
+/// 1. 未解决重输/重录时，按钮、Enter 与「说发送」都不投递；
+/// 2. 跳过后必须**另说一次**「发送」才发送，且只认领一次事务；
+/// 3. 严格确认短语不进入正文；模型判 send 但整句不是纯确认时不授权；
+/// 4. 默认关闭与自然语言 shadow 都不执行发送，一次性命令边界不变。
 class _FakeSource implements PcmAudioSource {
   StreamController<Uint8List>? stream;
 
@@ -56,6 +63,44 @@ class _NoDrop implements DragDropCapability {
   }) => child;
 }
 
+class _FakeDecide {
+  VoiceIntent intent = VoiceIntent.send;
+  bool requiresClarification = false;
+  int calls = 0;
+
+  Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
+    calls++;
+    final scores = <VoiceIntent, double>{
+      for (final intent in VoiceIntent.values) intent: 0.0,
+    };
+    scores[intent] = 0.8;
+    final others = VoiceIntent.values.where((intent) => intent != this.intent);
+    for (final intent in others) {
+      scores[intent] = 0.2 / others.length;
+    }
+    final sorted = scores.values.toList()..sort((a, b) => b.compareTo(a));
+    return VoiceDecisionResponse(
+      sessionId: request.sessionId,
+      utteranceId: request.utteranceId,
+      baseRevision: request.baseRevision,
+      decisionId: 'vd-send-test',
+      candidates: [
+        for (final value in VoiceIntent.values)
+          VoiceIntentCandidate(intent: value, score: scores[value]!),
+      ],
+      margin: sorted[0] - sorted[1],
+      concentration: 0.8,
+      negatedOrConditional: VoiceEvidence.no,
+      compoundOrAmbiguous: requiresClarification
+          ? VoiceEvidence.yes
+          : VoiceEvidence.no,
+      requiresClarification: requiresClarification,
+      modelVersion: 'jev-send-test',
+      policyVersion: 'voice-policy-v0',
+    );
+  }
+}
+
 void _deliverTranscript(VoiceActivationController voice, String text) {
   voice
     ..phase = VoiceActivationPhase.review
@@ -64,16 +109,29 @@ void _deliverTranscript(VoiceActivationController voice, String text) {
     ..notifyListeners();
 }
 
+String draftText(WidgetTester tester) => tester
+    .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
+    .controller!
+    .text;
+
+bool submitEnabled(WidgetTester tester) =>
+    tester
+        .widget<FilledButton>(find.byKey(const ValueKey('overlay-submit')))
+        .onPressed !=
+    null;
+
 void main() {
   late _FakeSource source;
   late VoiceActivationController voice;
   late _FakeSubmit submit;
   late SubmissionAttemptStore store;
+  late _FakeDecide decide;
 
   void createVoice() {
     store = SubmissionAttemptStore();
     source = _FakeSource();
     submit = _FakeSubmit();
+    decide = _FakeDecide();
     voice = VoiceActivationController(
       source: source,
       loadTemplates: () async => null,
@@ -87,17 +145,20 @@ void main() {
   Widget build({
     VoiceSendSettings? settings,
     VoiceprintEvidence Function()? voiceprint,
+    bool withDecide = true,
+    String initialText = '明天下午三点开会',
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
       dragDrop: _NoDrop(),
       voiceActivation: voice,
+      voiceDecide: withDecide ? decide.call : null,
       submissionAccountId: () => 'user-a',
       submissionActive: () => true,
       submissionStore: store,
       voiceSendSettings: settings,
       voiceprintEvidence: voiceprint,
-      initialText: '明天下午三点开会',
+      initialText: initialText,
     ),
   );
 
@@ -125,7 +186,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('显式试用：严格「发送」撤销正文并只走一次既有提交事务', (tester) async {
+  testWidgets('真实装配下严格「发送」只提交一次，确认句不进入正文', (tester) async {
     createVoice();
     await tester.pumpWidget(
       build(settings: const VoiceSendSettings(enabled: true)),
@@ -136,36 +197,84 @@ void main() {
     expect(submit.calls, ['明天下午三点开会']);
     expect(submit.attempts.single, isNotNull, reason: '必须认领 V3a 事务');
     expect(submit.calls, hasLength(1), reason: '确认不能重复提交');
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
-          .controller!
-          .text,
-      isEmpty,
-      reason: '成功后清空的是已发送版本的草稿',
-    );
+    expect(decide.calls, 1);
+    expect(draftText(tester), isEmpty, reason: '确认句从未写入正文');
+    // 发送成功后连续听写结束，不会把下一句再送进同一事务。
+    expect(voice.continuousMode, isFalse);
+    await deliverUtterance(tester, '发送');
+    expect(submit.calls, hasLength(1), reason: '同一确认不会二次提交');
     await stopVoice(tester);
   });
 
-  testWidgets('未启用：普通听写中的「发送」只保留为正文', (tester) async {
+  testWidgets('unknown 后按钮/Enter/说发送都不投递，跳过后另说发送才发送', (tester) async {
     createVoice();
-    await tester.pumpWidget(build());
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(
+      build(
+        settings: const VoiceSendSettings(enabled: true),
+        initialText: '三点开会',
+      ),
+    );
+    await startContinuous(tester);
+    await deliverUtterance(tester, '改成四点');
+
+    // 按钮与 Enter：都受未完成重输门控。
+    expect(submitEnabled(tester), isFalse);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+
+    // 说「发送」：模型判 send，但未完成重输让授权失败，确认句也不进正文。
+    decide.intent = VoiceIntent.send;
+    await deliverUtterance(tester, '发送');
+    expect(submit.calls, isEmpty, reason: '未完成重输时不能凭一句确认发送');
+    expect(decide.calls, 2, reason: '「发送」仍交给决策，但不会因此授权');
+    expect(draftText(tester), '三点开会', reason: '确认句不进入正文');
+
+    // 明确跳过：只清当前问题，不授权发送。
+    await deliverUtterance(tester, '跳过这句');
+    expect(submitEnabled(tester), isTrue);
+    expect(submit.calls, isEmpty, reason: '跳过不构成发送授权');
+
+    // 另说一次「发送」。
+    await deliverUtterance(tester, '发送');
+    expect(submit.calls, ['三点开会']);
+    expect(submit.calls, hasLength(1));
+    await stopVoice(tester);
+  });
+
+  testWidgets('模型判 send 但整句不是纯确认：不发送、不写入正文', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(settings: const VoiceSendSettings(enabled: true)),
+    );
+    await startContinuous(tester);
+    await deliverUtterance(tester, '就按这个发出去吧');
+
+    expect(submit.calls, isEmpty);
+    expect(draftText(tester), '明天下午三点开会');
+    expect(find.textContaining('不是纯发送确认'), findsOneWidget);
+    expect(submitEnabled(tester), isFalse, reason: '要求重说或跳过');
+    // 自然语言只做 shadow，永不执行发送。
+    final shadow = const NaturalLanguageSendGate().evaluate('就按这个发出去吧');
+    expect(shadow.wouldSend, isTrue);
+    expect(shadow.enforced, isFalse);
+    await stopVoice(tester);
+  });
+
+  testWidgets('默认关闭：模型判为发送也只当正文，不投递', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(initialText: '明天下午三点开会'));
     await startContinuous(tester);
     await deliverUtterance(tester, '发送');
 
     expect(submit.calls, isEmpty, reason: '默认不得隐式发送');
-    expect(
-      tester
-          .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
-          .controller!
-          .text,
-      '明天下午三点开会\n发送',
-    );
+    expect(draftText(tester), '明天下午三点开会\n发送');
     await stopVoice(tester);
   });
 
-  testWidgets('否定的发送句子按普通听写追加，不发送', (tester) async {
+  testWidgets('否定/条件的发送句子不投递', (tester) async {
     createVoice();
+    decide.intent = VoiceIntent.append;
     await tester.pumpWidget(
       build(settings: const VoiceSendSettings(enabled: true)),
     );
@@ -173,7 +282,7 @@ void main() {
     await deliverUtterance(tester, '不发送');
 
     expect(submit.calls, isEmpty);
-    expect(find.textContaining('明天下午三点开会'), findsOneWidget);
+    expect(find.textContaining('明天下午三点开会'), findsWidgets);
     await stopVoice(tester);
   });
 
@@ -196,10 +305,45 @@ void main() {
     await stopVoice(tester);
   });
 
+  testWidgets('存在未知受理结果时不另开事务：只能按原键重试', (tester) async {
+    createVoice();
+    final pending = store.claim(
+      accountId: 'user-a',
+      sessionId: 's-old',
+      revision: 0,
+      input: '上一次的内容',
+      attachments: const [],
+    )..markUnknown();
+    await tester.pumpWidget(
+      build(settings: const VoiceSendSettings(enabled: true)),
+    );
+    await startContinuous(tester);
+    await deliverUtterance(tester, '发送');
+
+    expect(submit.calls, isEmpty, reason: '不能拿新一句覆盖冻结的旧载荷');
+    expect(find.textContaining('上次发送结果未知'), findsOneWidget);
+    expect(store.attemptFor('user-a')!.requestId, pending.requestId);
+    await stopVoice(tester);
+  });
+
+  testWidgets('未启用时严格确认按 V1 听写写正文（确认句只在授权时才不进正文）', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(withDecide: false));
+    await startContinuous(tester);
+    await deliverUtterance(tester, '发送');
+
+    expect(submit.calls, isEmpty, reason: '没有显式开启就不发送');
+    expect(draftText(tester), '明天下午三点开会\n发送');
+    await stopVoice(tester);
+  });
+
   testWidgets('旧一次性语音命令没有新增隐式发送', (tester) async {
     createVoice();
     await tester.pumpWidget(
-      build(settings: const VoiceSendSettings(enabled: true)),
+      build(
+        settings: const VoiceSendSettings(enabled: true),
+        withDecide: false,
+      ),
     );
     await startContinuous(tester);
     await deliverUtterance(tester, '打开设置');

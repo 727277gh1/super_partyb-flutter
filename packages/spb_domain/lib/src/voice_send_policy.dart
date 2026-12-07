@@ -153,6 +153,9 @@ class VoiceSendContext {
     this.processing = false,
     this.hasPendingCandidate = false,
     this.hasRerecordTarget = false,
+    this.unresolvedReentry = false,
+    this.unknownAttempt = false,
+    this.recoveryEpoch = 0,
   });
 
   final String accountId;
@@ -168,6 +171,16 @@ class VoiceSendContext {
   final bool processing;
   final bool hasPendingCandidate;
   final bool hasRerecordTarget;
+
+  /// 存在未完成的重输/重录等恢复问题：先重说或明确跳过，才能发送。
+  final bool unresolvedReentry;
+
+  /// 当前账号持有「受理结果未知」的事务：只能按原键原载荷重试，
+  /// 不能凭一次语音确认另开新事务（否则会拿冻结的旧载荷当成新草稿发出）。
+  final bool unknownAttempt;
+
+  /// 重输轮次（见 `VoiceReentrySession.epoch`）：授权绑定它，跳过/重说即失效。
+  final int recoveryEpoch;
 }
 
 /// 拒绝自动发送的原因。
@@ -180,6 +193,8 @@ enum VoiceSendRejection {
   processing,
   pendingCandidate,
   rerecordTarget,
+  reentryUnresolved,
+  unknownSubmission,
   voiceprintUnknown,
   voiceprintMismatch,
   notStrictMatch,
@@ -191,11 +206,33 @@ class VoiceSendAuthorization {
     required this.allowed,
     this.rejection,
     this.match,
+    this.sessionId,
+    this.draftText,
+    this.revision,
+    this.recoveryEpoch,
   });
 
   final bool allowed;
   final VoiceSendRejection? rejection;
   final StrictVoiceSendMatch? match;
+
+  /// 授权绑定的上下文（仅允许时填写）；认领前用它复核，防旧授权被重用。
+  final String? sessionId;
+  final String? draftText;
+  final int? revision;
+  final int? recoveryEpoch;
+
+  /// 授权是否仍对当前上下文有效。
+  ///
+  /// 授权是一次性的：只要会话、正文、草稿版本或重输轮次有任何一项变化（
+  /// 用户改稿、撤销、跳过、重说、开头新会话），旧授权就必须失效——即使
+  /// 界面在异步间隙里又拿它去认领，也不能发出与确认时不同的内容。
+  bool validFor(VoiceSendContext context) =>
+      allowed &&
+      context.sessionId == sessionId &&
+      context.draftText == draftText &&
+      context.revision == revision &&
+      context.recoveryEpoch == recoveryEpoch;
 }
 
 /// 评估一次严格语音发送确认。
@@ -254,6 +291,20 @@ VoiceSendAuthorization authorizeVoiceSend({
       match: match,
     );
   }
+  if (context.unresolvedReentry) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.reentryUnresolved,
+      match: match,
+    );
+  }
+  if (context.unknownAttempt) {
+    return VoiceSendAuthorization(
+      allowed: false,
+      rejection: VoiceSendRejection.unknownSubmission,
+      match: match,
+    );
+  }
   if (settings.voiceprintFilterEnabled &&
       voiceprint != VoiceprintEvidence.matched) {
     return VoiceSendAuthorization(
@@ -271,7 +322,14 @@ VoiceSendAuthorization authorizeVoiceSend({
       match: match,
     );
   }
-  return VoiceSendAuthorization(allowed: true, match: match);
+  return VoiceSendAuthorization(
+    allowed: true,
+    match: match,
+    sessionId: context.sessionId,
+    draftText: context.draftText,
+    revision: context.revision,
+    recoveryEpoch: context.recoveryEpoch,
+  );
 }
 
 /// 自然语言 enforce 的两项独立前置证据。

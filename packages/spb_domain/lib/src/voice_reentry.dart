@@ -77,11 +77,17 @@ class VoiceReentrySession {
 
   VoiceReentryProblem? _problem;
   int _seq = 0;
+  int _epoch = 0;
 
   /// 当前待恢复问题；null 表示没有未完成的识别失败。
   VoiceReentryProblem? get problem => _problem;
 
   bool get hasUnresolved => _problem != null;
+
+  /// 恢复轮次：每次开始/接受/跳过/清空成功都递增。
+  ///
+  /// 发送授权绑定它，因此跳过或重说之后，发放给旧轮次的授权立即失效。
+  int get epoch => _epoch;
 
   /// 已失败的尝试次数（0 表示当前没有未完成问题）。
   int get attempts => _problem?.attempts ?? 0;
@@ -106,6 +112,7 @@ class VoiceReentrySession {
       attempts: (_problem?.attempts ?? 0) + 1,
     );
     _problem = problem;
+    _epoch++;
     return problem;
   }
 
@@ -113,6 +120,7 @@ class VoiceReentrySession {
   bool accept() {
     if (_problem == null) return false;
     _problem = null;
+    _epoch++;
     return true;
   }
 
@@ -120,12 +128,15 @@ class VoiceReentrySession {
   bool skip() {
     if (_problem == null) return false;
     _problem = null;
+    _epoch++;
     return true;
   }
 
   /// 结束会话或上下文失效：清空未完成问题（不触碰草稿）。
   void clear() {
+    if (_problem == null) return;
     _problem = null;
+    _epoch++;
   }
 
   String _bounded(String text) {

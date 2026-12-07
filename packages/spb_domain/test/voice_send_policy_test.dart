@@ -9,9 +9,13 @@ VoiceSendContext _context({
   bool processing = false,
   bool pending = false,
   bool rerecord = false,
+  bool reentry = false,
+  bool unknownAttempt = false,
+  int epoch = 0,
+  String session = 's1',
 }) => VoiceSendContext(
   accountId: 'user-a',
-  sessionId: 's1',
+  sessionId: session,
   draftText: draft,
   revision: revision,
   echoedRevision: echoed,
@@ -20,6 +24,9 @@ VoiceSendContext _context({
   processing: processing,
   hasPendingCandidate: pending,
   hasRerecordTarget: rerecord,
+  unresolvedReentry: reentry,
+  unknownAttempt: unknownAttempt,
+  recoveryEpoch: epoch,
 );
 
 const _enabled = VoiceSendSettings(enabled: true);
@@ -196,6 +203,95 @@ void main() {
       );
       expect(second.allowed, isFalse);
       expect(second.rejection, VoiceSendRejection.notEchoed);
+    });
+  });
+
+  group('重输/未知事务与旧授权失效', () {
+    test('未完成重输不能授权：即使整句是纯确认', () {
+      final auth = authorizeVoiceSend(
+        settings: _enabled,
+        context: _context(reentry: true),
+        rawTranscript: '发送',
+      );
+      expect(auth.allowed, isFalse);
+      expect(auth.rejection, VoiceSendRejection.reentryUnresolved);
+      expect(auth.match!.matched, isTrue, reason: '不是句子不合法，而是状态未就绪');
+    });
+
+    test('存在未知受理结果不能授权：只能按原键重试', () {
+      final auth = authorizeVoiceSend(
+        settings: _enabled,
+        context: _context(unknownAttempt: true),
+        rawTranscript: '发送',
+      );
+      expect(auth.allowed, isFalse);
+      expect(auth.rejection, VoiceSendRejection.unknownSubmission);
+    });
+
+    test('跳过使旧授权失效：重输轮次变化后不能再用', () {
+      final auth = authorizeVoiceSend(
+        settings: _enabled,
+        context: _context(),
+        rawTranscript: '发送',
+      );
+      expect(auth.allowed, isTrue);
+      expect(auth.validFor(_context()), isTrue, reason: '同一上下文仍可认领');
+
+      final reentry = VoiceReentrySession();
+      expect(reentry.epoch, 0);
+      reentry.begin(
+        utteranceId: 'u1',
+        baseRevision: 0,
+        originalText: '改成四点',
+        reason: VoiceReentryReason.unknown,
+      );
+      expect(reentry.epoch, 1, reason: '重输轮次递增');
+      expect(
+        auth.validFor(_context(epoch: reentry.epoch)),
+        isFalse,
+        reason: '轮次变化后旧授权失效',
+      );
+
+      expect(reentry.skip(), isTrue);
+      expect(reentry.epoch, 2);
+      expect(auth.validFor(_context(epoch: reentry.epoch)), isFalse);
+    });
+
+    test('改稿使旧授权失效：正文/版本/会话任一变化都不再有效', () {
+      final auth = authorizeVoiceSend(
+        settings: _enabled,
+        context: _context(),
+        rawTranscript: '发送',
+      );
+      expect(auth.allowed, isTrue);
+      expect(
+        auth.validFor(_context(revision: 4, echoed: 4)),
+        isFalse,
+        reason: '版本变化（用户追加/撤销/改写）后旧确认不能复用',
+      );
+      expect(
+        auth.validFor(_context(draft: '明天下午四点开会')),
+        isFalse,
+        reason: '正文变化后旧确认不能复用',
+      );
+      expect(auth.validFor(_context(session: 's2')), isFalse);
+    });
+
+    test('授权记录所绑定的正文与版本', () {
+      final auth = authorizeVoiceSend(
+        settings: _enabled,
+        context: _context(),
+        rawTranscript: '发送',
+      );
+      expect(auth.draftText, '明天下午三点开会');
+      expect(auth.revision, 3);
+      expect(auth.sessionId, 's1');
+      expect(auth.recoveryEpoch, 0);
+      expect(
+        const VoiceSendAuthorization(allowed: false).validFor(_context()),
+        isFalse,
+        reason: '未授权的凭据永不可用',
+      );
     });
   });
 
