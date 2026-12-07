@@ -89,21 +89,27 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
   bool disposed = false;
   Completer<QuickCaptureVoiceReplyResult>? pending;
   void Function(String)? progress;
+  void Function(String)? replyText;
+  int cancellations = 0;
 
   @override
   Future<QuickCaptureVoiceReplyResult> run({
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
+    void Function(String)? onReplyText,
   }) async {
     runs++;
     progress = onProgress;
+    replyText = onReplyText;
     onProgress?.call('已提交，正在等待回复…');
     return pending?.future ?? Future.value(result);
   }
 
   @override
-  void cancel() {}
+  void cancel() {
+    cancellations++;
+  }
 
   @override
   void dispose() {
@@ -593,6 +599,7 @@ void main() {
     expect(reply.runs, 1);
     expect(closed, isFalse, reason: '等待语音期间不能把页面关掉');
     expect(find.textContaining('没有可播放的语音回复'), findsOneWidget);
+    expect(find.text('完整回复'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
@@ -752,12 +759,15 @@ void main() {
       expect(reply.disposed, isTrue);
       await returnPage(tester, how, navigator);
       reply.progress?.call('迟到的进度');
+      reply.replyText?.call('迟到回复正文');
       pending.complete(
         QuickCaptureVoiceReplyResult(text: '迟到回复', audio: [_audioFile()]),
       );
       await pumpFrames(tester);
       expect(players, 0);
       expect(find.text('迟到的进度'), findsNothing);
+      expect(find.text('迟到回复正文'), findsNothing);
+      expect(find.text('迟到回复'), findsNothing);
       expect(
         find.byKey(const ValueKey('hands-free-voice-reply-player')),
         findsNothing,
@@ -912,6 +922,308 @@ void main() {
     );
     await tester.pumpWidget(const SizedBox.shrink());
     await pumpFrames(tester);
+  });
+
+  for (final entry in {
+    QuickCaptureTtsStatus.disabled: '该群未开启语音回复',
+    QuickCaptureTtsStatus.failed: '语音合成失败',
+    QuickCaptureTtsStatus.partial: '仅部分语音可用',
+    QuickCaptureTtsStatus.timedOut: '等待语音超时',
+  }.entries) {
+    testWidgets('${entry.key} 正文留页可读，不抢用户新草稿和附件失败警告', (tester) async {
+      createVoice();
+      await tester.binding.setSurfaceSize(const Size(1000, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final pending = Completer<QuickCaptureVoiceReplyResult>();
+      final reply = _FakeVoiceReply(
+        const QuickCaptureVoiceReplyResult(text: '', audio: []),
+      )..pending = pending;
+      submit.pending = Completer<QuickCaptureEnqueueResult>()
+        ..complete(
+          const QuickCaptureEnqueueResult(
+            delivered: true,
+            failedUploads: [
+              QuickCaptureFailedUpload(filename: '失败附件.txt', reason: '暂不可用'),
+            ],
+          ),
+        );
+      var closed = false;
+      await tester.pumpWidget(
+        build(
+          initialText: '问题',
+          autoStartVoice: false,
+          ttsEnabled: true,
+          store: SubmissionAttemptStore(requestIdFactory: () => 'status'),
+          replyFactory: () => reply,
+          onClose: () => closed = true,
+        ),
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await pumpFrames(tester);
+      reply.replyText?.call('同请求的完整正文');
+      await pumpFrames(tester);
+      expect(find.text('同请求的完整正文'), findsOneWidget, reason: '不能等音频完成才显示正文');
+      await tester.enterText(
+        find.byKey(const ValueKey('overlay-input')),
+        '用户的新草稿',
+      );
+      pending.complete(
+        QuickCaptureVoiceReplyResult(
+          text: '同请求的完整正文',
+          audio: entry.key == QuickCaptureTtsStatus.partial
+              ? [_audioFile()]
+              : [],
+          ttsStatus: entry.key,
+        ),
+      );
+      await pumpFrames(tester);
+      expect(closed, isFalse);
+      expect(draftText(tester), '用户的新草稿');
+      expect(find.textContaining(entry.value), findsOneWidget);
+      expect(find.textContaining('失败附件.txt'), findsWidgets);
+      expect(submit.calls, ['问题']);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpFrames(tester);
+    });
+  }
+
+  testWidgets('自动播放关闭仍等待正文与音频、原页显示，开启开关不追认本次播放', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var players = 0;
+    var closed = false;
+    final reply = _FakeVoiceReply(
+      QuickCaptureVoiceReplyResult(
+        text: '静默回复正文',
+        audio: [_audioFile()],
+        ttsStatus: QuickCaptureTtsStatus.completed,
+      ),
+    );
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'silent'),
+        replyFactory: () => reply,
+        onClose: () => closed = true,
+        loadMedia: (_, _) async => '/tmp/reply.wav',
+        createPlayer: () {
+          players++;
+          return _Player();
+        },
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(reply.runs, 1);
+    expect(closed, isFalse);
+    expect(find.text('静默回复正文'), findsOneWidget);
+    expect(find.text('已保留 1 段语音，本次不会自动播报'), findsOneWidget);
+    expect(players, 0);
+    await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
+    await pumpFrames(tester);
+    expect(players, 0, reason: '开关只授权之后的新回复');
+  });
+
+  testWidgets('等待中关闭再开启自动播报，迟到音频只保存，正文仍更新', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final pending = Completer<QuickCaptureVoiceReplyResult>();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(text: '', audio: []),
+    )..pending = pending;
+    var players = 0;
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        ttsEnabled: true,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'disable'),
+        replyFactory: () => reply,
+        loadMedia: (_, _) async => '/tmp/reply.wav',
+        createPlayer: () {
+          players++;
+          return _Player();
+        },
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    reply.replyText?.call('先到的正文');
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
+    await pumpFrames(tester);
+    pending.complete(
+      QuickCaptureVoiceReplyResult(
+        text: '先到的正文',
+        audio: [_audioFile()],
+        ttsStatus: QuickCaptureTtsStatus.completed,
+      ),
+    );
+    await pumpFrames(tester);
+    expect(players, 0);
+    expect(reply.disposed, isFalse, reason: '改偏好只撤销自动出声资格，仍收集可用结果');
+    expect(find.text('先到的正文'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-reply-audio-available')),
+      findsOneWidget,
+    );
+  });
+
+  for (final delayed in [false, true]) {
+    testWidgets('关闭自动播报停止${delayed ? '在途下载' : '当前播放'}，保留已得到正文和音频', (
+      tester,
+    ) async {
+      createVoice();
+      await tester.binding.setSurfaceSize(const Size(1000, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final download = Completer<String?>();
+      final player = _Player();
+      final reply = _FakeVoiceReply(
+        QuickCaptureVoiceReplyResult(
+          text: '保留的正文',
+          audio: [_audioFile()],
+          ttsStatus: QuickCaptureTtsStatus.completed,
+        ),
+      );
+      await tester.pumpWidget(
+        build(
+          initialText: '问题',
+          autoStartVoice: false,
+          ttsEnabled: true,
+          store: SubmissionAttemptStore(requestIdFactory: () => 'playing'),
+          replyFactory: () => reply,
+          loadMedia: (_, _) async =>
+              delayed ? download.future : '/tmp/reply.wav',
+          createPlayer: () => player,
+        ),
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await pumpFrames(tester);
+      expect(player.playing, !delayed);
+      await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
+      await pumpFrames(tester);
+      if (delayed) download.complete('/tmp/reply.wav');
+      await pumpFrames(tester);
+      expect(player.closed, isTrue);
+      expect(player.playing, isFalse);
+      expect(find.textContaining('正在自动播报'), findsNothing);
+      expect(player.opened.length, delayed ? 0 : 1);
+      expect(find.text('保留的正文'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('hands-free-reply-audio-available')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hands-free-voice-reply-player')),
+        findsNothing,
+      );
+    });
+  }
+
+  testWidgets('停止等待只撤本地资格，保留正文，迟到回调不改稿或播放，换号清理已保留正文', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var account = 'u';
+    var players = 0;
+    final pending = Completer<QuickCaptureVoiceReplyResult>();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(text: '', audio: []),
+    )..pending = pending;
+    final store = SubmissionAttemptStore(requestIdFactory: () => 'stop');
+    Widget page() => build(
+      initialText: '问题',
+      autoStartVoice: false,
+      ttsEnabled: true,
+      account: () => account,
+      store: store,
+      replyFactory: () => reply,
+      loadMedia: (_, _) async => '/tmp/reply.wav',
+      createPlayer: () {
+        players++;
+        return _Player();
+      },
+    );
+    await tester.pumpWidget(page());
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    reply.replyText?.call('已取得正文');
+    await pumpFrames(tester);
+    await tester.enterText(
+      find.byKey(const ValueKey('overlay-input')),
+      '下一条草稿',
+    );
+    await tester.tap(find.byKey(const ValueKey('hands-free-stop-waiting')));
+    await pumpFrames(tester);
+    expect(reply.disposed, isTrue);
+    expect(find.text('已取得正文'), findsOneWidget);
+    expect(find.textContaining('已停止本地等待'), findsOneWidget);
+    reply.replyText?.call('迟到正文');
+    reply.progress?.call('迟到进度');
+    pending.complete(
+      QuickCaptureVoiceReplyResult(text: '迟到正文', audio: [_audioFile()]),
+    );
+    await pumpFrames(tester);
+    expect(find.text('迟到正文'), findsNothing);
+    expect(find.text('迟到进度'), findsNothing);
+    expect(draftText(tester), '下一条草稿');
+    expect(submit.calls, ['问题']);
+    expect(players, 0);
+    account = 'other';
+    await tester.pumpWidget(page());
+    await pumpFrames(tester);
+    expect(find.text('已取得正文'), findsNothing);
+  });
+
+  testWidgets('新发送使旧等待的正文和音频回调失效', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final old = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(text: '', audio: []),
+    )..pending = Completer<QuickCaptureVoiceReplyResult>();
+    final next = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '新回复',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    var n = 0;
+    await tester.pumpWidget(
+      build(
+        initialText: '旧问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'request-${n++}'),
+        replyFactory: () => old.runs == 0 ? old : next,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '新问题');
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(old.disposed, isTrue);
+    old.replyText?.call('旧回复');
+    old.pending!.complete(
+      const QuickCaptureVoiceReplyResult(text: '旧回复', audio: []),
+    );
+    await pumpFrames(tester);
+    expect(find.text('新回复'), findsOneWidget);
+    expect(find.text('旧回复'), findsNothing);
+    expect(submit.calls, ['旧问题', '新问题']);
   });
 
   testWidgets('免手页可切换“发送后自动播报回复”', (tester) async {

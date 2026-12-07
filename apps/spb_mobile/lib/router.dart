@@ -3640,7 +3640,8 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       onHandsFreeTtsChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeTtsEnabled(enabled),
-      createVoiceReply: userId == null || userId.isEmpty
+      // 免手页始终观察已受理请求的正文；播报偏好只控制页面的出声资格。
+      createVoiceReply: !handsFree || userId == null || userId.isEmpty
           ? null
           : () {
               final stream = ref.read(chatStreamControllerProvider(userId));

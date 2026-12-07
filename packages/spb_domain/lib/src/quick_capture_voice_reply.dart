@@ -15,7 +15,7 @@ class QuickCaptureVoiceReplyResult {
     this.ttsStatus = QuickCaptureTtsStatus.unavailable,
   });
 
-  /// 回复正文；只用于诊断/提示，不应当抢占免手页的视觉焦点。
+  /// 回复正文，与 TTS 可用性分别交付。
   final String text;
 
   /// 本轮回复的 TTS 分段；为空表示该群未开 TTS、合成失败或超时。
@@ -66,6 +66,7 @@ class QuickCaptureVoiceReply {
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
+    void Function(String)? onReplyText,
   }) async {
     if (_disposed || _running) {
       throw const ValidationError('已有语音回复任务，请等待或关闭页面');
@@ -86,6 +87,8 @@ class QuickCaptureVoiceReply {
         clientRequestId: clientRequestId,
         onProgress: onProgress,
       );
+      // 正文一旦完整落库就交付，不能等 TTS 超时才允许阅读。
+      if (!_disposed && !_cancelled) onReplyText?.call(text);
       final groupId = reply.groupId;
       final turnId = reply.turnId;
       if (_disposed || _cancelled || groupId == null || turnId == null) {

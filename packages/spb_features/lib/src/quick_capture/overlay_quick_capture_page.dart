@@ -444,6 +444,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   late bool _ttsEnabled;
   QuickCaptureVoiceReply? _voiceReply;
   String? _voiceReplyAccountId;
+  String _voiceReplyText = '';
+  QuickCaptureTtsStatus? _voiceReplyTtsStatus;
+  bool _voiceReplyAutoPlay = false;
+  int _voiceReplyPlaybackEpoch = 0;
   List<AgentFileItem> _voiceReplyAudio = const [];
   bool _voiceReplyLoading = false;
   String? _voiceReplyHint;
@@ -623,6 +627,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _voiceReply = null;
     _voiceReplyAccountId = null;
     _voiceReplyLoading = false;
+    _voiceReplyText = '';
+    _voiceReplyTtsStatus = null;
+    _voiceReplyAutoPlay = false;
+    _voiceReplyPlaybackEpoch++;
     _voiceReplyAudio = const [];
     _voiceReplyHint = null;
   }
@@ -656,9 +664,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void didUpdateWidget(covariant OverlayQuickCapturePage oldWidget) {
     if (oldWidget.handsFreeTtsEnabled != widget.handsFreeTtsEnabled) {
       _ttsEnabled = widget.handsFreeTtsEnabled;
+      if (!_ttsEnabled) {
+        _voiceReplyAutoPlay = false;
+        if (_voiceReplyTtsStatus != null) {
+          _voiceReplyHint = _ttsResultHint(_voiceReplyTtsStatus!);
+        }
+      }
     }
     super.didUpdateWidget(oldWidget);
-    if (_voiceReply != null &&
+    if (_voiceReplyAccountId != null &&
         _voiceReplyAccountId != (widget.submissionAccountId?.call() ?? '')) {
       _cancelVoiceReply();
     }
@@ -2215,6 +2229,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
     }
 
+    _cancelVoiceReply();
     setState(() {
       _busy = true;
       _hint = null;
@@ -2323,10 +2338,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         }
         if (activityEpoch != _pageActivityEpoch || !_pageActive) return;
         if (widget.handsFree &&
-            _ttsEnabled &&
             requestId != null &&
             widget.createVoiceReply != null) {
-          // 免手页开启自动播报时不立刻关窗：等同一请求的回复语音落库后播放。
+          // 正文等待不依赖播报偏好；只观察同一已受理请求，不再次 enqueue。
           _startVoiceReply(input: submittedText, requestId: requestId);
           return;
         }
@@ -2372,15 +2386,23 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     setState(() {
       _voiceReply = reply;
       _voiceReplyAccountId = account;
+      _voiceReplyText = '';
+      _voiceReplyTtsStatus = null;
+      _voiceReplyAutoPlay = _ttsEnabled;
+      _voiceReplyPlaybackEpoch++;
       _voiceReplyAudio = const [];
       _voiceReplyLoading = true;
-      _voiceReplyHint = '已发送，等待语音回复…';
+      _voiceReplyHint = '已发送，等待回复正文…';
     });
     unawaited(() async {
       try {
         final result = await reply.run(
           input: input,
           clientRequestId: requestId,
+          onReplyText: (text) {
+            if (!current(reply)) return;
+            setState(() => _voiceReplyText = text);
+          },
           onProgress: (status) {
             if (!current(reply)) return;
             setState(() => _voiceReplyHint = status);
@@ -2389,23 +2411,59 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         if (!current(reply)) return;
         setState(() {
           _voiceReplyLoading = false;
+          _voiceReplyText = result.text;
           _voiceReplyAudio = result.audio;
-          _voiceReplyHint = result.audio.isEmpty
-              ? '没有可播放的语音回复；群未开启语音回复或合成失败，可在主窗口查看文字'
-              : '正在播报回复，可暂停或关闭页面';
+          _voiceReplyTtsStatus = result.ttsStatus;
+          _voiceReplyHint = _ttsResultHint(result.ttsStatus);
         });
       } on Object {
         if (!current(reply)) return;
         setState(() {
           _voiceReplyLoading = false;
-          _voiceReplyHint = '等待语音回复失败，可在主窗口查看文字回复';
+          _voiceReplyHint = _voiceReplyText.isEmpty
+              ? '等待回复失败，可在主窗口查看；消息不会重新发送'
+              : '语音回复暂不可用，已保留回复正文';
         });
       }
     }());
   }
 
+  String _ttsResultHint(QuickCaptureTtsStatus status) => switch (status) {
+    QuickCaptureTtsStatus.completed =>
+      _voiceReplyAudio.isEmpty
+          ? '本轮没有生成语音，回复正文已保留'
+          : _voiceReplyAutoPlay
+          ? '语音回复已就绪，正在自动播报'
+          : '语音回复已保留，本次不会自动播报',
+    QuickCaptureTtsStatus.partial => '仅部分语音可用，可能缺少分段；回复正文已保留',
+    QuickCaptureTtsStatus.disabled => '该群未开启语音回复，可在此阅读正文',
+    QuickCaptureTtsStatus.failed => '语音合成失败，可在此阅读正文',
+    QuickCaptureTtsStatus.timedOut => '等待语音超时，可在此阅读正文',
+    QuickCaptureTtsStatus.cancelled => '已停止本地等待，消息仍在服务端处理',
+    QuickCaptureTtsStatus.unavailable => '没有可播放的语音回复，可在此阅读正文',
+  };
+
+  void _stopVoiceReplyWaiting() {
+    setState(() {
+      _voiceReply?.dispose();
+      _voiceReply = null; // 身份检查使已排队的进度/正文/音频回调永久失效。
+      _voiceReplyLoading = false;
+      _voiceReplyAutoPlay = false;
+      _voiceReplyHint = '已停止本地等待，消息仍在服务端处理；已取得的回复已保留';
+    });
+  }
+
   void _setTtsEnabled(bool enabled) {
-    setState(() => _ttsEnabled = enabled);
+    setState(() {
+      _ttsEnabled = enabled;
+      // 再开启偏好只对下一次回复生效，不追认本次自动出声资格。
+      if (!enabled) {
+        _voiceReplyAutoPlay = false;
+        if (_voiceReplyTtsStatus != null) {
+          _voiceReplyHint = _ttsResultHint(_voiceReplyTtsStatus!);
+        }
+      }
+    });
     widget.onHandsFreeTtsChanged?.call(enabled);
   }
 
@@ -2416,7 +2474,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final createPlayer = widget.createVoiceReplyPlayer;
     final activityEpoch = _pageActivityEpoch;
     final account = widget.submissionAccountId?.call() ?? '';
+    final playbackEpoch = _voiceReplyPlaybackEpoch;
     final canPlay =
+        _voiceReplyAutoPlay &&
         _pageActive &&
         account == _voiceReplyAccountId &&
         audio.isNotEmpty &&
@@ -2446,14 +2506,32 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
-        if (_voiceReplyLoading) const LinearProgressIndicator(),
+        if (_voiceReplyText.isNotEmpty)
+          SelectableText(
+            _voiceReplyText,
+            key: const ValueKey('hands-free-reply-text'),
+          ),
+        if (_voiceReplyLoading) ...[
+          const LinearProgressIndicator(),
+          TextButton(
+            key: const ValueKey('hands-free-stop-waiting'),
+            onPressed: _stopVoiceReplyWaiting,
+            child: const Text('停止等待（不撤回消息）'),
+          ),
+        ],
         if (_voiceReplyHint != null && _voiceReplyHint!.isNotEmpty)
           Text(
             _voiceReplyHint!,
             key: const ValueKey('hands-free-voice-reply-status'),
           ),
+        if (audio.isNotEmpty && !_voiceReplyAutoPlay)
+          Text(
+            '已保留 ${audio.length} 段语音，本次不会自动播报',
+            key: const ValueKey('hands-free-reply-audio-available'),
+          ),
         if (canPlay)
           SizedBox(
+            key: ValueKey(playbackEpoch),
             height: 280,
             child: AgentMediaPreview(
               key: const ValueKey('hands-free-voice-reply-player'),
@@ -2463,6 +2541,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               createPlayer: createPlayer,
               playbackActive: () =>
                   mounted &&
+                  _voiceReplyAutoPlay &&
+                  playbackEpoch == _voiceReplyPlaybackEpoch &&
                   activityEpoch == _pageActivityEpoch &&
                   _pageActive &&
                   account == (widget.submissionAccountId?.call() ?? ''),
