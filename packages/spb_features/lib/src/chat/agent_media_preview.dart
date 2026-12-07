@@ -56,6 +56,7 @@ class AgentMediaPreview extends StatefulWidget {
     this.controller,
     this.beforePlayback,
     this.onPlaybackEnded,
+    this.compactAudio = false,
   });
   final AgentFileItem file;
   final LoadAgentMedia load;
@@ -73,6 +74,10 @@ class AgentMediaPreview extends StatefulWidget {
   /// 仅免手回复注入：每次出声前等待关麦，终态在停止/释放媒体租约后通知。
   final Future<bool> Function()? beforePlayback;
   final ValueChanged<AgentMediaPlaybackEnd>? onPlaybackEnded;
+
+  /// 音频可在窄屏滚动区域按内容长高，避免装饰图与固定播放器高度争抢空间。
+  /// 普通媒体弹层及视频仍使用原有的有界布局。
+  final bool compactAudio;
 
   @override
   State<AgentMediaPreview> createState() => _AgentMediaPreviewState();
@@ -400,6 +405,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
           fileName: _file.fileName,
         ) ==
         PlayableMediaKind.video;
+    final compactAudio = widget.compactAudio && !video;
     final duration = player?.duration ?? Duration.zero;
     final position = player?.position ?? Duration.zero;
     final maximum = duration.inMilliseconds.toDouble();
@@ -407,12 +413,14 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       key: const ValueKey('agent-media-preview'),
       padding: const EdgeInsets.all(SpbSpacing.lg),
       child: Column(
+        mainAxisSize: compactAudio ? MainAxisSize.min : MainAxisSize.max,
         children: [
-          Expanded(
-            child: video && player != null
-                ? player.buildVideo()
-                : const Center(child: Icon(Icons.graphic_eq, size: 72)),
-          ),
+          if (!compactAudio)
+            Expanded(
+              child: video && player != null
+                  ? player.buildVideo()
+                  : const Center(child: Icon(Icons.graphic_eq, size: 72)),
+            ),
           if (_loading || player?.buffering == true)
             const LinearProgressIndicator(),
           if (error != null)
@@ -484,13 +492,29 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
                   ),
                 ),
               ];
-              final buttons = Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: controls,
-              );
+              final buttons = compactAudio
+                  ? Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: controls
+                          .map(
+                            (control) => ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              child: control,
+                            ),
+                          )
+                          .toList(),
+                    )
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: controls,
+                    );
               final time = Text('${_time(position)} / ${_time(duration)}');
-              return compact
+              return compact || compactAudio
                   ? Column(children: [time, buttons])
                   : Row(children: [time, const Spacer(), buttons]);
             },
