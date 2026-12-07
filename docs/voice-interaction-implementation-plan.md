@@ -13,9 +13,11 @@
   → 说出明确发送指令 → 策略校验 → 复用 enqueue
 ```
 
-不使用发送倒计时。空闲超时只结束本轮采集并保留草稿。后台、锁屏、登出和账号切换沿用现有停止边界。旧听写和一次性命令模式保持可用，连续模式单独开启；普通听写中出现「发送」仍按正文处理。
+不使用发送倒计时。空闲超时只结束本轮采集并保留草稿，但**必须先把握手参数从「一次性短命令」改成会话级**：当前是 1.2 秒静音收句、8 秒无语音结束、60 秒硬上限、能量阈值上限 0.012（见 §2.1）。不改这些参数，30 秒空闲永远不会先到，嘈杂环境还会退化成每轮固定录满 60 秒。后台、锁屏、登出和账号切换沿用现有停止边界，但通话/媒体/手动录音抢占麦克风时必须作为「采集租约丢失」事件通知会话，不能像现在那样静默把相位打回关闭。旧听写和一次性命令模式保持可用，连续模式单独开启；普通听写中出现「发送」仍按正文处理。
 
 第一版采用一句一处理的串行模式：处理期间显示「正在转写 / 判断 / 修改」，完成后自动显示「正在听」。不承诺处理期间的话被录入；页面必须明确显示何时可以说话。若实测这种等待无法满足体验，再单独评估有界缓冲或流式 ASR。
+
+V1 没有决策模型，默认行为必须是「转写一律追加到草稿 + 可见撤销」。否则 V2 接入 Jev 后，同一句普通口述会因 `unknown` 而消失，相对 V1 是功能回退。
 
 第一版不依赖端侧声纹、完整本地 ASR、向量数据库或多人语音分离。语音确认先复用服务端 ASR + 本地完整文本匹配，无需用户额外录制控制词模板。
 
@@ -23,30 +25,44 @@
 
 | 现有入口 | 可复用内容 | 限制 |
 |---|---|---|
-| Flutter `packages/spb_platform/lib/src/voice_activation.dart` | PCM、20 ms 帧、能量门控、内存 WAV、ASR 重试、epoch、麦克风互斥与前后台处理 | `transcribing/review` 当前丢弃音频帧；消费草稿后回到唤醒或关闭，不会自动录下一句 |
+| Flutter `packages/spb_platform/lib/src/voice_activation.dart` | PCM、20 ms 帧、能量门控、内存 WAV、ASR 重试、epoch、麦克风互斥与前后台处理 | 端点参数是为一次性短命令调的（详见 §2.1）；命令路径每轮重新 `_open()` 且不回填 pre-roll；`transcribing/review` 丢弃音频帧；消费草稿后回到唤醒或关闭，不会自动录下一句；抢占后不通知会话 |
 | Flutter `packages/spb_features/lib/src/quick_capture/overlay_quick_capture_page.dart` | 草稿、附件、返回保护、一次性命令与现有提交入口 | `acknowledgeTranscript()` 是采集结果消费，不是用户检查完毕或发送授权 |
 | Flutter `packages/spb_features/lib/src/quick_capture/voice_command.dart` | 归一化、精确匹配与歧义处理 | 只有设置/返回/重录/取消，不能把单次命令分派直接改成连续听写 |
 | Flutter 两端 `lib/providers.dart` | 按账号装配、SpeechApi、生命周期 | 两端接线需同步；当前控制器的转写回调只返回 `String` |
 | Go `apps/go-api/internal/server/speech.go` | 上传限制、凭证解析、Whisper 调用 | 已设置 `vad_filter=true`、中文、关闭前文条件；目前返回值只有 `text`，没有独立 VAD 片段或声纹结果 |
-| Go `apps/go-api/internal/typesafe/{types,client}.go` | **TypeSafe System One / Jev 已有客户端**；`Choice`、`Noul`、多问题同一次 `Ask`、模型版本、概率分布 | `ChoiceAnswer.Confidence` 是分布集中度；现有默认超时不适合直接用于交互链路；代码存在不等于线上凭证或线路可用 |
+| Go `apps/go-api/internal/typesafe/{types,client}.go` | **TypeSafe System One / Jev 已有客户端**；`Choice`、`Noul`、多问题同一次 `Ask`、模型版本、概率分布 | `ChoiceAnswer.Confidence` 是分布集中度；默认 `Timeout` 60 秒、5xx 2 次、429 4 次、退避 300 ms 起，但重试等待 `select` 在 ctx 上，交互链传更短的 ctx 即可把最坏延迟钉住；代码存在不等于线上凭证或线路可用 |
 | Go `apps/go-api/internal/chatpipeline/classify_feedback_judge.go` | 有待答上下文时才判断、独立超时、失败降级和无正文观测的实现模式 | 这是归属反馈业务，不复用其类别、阈值、TTL 或业务提交动作 |
 | Go `apps/go-api/internal/llmconfig/manager.go` | 统一 provider、凭证引用、stage 绑定及热更新 | 新语音改写 stage 需正式登记；不新增独立的凭证或 `.env` 配置真源 |
 | Go `apps/go-api/internal/llm/embedding_client.go` | 已有文本向量调用与批处理 | 文本向量不是说话人嵌入；不恢复已删除的 group embedding 路由 |
 | Go `apps/go-api/internal/chatgate/arbiter.go` | 纯决策与最终校验分离、shadow/enforce 的设计经验 | 不调用续跑/建确认卡/调度 turn 的业务方法来修改草稿 |
+| Go `apps/go-api/internal/server/quick_capture_enqueue.go` | **幂等已具备**：`userID:client_request_id` 作 MQ 消息 id，消费侧 request_id 恒为 `mq-<msgID>`，`ackIfExistingTerminal` 对 completed/cancelled/failed 直接 ack、queued/running 照常 drain | 幂等键必须由调用方固定；重试换键或改文本就是新消息 |
+| Flutter `packages/spb_domain/lib/src/quick_capture_reply_task.dart` | 已传 `client_request_id`，重试复用同一键；SSE + 轮次对账恢复 | `run()` 等待期间不允许第二次 run；`timeout` 10 分钟与「已受理」是两个状态 |
+| `api-gateway` `configs/gateway.yaml` 的 `pba` 路由 | 客户端 baseUrl 已含 `/pba`，新 `/api/voice/*` 自动可达 | 网关 `timeout: 60s` 是 ASR 的实际上限；新区块若只落在默认写档限流，模型调用配额形同虚设 |
 
 这些 Go 路径是只读核对到的实现入口，尚未作修改。后续后端任务需在 `super_partyb/apps/go-api/` 单独开发、测试与提交；当前 Flutter 项目边界不因本计划而放宽。
+
+### 2.1 已核对的现状数字
+
+以下取值来自代码而非估算，实现时不要按「默认值」假设：
+
+- 采集帧 20 ms（320 samples @16 kHz）。命令模式收句 = 至少 200 ms 有声 + 1.2 秒静音（60 帧）；无语音 8 秒（400 帧）就结束；全长硬上限 60 秒（3000 帧）；能量阈值 `clamp(noiseFloor*3, 0.008, 0.012)`，噪声地板上限 0.012 —— 底噪高于它时 `speech` 恒真，`_silence` 永不清零。
+- pre-roll 只有 200 ms（10 帧），且只在唤醒分支收集；命令/连续路径不回填，`_preRoll` 在命令模式下是空的。
+- 客户端 `SpeechApi`：send 90 秒 / receive 120 秒且**没有 CancelToken**；服务端 `http.Client` 110 秒；网关 `/pba` 60 秒；Cloudflare 音频上限 12 MiB。连续模式的感知延迟主要由 ASR 决定。
+- 服务端转写只取 `result.text`（`vad_filter=true`、`language=zh`、`condition_on_previous_text=false`、固定 `initial_prompt`），不返回 no-speech 或词级证据。
+- `/me/quick-capture*` 属限流 send 档（1 rps / burst 5），其余写操作是 write 档（burst 20）；`/api/voice/*` 若只挂在 `/api` 组会落到 write 档。
+- 新 `llm.stage.<name>` 要在 `internal/llmconfig/manager.go` 的 `StageNames` **和** `internal/server/runtime_settings.go` 的 catalog 两处登记，只加前者控制台看不到。
 
 ## 3. 模块与职责
 
 | 层 | 拟新增或调整 | 职责 |
 |---|---|---|
-| `spb_domain` | 连续语音会话归约器、草稿版本与历史、意图执行策略 | 纯 Dart；控制串行处理、拒答、撤销和发送资格 |
-| `spb_platform` | 复用采集控制器，增加会话内再次录制接口 | 持有音频设备、帧与有界缓存，不调用 LLM、不执行发送 |
+| `spb_domain` | 连续语音会话归约器、草稿版本与历史、意图执行策略 | 纯 Dart；控制串行处理、拒答、撤销和发送资格；**与 `VoiceActivationPhase` 之间只有一个映射**，不另造一套对外相位 |
+| `spb_platform` | 复用采集控制器，增加会话级采集接口 | 会话内保持采集流常开、只重置缓冲；命令/连续路径回填 pre-roll；暴露会话级端点参数；把通话/媒体/手动录音抢占转成「租约丢失」事件。不调用 LLM、不执行发送 |
 | `spb_models` | 意图/改写 DTO、证据状态与模型版本 | 手写契约；未知枚举、缺字段和非法分数安全降级 |
-| `spb_api` | 决策/改写请求及取消 | 复用登录态 Dio，客户端不携带模型供应商密钥 |
+| `spb_api` | 决策/改写请求、取消与超时预算 | 复用登录态 Dio，客户端不携带模型供应商密钥；ASR 也要有可取消的交互预算，不能沿用 90/120 秒默认值 |
 | `spb_features` | 连续模式 UI、回显、差异、暂停、重试与撤销 | 接收状态并触发用例；所有发送仍走同一提交入口 |
 | `apps/spb_mobile` / `apps/spb_desktop` | 偏好与依赖装配 | 两端一致，移动端保持前台限制 |
-| Go API | 无副作用语音意图与改写适配、声纹实验适配 | 登录态隔离、模型复用、预算、取消、大小限制和无正文观测 |
+| Go API | 无副作用语音意图与改写适配、声纹实验适配 | 登录态隔离、模型复用、预算、取消、大小限制和无正文观测；决策响应**不返回可执行的 `send`**；新区块要显式登记限流档位 |
 
 模块名称在编码时按已有结构确定，不为每个动作都新建一个服务。新增行为放在连续模式会话里，避免把全部 UI/草稿逻辑塞入 `VoiceActivationController`。
 
@@ -75,7 +91,7 @@
 - 有界撤销历史，建议先以 10 版和独立总字符预算双重限制；具体预算实现时确定。
 - 打字、撤销、附件增删、离页、切账号都更新相应内容/会话版本，使旧结果和旧发送许可失效。
 - UI 显示正在听、转写中、修改中、暂停、重试及已发送；暂停和停止一键可达。
-- 初始空闲超时可取 30 秒，计算有效等待时间；网络处理中不计时，不显示发送倒计时。需要继续时一键恢复。
+- 空闲超时按会话计算（先取 30 秒），只计真正处于采集态的时间；网络处理中不计时，不显示发送倒计时。超时后暂停采集并保留草稿，一键恢复。前提是会话级端点参数已经改好：控制器的 8 秒无语音结束会先于 30 秒触发。
 
 退出条件：假 ASR 能稳定跑多轮追加与撤销；手动修改期间的旧 ASR 结果不覆盖新内容；切后台、来电/设备中断、手动录音租约争抢仍能正确停止。
 
@@ -127,7 +143,7 @@
 - 先支持 ASR 完整文本精确匹配与否定检查；自然语言发送由 Jev 提供候选，再经过独立策略。端侧控制词 KWS 是后续对照项。
 - 授权绑定当前草稿和附件版本；用户或模型改动后必须重新授权。最终提交前再次确认前台、账号、会话和版本。
 - 复用 `_handleSubmit` 对应的提交用例；不绕过附件限制、生成填入模式和失败保留逻辑。
-- 一个发送动作只认领一次，阻止重复转写、重复事件和双击重复投递。网络超时不等于未入队：现有 enqueue 幂等能力需先核实，未解决前不自动重试不确定的发送。
+- 一个发送动作只认领一次，阻止重复转写、重复事件和双击重复投递。网络超时不等于未入队：`enqueue` 幂等已具备（见 §2.1），但发送必须固定 `client_request_id` 且重试不改文本，否则幂等不生效。
 - `delivered` 才显示已受理；失败保留草稿。明确无归属投递，不能称为发到当前对话。
 - 开启声纹过滤的模式里，`uncertain/unavailable/not_enrolled` 阻止自动发送并保留手动入口。未开启声纹时不能把其缺失标记为“已验证本人”。
 
@@ -148,7 +164,7 @@
 |---|---|---|
 | 现有转写 | `/api/speech/transcriptions` 继续支持 `{text}` | 不破坏普通录音与旧客户端 |
 | 新音频证据 | 可在新分析接口返回质量/VAD/声纹状态，或为原转写新增可选字段 | 先决定只上传一次的处理方式，避免验证与转写重复上传同一音频；未返回证据必须显式表示未知 |
-| 意图 | `/api/voice/decisions` | 校验合法类别、有限数值、概率范围及分布结构；`unknown` 不当成追加正文 |
+| 意图 | `/api/voice/decisions` | 校验合法类别、有限数值、概率范围及分布结构；响应不含可执行的 `send`；`unknown` 落到待确认追加候选，不静默丢弃 |
 | 改写 | `/api/voice/draft-edits` | 纯草稿转换，`base_revision` 原样关联；客户端只认当前版本 |
 | 声纹注册/删除 | 具体路由待定 | 使用登录态身份，不能相信请求正文传入的账号；删除覆盖实际模板与缓存 |
 
