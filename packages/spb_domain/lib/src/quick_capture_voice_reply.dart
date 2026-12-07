@@ -9,13 +9,20 @@ import 'quick_capture_tts_task.dart';
 
 /// 一次无归属投递的回复语音等待结果。
 class QuickCaptureVoiceReplyResult {
-  const QuickCaptureVoiceReplyResult({required this.text, required this.audio});
+  const QuickCaptureVoiceReplyResult({
+    required this.text,
+    required this.audio,
+    this.ttsStatus = QuickCaptureTtsStatus.unavailable,
+  });
 
   /// 回复正文；只用于诊断/提示，不应当抢占免手页的视觉焦点。
   final String text;
 
   /// 本轮回复的 TTS 分段；为空表示该群未开 TTS、合成失败或超时。
   final List<AgentFileItem> audio;
+
+  /// 完整性与等待终止原因；非空音频不代表完整成功。
+  final QuickCaptureTtsStatus ttsStatus;
 }
 
 /// 先等回复正文落库，再等同一轮的 TTS 语音产物。
@@ -50,6 +57,7 @@ class QuickCaptureVoiceReply {
   QuickCaptureTtsTask? _tts;
   bool _running = false;
   bool _disposed = false;
+  bool _cancelled = false;
 
   bool get running => _running;
 
@@ -63,6 +71,7 @@ class QuickCaptureVoiceReply {
       throw const ValidationError('已有语音回复任务，请等待或关闭页面');
     }
     _running = true;
+    _cancelled = false;
     final reply = _reply = QuickCaptureReplyTask(
       api: api,
       userId: userId,
@@ -79,10 +88,22 @@ class QuickCaptureVoiceReply {
       );
       final groupId = reply.groupId;
       final turnId = reply.turnId;
-      if (_disposed || groupId == null || turnId == null) {
-        return QuickCaptureVoiceReplyResult(text: text, audio: const []);
+      if (_disposed || _cancelled || groupId == null || turnId == null) {
+        return QuickCaptureVoiceReplyResult(
+          text: text,
+          audio: const [],
+          ttsStatus: QuickCaptureTtsStatus.cancelled,
+        );
       }
       onProgress?.call('正在等待语音回复…');
+      // 进度回调也可能同步取消，不能在取消后才创建新的等待器。
+      if (_disposed || _cancelled) {
+        return QuickCaptureVoiceReplyResult(
+          text: text,
+          audio: const [],
+          ttsStatus: QuickCaptureTtsStatus.cancelled,
+        );
+      }
       final tts = _tts = QuickCaptureTtsTask(
         api: api,
         userId: userId,
@@ -91,11 +112,19 @@ class QuickCaptureVoiceReply {
         pollInterval: ttsPollInterval,
         timeout: ttsTimeout,
       );
-      final audio = await tts.run();
-      if (_disposed) {
-        return QuickCaptureVoiceReplyResult(text: text, audio: const []);
+      final result = await tts.runResult();
+      if (_disposed || _cancelled) {
+        return QuickCaptureVoiceReplyResult(
+          text: text,
+          audio: const [],
+          ttsStatus: QuickCaptureTtsStatus.cancelled,
+        );
       }
-      return QuickCaptureVoiceReplyResult(text: text, audio: audio);
+      return QuickCaptureVoiceReplyResult(
+        text: text,
+        audio: result.audio,
+        ttsStatus: result.status,
+      );
     } on SpbError {
       rethrow;
     } finally {
@@ -104,6 +133,7 @@ class QuickCaptureVoiceReply {
   }
 
   void cancel() {
+    _cancelled = true;
     _reply?.cancel();
     _tts?.cancel();
   }
