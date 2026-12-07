@@ -3482,6 +3482,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
         ? caps as ExternalTextInputHost
         : null;
 
+    final foreground = ref.watch(appForegroundProvider);
     return OverlayQuickCapturePage(
       fillController: fill,
       fillMode: host?.quickCaptureFillMode,
@@ -3520,7 +3521,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
           ),
       submissionStore: ref.watch(submissionAttemptStoreProvider),
       submissionAccountId: () => ref.read(currentUserIdProvider).value ?? '',
-      submissionActive: () => true,
+      submissionActive: () => foreground.isForeground,
       voiceSendSettings: ref.watch(voiceSendSettingsProvider),
       // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
       voiceprintEvidence: () => VoiceprintEvidence.unknown,

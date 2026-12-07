@@ -3583,6 +3583,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
           );
     }
 
+    final foreground = ref.watch(appForegroundProvider);
     return OverlayQuickCapturePage(
       voiceActivation: ref.watch(voiceActivationProvider),
       // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
@@ -3626,7 +3627,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
           ),
       submissionStore: ref.watch(submissionAttemptStoreProvider),
       submissionAccountId: () => ref.read(currentUserIdProvider).value ?? '',
-      submissionActive: () => true,
+      submissionActive: () => foreground.isForeground,
       voiceSendSettings: ref.watch(voiceSendSettingsProvider),
       // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
       voiceprintEvidence: () => VoiceprintEvidence.unknown,

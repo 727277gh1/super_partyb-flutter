@@ -84,6 +84,8 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
   @override
   void initState() {
     super.initState();
+    // 从根页面就观察，避免后台 → inactive 时新建输入页误以为已回前台。
+    ref.read(appForegroundProvider);
     WidgetsBinding.instance.addObserver(this);
     // 冷启动场景：把应用拉起的那个深链在 `main.dart` 里就被处理过
     // （`receiver.start()` 是 await 的），所以 `ref.listen` 观察不到这次变化，

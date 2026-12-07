@@ -214,6 +214,8 @@ Future<TestHarness> pumpApp(
   bool appForeground = true,
   ExternalQuickCapture? externalQuickCapture,
   VoiceActivationController? voiceActivation,
+  PcmAudioSource Function()? pcmAudioSource,
+  VoiceDecisionApi? voiceDecisionApi,
 }) async {
   final dio = createDio(baseUrl: 'https://api.test/pba');
   final adapter = DioAdapter(dio: dio);
@@ -295,6 +297,10 @@ Future<TestHarness> pumpApp(
       externalQuickCaptureProvider.overrideWithValue(externalQuickCapture),
       if (voiceActivation != null)
         voiceActivationProvider.overrideWithValue(voiceActivation),
+      if (pcmAudioSource != null)
+        pcmAudioSourceProvider.overrideWithValue(pcmAudioSource),
+      if (voiceDecisionApi != null)
+        voiceDecisionApiProvider.overrideWithValue(voiceDecisionApi),
       desktopCapabilitiesProvider.overrideWithValue(
         const NoopDesktopCapabilities(),
       ),

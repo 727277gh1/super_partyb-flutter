@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:spb_desktop/providers.dart';
+import 'package:spb_desktop/router.dart';
+import 'package:spb_features/spb_features.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_platform/spb_platform.dart';
 
@@ -108,6 +110,29 @@ void main() {
         reason: 'Noop sink 下必须隐藏入口，而不是让用户点一个永远失败的自检',
       );
     });
+  });
+
+  testWidgets('桌面生产路由读取真实生命周期，inactive 保留、hidden 收回、resumed 才恢复', (
+    tester,
+  ) async {
+    await pumpApp(tester, initialLocation: SpbRoutes.overlay);
+    final page = tester.widget<OverlayQuickCapturePage>(
+      find.byType(OverlayQuickCapturePage),
+    );
+    expect(page.submissionActive!(), isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(page.submissionActive!(), isTrue, reason: '桌面失焦但仍可见不按后台处理');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    expect(page.submissionActive!(), isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(page.submissionActive!(), isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(page.submissionActive!(), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('真 sink 装配下，启动即请求一次通知权限', (tester) async {

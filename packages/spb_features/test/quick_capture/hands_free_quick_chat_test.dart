@@ -39,6 +39,8 @@ class _FakeSource implements PcmAudioSource {
 
 class _FakeSubmit {
   final calls = <String>[];
+  Completer<QuickCaptureEnqueueResult>? pending;
+  bool Function()? checkEnqueue;
 
   Future<QuickCaptureEnqueueResult> call({
     required String input,
@@ -48,17 +50,23 @@ class _FakeSubmit {
     bool Function()? canEnqueue,
   }) async {
     calls.add(input);
-    return const QuickCaptureEnqueueResult(delivered: true);
+    checkEnqueue = canEnqueue;
+    return pending?.future ??
+        Future.value(const QuickCaptureEnqueueResult(delivered: true));
   }
 }
 
 class _FakeScreenAwake implements ScreenAwake {
   bool enabled = false;
   int calls = 0;
+  Completer<void>? enabling;
+  final values = <bool>[];
 
   @override
   Future<void> setEnabled(bool value) async {
     calls++;
+    values.add(value);
+    if (value) await enabling?.future;
     enabled = value;
   }
 }
@@ -75,6 +83,8 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
   final QuickCaptureVoiceReplyResult result;
   int runs = 0;
   bool disposed = false;
+  Completer<QuickCaptureVoiceReplyResult>? pending;
+  void Function(String)? progress;
 
   @override
   Future<QuickCaptureVoiceReplyResult> run({
@@ -83,8 +93,9 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
     void Function(String)? onProgress,
   }) async {
     runs++;
+    progress = onProgress;
     onProgress?.call('已提交，正在等待回复…');
-    return result;
+    return pending?.future ?? Future.value(result);
   }
 
   @override
@@ -94,6 +105,57 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
   void dispose() {
     disposed = true;
     super.dispose();
+  }
+}
+
+class _Player extends MediaPlayback {
+  final opened = <String>[];
+  bool closed = false;
+  @override
+  bool playing = false;
+  @override
+  bool get buffering => false;
+  @override
+  bool get completed => false;
+  @override
+  Duration get position => Duration.zero;
+  @override
+  Duration get duration => const Duration(seconds: 10);
+  @override
+  double get rate => 1;
+  @override
+  String? get error => null;
+  @override
+  Future<void> open(String localPath) async {
+    opened.add(localPath);
+    playing = true;
+  }
+
+  @override
+  Future<void> play() async {
+    playing = true;
+  }
+
+  @override
+  Future<void> pause() async {
+    playing = false;
+  }
+
+  @override
+  Future<void> stop() async {
+    playing = false;
+  }
+
+  @override
+  Future<void> seek(Duration position) async {}
+  @override
+  Future<void> setRate(double rate) async {}
+  @override
+  Widget buildVideo() => const SizedBox.shrink();
+  @override
+  Future<void> close() async {
+    closed = true;
+    playing = false;
   }
 }
 
@@ -149,6 +211,17 @@ void _deliverTranscript(VoiceActivationController voice, String text) {
     ..notifyListeners();
 }
 
+AgentFileItem _audioFile() => AgentFileItem(
+  id: 'reply-audio',
+  createdAt: DateTime.utc(2026),
+  relativePath: 'reports/tts/reply.wav',
+  fileName: 'reply.wav',
+  displayName: '回复语音',
+  action: 'created',
+  ufsFileId: 'ufs-audio',
+  mimeType: 'audio/wav',
+);
+
 String draftText(WidgetTester tester) => tester
     .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
     .controller!
@@ -185,6 +258,9 @@ void main() {
     QuickCaptureVoiceReply Function()? replyFactory,
     VoidCallback? onClose,
     ScreenAwake? screenAwake,
+    LoadAgentMedia? loadMedia,
+    MediaPlaybackFactory? createPlayer,
+    String Function()? account,
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
@@ -195,11 +271,13 @@ void main() {
       handsFree: true,
       autoStartVoice: autoStartVoice,
       submissionStore: store,
-      submissionAccountId: () => 'u',
+      submissionAccountId: account ?? () => 'u',
       handsFreeTtsEnabled: ttsEnabled,
       onHandsFreeTtsChanged: onTtsChanged,
       createVoiceReply: replyFactory,
       screenAwake: screenAwake,
+      loadVoiceReplyMedia: loadMedia,
+      createVoiceReplyPlayer: createPlayer,
       onClose: onClose,
     ),
   );
@@ -356,6 +434,287 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(screen.enabled, isFalse, reason: '页面关闭后不能把常亮留给其他页面');
+  });
+
+  Future<void> pumpFrames(WidgetTester tester) async {
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<NavigatorState?> losePage(WidgetTester tester, String how) async {
+    NavigatorState? navigator;
+    if (how == '覆盖') {
+      navigator = Navigator.of(
+        tester.element(find.byType(OverlayQuickCapturePage)),
+      );
+      unawaited(
+        navigator.push<void>(
+          MaterialPageRoute(builder: (_) => const Scaffold(body: Text('其他页面'))),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    } else if (how == '关闭') {
+      await tester.pumpWidget(const SizedBox.shrink());
+    } else {
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+    }
+    await pumpFrames(tester);
+    return navigator;
+  }
+
+  Future<void> returnPage(
+    WidgetTester tester,
+    String how,
+    NavigatorState? navigator,
+  ) async {
+    if (how == '覆盖') {
+      navigator!.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+    } else if (how == '后台') {
+      for (final state in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+        await tester.pump();
+      }
+    }
+    await pumpFrames(tester);
+  }
+
+  for (final how in ['后台', '覆盖', '关闭']) {
+    testWidgets('$how 期间亮屏开启才完成，也应串行释放；返回不恢复旧采集', (tester) async {
+      createVoice();
+      final enabling = Completer<void>();
+      final screen = _FakeScreenAwake()..enabling = enabling;
+      await tester.pumpWidget(build(initialText: '保留正文', screenAwake: screen));
+      await pumpFrames(tester);
+      expect(voice.continuousMode, isTrue);
+      expect(screen.values, [true]);
+      final starts = source.starts;
+      if (how == '后台') {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        await pumpFrames(tester);
+        expect(voice.continuousMode, isTrue, reason: '权限弹窗不收回采集');
+        expect(screen.values, [true]);
+      }
+      final navigator = await losePage(tester, how);
+      expect(voice.continuousMode, isFalse);
+      enabling.complete();
+      await pumpFrames(tester);
+      expect(screen.values, [true, false]);
+      expect(screen.enabled, isFalse);
+      await returnPage(tester, how, navigator);
+      expect(voice.continuousMode, isFalse);
+      expect(source.starts, starts, reason: '返回页面不能重新开麦');
+      if (how != '关闭') expect(draftText(tester), '保留正文');
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpFrames(tester);
+      expect(screen.enabled, isFalse);
+    });
+
+    testWidgets('$how 后迟到的 TTS 成功及进度不能恢复播放器', (tester) async {
+      createVoice();
+      final pending = Completer<QuickCaptureVoiceReplyResult>();
+      final reply = _FakeVoiceReply(
+        const QuickCaptureVoiceReplyResult(text: '回复', audio: []),
+      )..pending = pending;
+      var players = 0;
+      await tester.pumpWidget(
+        build(
+          initialText: '问题',
+          autoStartVoice: false,
+          ttsEnabled: true,
+          store: SubmissionAttemptStore(requestIdFactory: () => 'late-reply'),
+          replyFactory: () => reply,
+          loadMedia: (_, _) async => '/tmp/reply.wav',
+          createPlayer: () {
+            players++;
+            return _Player();
+          },
+        ),
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await pumpFrames(tester);
+      expect(reply.runs, 1);
+      final navigator = await losePage(tester, how);
+      expect(reply.disposed, isTrue);
+      await returnPage(tester, how, navigator);
+      reply.progress?.call('迟到的进度');
+      pending.complete(
+        QuickCaptureVoiceReplyResult(text: '迟到回复', audio: [_audioFile()]),
+      );
+      await pumpFrames(tester);
+      expect(players, 0);
+      expect(find.text('迟到的进度'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('hands-free-voice-reply-player')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpFrames(tester);
+    });
+
+    for (final delayed in [true, false]) {
+      testWidgets('$how 时${delayed ? '下载尚未完成' : '正在播放'}，释放播放器且返回不自动出声', (
+        tester,
+      ) async {
+        createVoice();
+        await tester.binding.setSurfaceSize(const Size(1000, 1400));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final download = Completer<String?>();
+        final player = _Player();
+        final reply = _FakeVoiceReply(
+          QuickCaptureVoiceReplyResult(text: '回复', audio: [_audioFile()]),
+        );
+        await tester.pumpWidget(
+          build(
+            initialText: '问题',
+            autoStartVoice: false,
+            ttsEnabled: true,
+            store: SubmissionAttemptStore(
+              requestIdFactory: () => 'reply-media',
+            ),
+            replyFactory: () => reply,
+            loadMedia: (_, _) async =>
+                delayed ? download.future : '/tmp/reply.wav',
+            createPlayer: () => player,
+          ),
+        );
+        await pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+        await pumpFrames(tester);
+        expect(
+          find.byKey(const ValueKey('hands-free-voice-reply-player')),
+          findsOneWidget,
+        );
+        expect(player.opened.length, delayed ? 0 : 1);
+        if (how == '后台' && !delayed) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          await pumpFrames(tester);
+          expect(player.playing, isTrue, reason: '免手宿主的 inactive 不撤回正在播放的回复');
+        }
+        final navigator = await losePage(tester, how);
+        expect(player.closed, isTrue);
+        expect(player.playing, isFalse);
+        await returnPage(tester, how, navigator);
+        if (delayed) download.complete('/tmp/reply.wav');
+        await pumpFrames(tester);
+        expect(player.opened.length, delayed ? 0 : 1);
+        expect(player.playing, isFalse);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpFrames(tester);
+      });
+    }
+  }
+
+  testWidgets('上传期间后台再回前台，旧 canEnqueue 永久失效且迟到成功不播报/关页', (tester) async {
+    createVoice();
+    final pending = submit.pending = Completer<QuickCaptureEnqueueResult>();
+    var replies = 0;
+    var closed = false;
+    await tester.pumpWidget(
+      build(
+        initialText: '待上传正文',
+        autoStartVoice: false,
+        ttsEnabled: true,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'upload'),
+        replyFactory: () {
+          replies++;
+          return _FakeVoiceReply(
+            const QuickCaptureVoiceReplyResult(text: '', audio: []),
+          );
+        },
+        onClose: () => closed = true,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    final check = submit.checkEnqueue!;
+    expect(check(), isTrue);
+    await losePage(tester, '后台');
+    expect(check(), isFalse);
+    await returnPage(tester, '后台', null);
+    expect(check(), isFalse, reason: '旧提交不能在恢复后重新获得 enqueue 资格');
+    pending.complete(const QuickCaptureEnqueueResult(delivered: true));
+    await pumpFrames(tester);
+    expect(replies, 0);
+    expect(closed, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+  });
+
+  testWidgets('切换账号时回收已取得的旧音频，迟到下载不能绑定新账号', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var account = 'u';
+    final download = Completer<String?>();
+    final player = _Player();
+    final reply = _FakeVoiceReply(
+      QuickCaptureVoiceReplyResult(text: '回复', audio: [_audioFile()]),
+    );
+    final store = SubmissionAttemptStore(
+      requestIdFactory: () => 'account-reply',
+    );
+    Widget page() => build(
+      initialText: '问题',
+      autoStartVoice: false,
+      ttsEnabled: true,
+      store: store,
+      replyFactory: () => reply,
+      account: () => account,
+      loadMedia: (_, _) => download.future,
+      createPlayer: () => player,
+    );
+    await tester.pumpWidget(page());
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-voice-reply-player')),
+      findsOneWidget,
+    );
+    account = 'other';
+    await tester.pumpWidget(page());
+    await pumpFrames(tester);
+    expect(reply.disposed, isTrue);
+    expect(player.closed, isTrue);
+    download.complete('/tmp/reply.wav');
+    await pumpFrames(tester);
+    expect(player.opened, isEmpty);
+    expect(
+      find.byKey(const ValueKey('hands-free-voice-reply-player')),
+      findsNothing,
+    );
+    account = 'u';
+    await tester.pumpWidget(page());
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-voice-reply-player')),
+      findsNothing,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
   });
 
   testWidgets('免手页可切换“发送后自动播报回复”', (tester) async {

@@ -439,6 +439,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 免手页自动播报：偏好、等待器与已取到的语音分段。
   late bool _ttsEnabled;
   QuickCaptureVoiceReply? _voiceReply;
+  String? _voiceReplyAccountId;
   List<AgentFileItem> _voiceReplyAudio = const [];
   bool _voiceReplyLoading = false;
   String? _voiceReplyHint;
@@ -457,6 +458,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 「外部结束了连续听写」而撤掉刚开启的会话；只有本页主动等待结束后，
   /// `!continuousMode && phase == off` 才表示会话真的被外部结束。
   bool _continuousStarting = false;
+
+  int _pageActivityEpoch = 0;
+  ModalRoute<dynamic>? _pageRoute;
+  bool _routeCurrent = true;
+  late bool _appForeground;
+
+  bool get _pageActive =>
+      _appForeground &&
+      (_pageRoute?.isCurrent ?? true) &&
+      (widget.submissionActive?.call() ?? true);
 
   /// 屏幕常亮的期望状态与实际已应用状态。
   ///
@@ -478,6 +489,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _appForeground =
+        lifecycle != AppLifecycleState.hidden &&
+        lifecycle != AppLifecycleState.paused &&
+        lifecycle != AppLifecycleState.detached;
     _ttsEnabled = widget.handsFreeTtsEnabled;
     _controller.text = widget.initialText;
     _continuousSession = ContinuousVoiceSession(
@@ -511,7 +527,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       // 必须先注册自动开麦，再处理可能已经到达的转写：否则 `_onVoiceChanged`
       // 会把唤醒那一句按一次性命令追加，错开连续会话的决策与版本绑定。
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _busy || _continuousActive) return;
+        if (!mounted || !_pageActive || _busy || _continuousActive) return;
         if (widget.voiceActivation == null) return;
         unawaited(_startContinuousMode());
       });
@@ -534,27 +550,80 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!widget.handsFree) return;
-    // inactive 只代表权限弹窗/来电遮挡，不释放常亮；真正不可见时释放，
-    // 回到 resumed 再按页面是否仍挂载重新申请。
-    if (state == AppLifecycleState.resumed) {
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pageRoute = ModalRoute.of(context);
+    final current = ModalRoute.isCurrentOf(context) ?? true;
+    if (_routeCurrent != current) {
+      if (!current) _deactivateInputPage(deferCapture: true);
+      _routeCurrent = current;
       _syncScreenAwake();
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.detached) {
-      _requestScreenAwake(false);
     }
   }
 
-  /// 免手页是否应保持亮屏：页面在前台且仍是免手布局。
-  void _syncScreenAwake() {
-    final lifecycle = WidgetsBinding.instance.lifecycleState;
-    _requestScreenAwake(
-      widget.handsFree &&
-          (lifecycle == null || lifecycle == AppLifecycleState.resumed),
-    );
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _appForeground = true;
+      _syncScreenAwake();
+      if (mounted) setState(() {});
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      if (_appForeground) {
+        _appForeground = false;
+        _deactivateInputPage();
+      }
+    }
+    // inactive 不改变资格：权限弹窗不能误停；从后台经过 inactive 也不恢复。
   }
+
+  /// 后台/路由覆盖永久收回本代发送和播放资格，返回不会恢复旧授权。
+  void _deactivateInputPage({bool deferCapture = false}) {
+    _pageActivityEpoch++;
+    _cancelInFlightVoice('输入页已不可见');
+    final ownsCapture =
+        _continuousActive || _continuousStarting || _commandMode;
+    _continuousSession.stop();
+    _decisionSession.clear();
+    _reentry.clear();
+    _rerecordPlan = null;
+    _editSession.invalidate('输入页已不可见');
+    _commandMode = false;
+    _commandArmed = false;
+    if (ownsCapture) {
+      final voice = widget.voiceActivation;
+      void stopCapture() {
+        voice?.discardTranscript();
+        // 不调用带唤醒恢复的 stopContinuous：不可见页面不能重新申请麦克风。
+        unawaited(voice?.stop() ?? Future<void>.value());
+      }
+
+      // 路由依赖变化发生在 build 中。资格同步失效，跨页面控制器的通知
+      // 延到本次 build 后，避免标脏兄弟页面的 ListenableBuilder。
+      if (deferCapture) {
+        scheduleMicrotask(stopCapture);
+      } else {
+        stopCapture();
+      }
+    }
+    _cancelVoiceReply();
+    _requestScreenAwake(false);
+    if (mounted) setState(() {});
+  }
+
+  void _cancelVoiceReply() {
+    _voiceReply?.dispose();
+    _voiceReply = null;
+    _voiceReplyAccountId = null;
+    _voiceReplyLoading = false;
+    _voiceReplyAudio = const [];
+    _voiceReplyHint = null;
+  }
+
+  /// 免手页是否应保持亮屏：页面在前台且仍为当前路由。
+  void _syncScreenAwake() =>
+      _requestScreenAwake(widget.handsFree && _pageActive);
 
   /// 串行切换屏幕常亮；平台不支持或调用失败只影响体验，不能让页面崩溃。
   void _requestScreenAwake(bool enabled) {
@@ -583,6 +652,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _ttsEnabled = widget.handsFreeTtsEnabled;
     }
     super.didUpdateWidget(oldWidget);
+    if (_voiceReply != null &&
+        _voiceReplyAccountId != (widget.submissionAccountId?.call() ?? '')) {
+      _cancelVoiceReply();
+    }
     if (oldWidget.fillController != widget.fillController) {
       oldWidget.fillController?.removeListener(_onFillChanged);
       oldWidget.fillController?.cancel();
@@ -628,7 +701,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _voiceUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _voiceUpdateScheduled = false;
-      if (!mounted) return;
+      if (!mounted || !_pageActive) return;
       final voice = widget.voiceActivation;
       final text = voice?.transcript;
       if (_continuousActive) {
@@ -792,7 +865,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       revision: _continuousSession.revision,
       echoedRevision: _continuousSession.revision,
       attachmentVersion: _attachments.length,
-      foreground: widget.submissionActive?.call() ?? true,
+      foreground: _pageActive,
       // 这里**不**看 `ContinuousVoiceSession.isProcessing`：本次确认句自己就
       // 处于暂存/处理态，那是串行化的前提而不是「还有别的工作在跑」。
       // 其余在途工作（改写、附件、填列、提交）仍必须算作处理中。
@@ -990,6 +1063,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 录音或转写时再开一次只会被前置条件静默忽略，用户看到的是「按了没
   /// 反应」。故先给一条可见提示，而不是假装开了。
   Future<void> _startCommandMode() async {
+    if (!_pageActive) return;
     final voice = widget.voiceActivation;
     if (voice == null) {
       setState(() => _hint = const Hint('当前入口不支持语音命令', HintKind.warn));
@@ -1047,6 +1121,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   /// 显式开启连续听写（默认关闭；不允许唤醒词或听写入口隐式开启）。
   Future<void> _startContinuousMode() async {
+    if (!_pageActive) return;
+    final activityEpoch = _pageActivityEpoch;
     final voice = widget.voiceActivation;
     if (voice == null) {
       setState(() => _hint = const Hint('当前入口不支持语音输入', HintKind.warn));
@@ -1081,13 +1157,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     } finally {
       _continuousStarting = false;
     }
-    if (!mounted) {
-      // 页面在开麦期间被关掉：此时 `_continuousActive` 还没来得及变 true，
+    if (!mounted || !_pageActive) {
+      // 页面在开麦期间被关掉或覆盖：此时 `_continuousActive` 还没来得及变 true，
       // 页面 dispose 的停止逻辑会提前返回。这里补一次停止，避免采集与看门狗
       // 在页面已经不存在后继续运行。
-      if (voice.continuousMode) await voice.stopContinuous();
+      if (voice.continuousMode) await voice.stop();
       return;
     }
+    if (activityEpoch != _pageActivityEpoch) return;
     const started = {
       VoiceActivationPhase.starting,
       VoiceActivationPhase.listening,
@@ -1109,7 +1186,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 暂停 / 恢复连续听写（暂停只关麦，草稿与撤销历史保留）。
   Future<void> _toggleContinuousPause() async {
     final voice = widget.voiceActivation;
-    if (voice == null || !_continuousActive) return;
+    if (voice == null || !_continuousActive || !_pageActive) return;
     final paused =
         _continuousSession.phase == ContinuousVoicePhase.paused ||
         voice.continuousIdle;
@@ -1184,6 +1261,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     bool editing = false,
   }) {
     if (!mounted ||
+        !_pageActive ||
         signal.isCancelled ||
         scope.epoch != _voiceActionEpoch ||
         !identical(editing ? _editSignal : _decideSignal, signal)) {
@@ -1214,6 +1292,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 上一账号的未完成问题、候选与改写要求一律不作数：既不能跨账号执行，
   /// 也不能让它们的 `baseRevision` 在新账号的草稿上生效。
   void _resetVoiceSession(String reason) {
+    _pageActivityEpoch++;
+    _cancelVoiceReply();
     _cancelInFlightVoice(reason);
     _continuousSession.stop();
     _decisionSession.clear();
@@ -1854,16 +1934,20 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     // 先排队关闭常亮，再走原有清理；异步平台调用不阻塞 dispose。
+    _pageActivityEpoch++;
     _requestScreenAwake(false);
     // 页面临走时停掉连续会话：否则麦克风会在页面已不存在时继续采集。
     _cancelInFlightVoice('输入页已关闭');
-    if (_continuousActive) {
+    if (_continuousActive || _commandMode) {
       _continuousSession.stop();
       _decisionSession.clear();
       _reentry.clear();
       _rerecordPlan = null;
       unawaited(
-        widget.voiceActivation?.stopContinuous() ?? Future<void>.value(),
+        (_commandMode
+                ? widget.voiceActivation?.stop()
+                : widget.voiceActivation?.stopContinuous()) ??
+            Future<void>.value(),
       );
     }
     // 页面临走时收回未消费的意图：否则下一次（听写）挂载会把它当成新请求。
@@ -1872,8 +1956,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     widget.fillController?.removeListener(_onFillChanged);
     widget.fillMode?.removeListener(_onFillChanged);
     if (_fillBusy) widget.fillController?.cancel();
-    _voiceReply?.dispose();
-    _voiceReply = null;
+    _cancelVoiceReply();
     widget.voiceActivation?.removeListener(_onVoiceChanged);
     _controller
       ..removeListener(_onTextChanged)
@@ -1954,6 +2037,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   bool get _canSubmit =>
+      _pageActive &&
       !_busy &&
       !_fillBusy &&
       (!_fillMode || widget.fillController?.reply == null) &&
@@ -1989,7 +2073,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// `VoiceSendAuthorization`）；这里只负责「原子认领 → 冻结版本 → 停采集」，
   /// 因此确认句与提交事务不会在两次 await 之间被另一句语音改掉。
   Future<void> _claimAndSubmit({required bool automatic}) async {
-    if (_busy) return;
+    if (_busy || !_pageActive) return;
+    final activityEpoch = _pageActivityEpoch;
     if (_fillMode) {
       if (_attachments.isNotEmpty) {
         setState(
@@ -2090,7 +2175,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             _continuousSession.revision != attempt.revision) {
           return false;
         }
-        return widget.submissionActive?.call() ?? true;
+        return activityEpoch == _pageActivityEpoch && _pageActive;
       }
 
       final result = await widget.submit(
@@ -2150,6 +2235,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           });
           return;
         }
+        if (activityEpoch != _pageActivityEpoch || !_pageActive) return;
         if (widget.handsFree &&
             _ttsEnabled &&
             requestId != null &&
@@ -2185,12 +2271,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   void _startVoiceReply({required String input, required String requestId}) {
     final factory = widget.createVoiceReply;
-    if (factory == null) return;
+    if (factory == null || !_pageActive) return;
+    final activityEpoch = _pageActivityEpoch;
+    final account = widget.submissionAccountId?.call() ?? '';
+    bool current(QuickCaptureVoiceReply reply) =>
+        mounted &&
+        activityEpoch == _pageActivityEpoch &&
+        _pageActive &&
+        account == (widget.submissionAccountId?.call() ?? '') &&
+        identical(_voiceReply, reply);
     final previous = _voiceReply;
     previous?.dispose();
     final reply = factory();
     setState(() {
       _voiceReply = reply;
+      _voiceReplyAccountId = account;
       _voiceReplyAudio = const [];
       _voiceReplyLoading = true;
       _voiceReplyHint = '已发送，等待语音回复…';
@@ -2201,11 +2296,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           input: input,
           clientRequestId: requestId,
           onProgress: (status) {
-            if (!mounted || !identical(_voiceReply, reply)) return;
+            if (!current(reply)) return;
             setState(() => _voiceReplyHint = status);
           },
         );
-        if (!mounted || !identical(_voiceReply, reply)) return;
+        if (!current(reply)) return;
         setState(() {
           _voiceReplyLoading = false;
           _voiceReplyAudio = result.audio;
@@ -2214,7 +2309,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               : '正在播报回复，可暂停或关闭页面';
         });
       } on Object {
-        if (!mounted || !identical(_voiceReply, reply)) return;
+        if (!current(reply)) return;
         setState(() {
           _voiceReplyLoading = false;
           _voiceReplyHint = '等待语音回复失败，可在主窗口查看文字回复';
@@ -2233,7 +2328,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final audio = _voiceReplyAudio;
     final load = widget.loadVoiceReplyMedia;
     final createPlayer = widget.createVoiceReplyPlayer;
-    final canPlay = audio.isNotEmpty && load != null && createPlayer != null;
+    final activityEpoch = _pageActivityEpoch;
+    final account = widget.submissionAccountId?.call() ?? '';
+    final canPlay =
+        _pageActive &&
+        account == _voiceReplyAccountId &&
+        audio.isNotEmpty &&
+        load != null &&
+        createPlayer != null;
     return Column(
       key: const ValueKey('hands-free-voice-reply'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2273,6 +2375,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               siblings: audio,
               load: load,
               createPlayer: createPlayer,
+              playbackActive: () =>
+                  mounted &&
+                  activityEpoch == _pageActivityEpoch &&
+                  _pageActive &&
+                  account == (widget.submissionAccountId?.call() ?? ''),
             ),
           ),
       ],

@@ -99,6 +99,7 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
   @override
   void initState() {
     super.initState();
+    ref.read(appForegroundProvider);
     // 离线写队列（issue #30）：**必须在这里预热**。
     //
     // ## 为什么不能等对话页来读

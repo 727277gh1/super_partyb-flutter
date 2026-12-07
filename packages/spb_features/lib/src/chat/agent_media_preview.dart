@@ -42,12 +42,17 @@ class AgentMediaPreview extends StatefulWidget {
     required this.createPlayer,
     this.siblings = const [],
     this.siblingUpdates,
+    this.playbackActive,
   });
   final AgentFileItem file;
   final LoadAgentMedia load;
   final MediaPlaybackFactory createPlayer;
   final List<AgentFileItem> siblings;
   final Stream<List<AgentFileItem>>? siblingUpdates;
+
+  /// 可选宿主资格：免手页被覆盖或换账号后，在下载/播放器 await 返回处阻止出声。
+  /// 普通媒体预览不注入，保持原有策略。
+  final bool Function()? playbackActive;
 
   @override
   State<AgentMediaPreview> createState() => _AgentMediaPreviewState();
@@ -69,6 +74,8 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   String? _error;
   Future<void> _operations = Future.value();
 
+  bool get _canPlay => _foreground && (widget.playbackActive?.call() ?? true);
+
   AgentFileItem get _file => _queue[_index];
   String _cacheKey(AgentFileItem file) =>
       '${file.ufsFileId}:${file.contentRevision}';
@@ -78,7 +85,11 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
-    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    _foreground = widget.playbackActive == null
+        ? lifecycle == null || lifecycle == AppLifecycleState.resumed
+        : lifecycle != AppLifecycleState.hidden &&
+              lifecycle != AppLifecycleState.paused &&
+              lifecycle != AppLifecycleState.detached;
     _queue = mediaPlaybackQueue(widget.file, widget.siblings);
     try {
       _player = widget.createPlayer()..addListener(_changed);
@@ -105,7 +116,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     // 新片段晚于上一段完成时到达：只在用户未暂停且前台时继续。
     if (_player?.completed == true &&
         _autoAdvance &&
-        _foreground &&
+        _canPlay &&
         !_loading &&
         _index + 1 < _queue.length) {
       unawaited(_open(_index + 1));
@@ -141,11 +152,11 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       final path = await widget.load(file, _cache);
       if (!mounted || epoch != _epoch) return;
       if (path == null) throw StateError('媒体文件不可用');
-      if (_foreground) {
+      if (_canPlay) {
         await _serial(() async {
-          if (!mounted || epoch != _epoch || !_foreground) return;
+          if (!mounted || epoch != _epoch || !_canPlay) return;
           await _player!.open(path);
-          if (!mounted || epoch != _epoch || !_foreground) {
+          if (!mounted || epoch != _epoch || !_canPlay) {
             await _player!.pause();
             return;
           }
@@ -168,7 +179,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   }
 
   void _prefetch() {
-    if (!mounted || !_foreground || _index + 1 >= _queue.length) return;
+    if (!mounted || !_canPlay || _index + 1 >= _queue.length) return;
     final next = _queue[_index + 1];
     unawaited(
       widget
@@ -187,7 +198,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     final player = _player!;
     if (!_loading && player.completed && !_completionHandled) {
       _completionHandled = true;
-      if (_autoAdvance && _foreground && _index + 1 < _queue.length) {
+      if (_autoAdvance && _canPlay && _index + 1 < _queue.length) {
         unawaited(_open(_index + 1));
         return;
       }
@@ -206,7 +217,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
 
   void _toggle() {
     final player = _player;
-    if (player == null || _loading) return;
+    if (player == null || _loading || !_canPlay) return;
     if (player.playing) {
       _autoAdvance = false;
       unawaited(_command(player.pause));
@@ -217,7 +228,9 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       } else {
         unawaited(
           _command(() async {
+            if (!_canPlay) return;
             if (player.completed) await player.seek(Duration.zero);
+            if (!_canPlay) return;
             _completionHandled = false;
             await player.play();
           }),
@@ -228,6 +241,10 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 免手页由宿主提供资格；inactive 只是过渡，保留上次状态。
+    if (widget.playbackActive != null && state == AppLifecycleState.inactive) {
+      return;
+    }
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
       _autoAdvance = false;

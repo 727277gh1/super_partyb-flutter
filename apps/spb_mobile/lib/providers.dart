@@ -526,6 +526,13 @@ final mediaPlaybackFactoryProvider = Provider<MediaPlaybackFactory?>(
   (ref) => null,
 );
 
+/// 与语音控制器无关的真实前台状态，提交与播放资格共用。
+final appForegroundProvider = Provider<AppForegroundState>((ref) {
+  final state = AppForegroundState();
+  ref.onDispose(state.dispose);
+  return state;
+});
+
 /// 免手页活跃期间的屏幕常亮。
 ///
 /// 默认 [NoopScreenAwake]：widget test 没有任何原生通道，真实实现会留下
@@ -629,13 +636,8 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
     onWake: () async => ref.read(voiceWakeRequestProvider.notifier).request(),
     foregroundOnly: true,
   );
-  final lifecycle = WidgetsBinding.instance.lifecycleState;
   unawaited(
-    controller.setForeground(
-      lifecycle != AppLifecycleState.hidden &&
-          lifecycle != AppLifecycleState.paused &&
-          lifecycle != AppLifecycleState.detached,
-    ),
+    controller.setForeground(ref.read(appForegroundProvider).isForeground),
   );
   ref.onDispose(controller.dispose);
   unawaited(controller.initialize());
