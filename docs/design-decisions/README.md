@@ -26,7 +26,7 @@
 | [性能与内存](performance.md) | `performance.md` | §6.47 §6.59 §6.60 §6.72 §6.73 §6.74 §6.96 |
 | [本地能力与 pigo 技能桥接](local-capabilities.md) | `local-capabilities.md` | §6.122（PartyB 技能→平台调用→客户端执行→回执原 turn 的已实现闭集；安全边界、自动化验收与未执行的真机矩阵） |
 | [后台语音入口评估](voice-wake-background-options.md) | `voice-wake-background-options.md` | 平台硬约束（前台服务类型、系统级热词、媒体键）、快捷方式与回前台恢复的已落地范围，以及后台常驻监听的决策清单（评估，非既有能力） |
-| [语音连续交互与决策](voice-interaction-decision.md) | `voice-interaction-decision.md` | 持续监听、意图多分类与拒答、本地规则/向量模型/决策模型/对话模型分工、草稿改写、发送风险门控与分阶段实施提案 |
+| [语音连续交互与决策](voice-interaction-decision.md) | `voice-interaction-decision.md` | 持续监听、意图多分类与拒答、模型分工、草稿改写、VAD/声纹验证、发送风险门控与分阶段实施提案 |
 
 ## 全部小节
 
@@ -152,4 +152,4 @@
 | §6.120 | 两端工作概览首页，复用对话列表、待确认查询与按工作加载的交付物 | [`architecture.md`](architecture.md#6120-两端工作概览首页) |
 | §6.121 | 桌面与移动端录音模板唤醒：本地 MFCC/DTW、后端 ASR 回填草稿、已实现的首批语音命令闭集（打开设置/返回/重录/取消）及后续优化 | [`platform.md`](platform.md#6121-桌面录音模板唤醒本地-mfccdtw后端-asr-回填草稿) · [后续优化](platform.md#后续优化先验证当前实现暂不替换模型) |
 | §6.122 | 本地能力与 pigo 技能桥接：PartyB 技能发起结构化设备调用、客户端领取/确认/执行并回执原 turn；固定闭集、安全边界、自动化与 GUI 验收计划（2026-12） | [`local-capabilities.md`](local-capabilities.md) |
-| §6.123 | 语音连续交互、意图决策与草稿修改：本地硬控制、向量候选、决策模型拒答、LLM 改写、发送风险门控与分阶段实施提案 | [`voice-interaction-decision.md`](voice-interaction-decision.md) |
+| §6.123 | 语音连续交互、意图决策与草稿修改：本地硬控制、向量候选、决策模型拒答、LLM 改写、VAD/声纹验证、发送风险门控与分阶段实施提案 | [`voice-interaction-decision.md`](voice-interaction-decision.md) |
