@@ -28,6 +28,7 @@
 | [后台语音入口评估](voice-wake-background-options.md) | `voice-wake-background-options.md` | 平台硬约束（前台服务类型、系统级热词、媒体键）、快捷方式与回前台恢复的已落地范围，以及后台常驻监听的决策清单（评估，非既有能力） |
 | [语音连续交互与决策](voice-interaction-decision.md) | `voice-interaction-decision.md` | 持续监听、意图多分类与拒答、模型分工、草稿改写、VAD/声纹验证、发送风险门控与分阶段实施提案 |
 | [免手语音与 Agent 工具](voice-agent-tools.md) | `voice-agent-tools.md` | §6.124（自然语言草稿编辑、独立输入会话、Agent 工具提案与客户端执行、unknown 反馈与语音重输、发送边界及验收阶段；重输闭环客户端部分已实现、待真实验收，Agent 工具与输入会话协议仍为提案） |
+| [免手快速对话页与输入动作协议](hands-free-quick-chat.md) | `hands-free-quick-chat.md` | §6.125（大字免手页、指令与对话内容分流、Jev 固定映射与 Agent 工具两条线路、输入会话动作与回执、发送边界、分阶段实施与验收；大字布局与语音取消已落地，动作协议仍为提案） |
 
 ## 全部小节
 
@@ -155,3 +156,4 @@
 | §6.122 | 本地能力与 pigo 技能桥接：PartyB 技能发起结构化设备调用、客户端领取/确认/执行并回执原 turn；固定闭集、安全边界、自动化与 GUI 验收计划（2026-12） | [`local-capabilities.md`](local-capabilities.md) |
 | §6.123 | 语音连续交互、意图决策与草稿修改：本地硬控制、向量候选、决策模型拒答、LLM 改写、VAD/声纹验证、发送风险门控与分阶段实施提案 | [`voice-interaction-decision.md`](voice-interaction-decision.md) |
 | §6.124 | 免手语音与 PartyB Agent 工具化：自然语言编辑草稿、输入会话、客户端校验与回执、unknown 反馈与语音重输、发送和平台验收边界（重输闭环已实现，Agent 工具协议仍为提案） | [`voice-agent-tools.md`](voice-agent-tools.md) |
+| §6.125 | 免手快速对话页与输入会话动作协议：大字页面、指令与对话内容分流、Jev 固定映射与 Agent 工具两条线路、动作记录与 SSE 通知、发送边界与实施验收（大字布局与语音取消已落地，动作协议仍为提案） | [`hands-free-quick-chat.md`](hands-free-quick-chat.md) |

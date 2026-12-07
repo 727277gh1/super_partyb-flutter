@@ -60,6 +60,9 @@ class SpbRoutes {
   /// 更弱的重复页面只会让下一个人以为它有用户。
   static const overlay = '/overlay';
 
+  /// 免手快速对话页（§6.125）：大字布局，进入后自动开麦。
+  static const handsFree = '/hands-free';
+
   /// 交付物同步配置（旧「同步页」路径，现为设置页同步标签的重定向目标）。
   ///
   /// 跑同步的区块现在住在设置页的「交付物同步」标签里（见 [SettingsTab]）。
@@ -416,6 +419,13 @@ List<RouteBase> buildDesktopRoutes() {
           path: 'overlay',
           pageBuilder: (context, state) =>
               desktopPage(state, const _OverlayQuickCapturePage()),
+        ),
+        GoRoute(
+          path: 'hands-free',
+          pageBuilder: (context, state) => desktopPage(
+            state,
+            const _OverlayQuickCapturePage(handsFree: true),
+          ),
         ),
         // 小程序工作台：与移动端同路径。两条路由**不会互相抢匹配**
         // （`/miniapp/works` 是 2 段，`/miniapp/works/:workId` 是 3 段，
@@ -3451,7 +3461,10 @@ void _fitOverlayWindow(WidgetRef ref, double contentHeight) {
 /// enqueue 是异步投递（worker 消费后才建 turn），本页拿不到 groupId。
 /// 结果由主窗口订阅 SSE 呈现——用户可以在主窗口看到新对话出现。
 class _OverlayQuickCapturePage extends ConsumerWidget {
-  const _OverlayQuickCapturePage();
+  const _OverlayQuickCapturePage({this.handsFree = false});
+
+  /// 免手模式只换布局与默认开麦；提交、语音会话与发送门控完全复用。
+  final bool handsFree;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -3504,13 +3517,18 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       voiceSendSettings: ref.watch(voiceSendSettingsProvider),
       // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
       voiceprintEvidence: () => VoiceprintEvidence.unknown,
+      handsFree: handsFree,
+      autoStartVoice: handsFree,
       dragDrop: ref.watch(dragDropCapabilityProvider),
       // 内容高度上报 → 把窗口高度贴合内容（否则固定高度会留一大片空白，
       // 见 `OverlayQuickCapturePage.onContentHeight` 的说明）。
-      onContentHeight: (height) => _fitOverlayWindow(ref, height),
+      // 免手页是一般整屏路由，不把主窗口缩成悬浮形态。
+      onContentHeight: handsFree
+          ? null
+          : (height) => _fitOverlayWindow(ref, height),
       // 桌面端有真键盘（`Alt+Space` 唤起就是为了「打字即发」），故显示
       // 「Enter 提交 · Shift+Enter 换行 · Esc 清空」；移动端不传，见该参数的说明。
-      showKeyboardHints: true,
+      showKeyboardHints: !handsFree,
       onClose: () {
         // ## 为什么这里直接调能力接口，而不是经 DesktopIntegration
         //

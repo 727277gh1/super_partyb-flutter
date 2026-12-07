@@ -55,6 +55,9 @@ class SpbRoutes {
   /// 更弱的那个反而误导用户。桌面端已先做过同一删除（commit 1866b14）。
   static const overlay = '/overlay';
 
+  /// 免手快速对话页（§6.125）：大字布局，进入后自动开麦。
+  static const handsFree = '/hands-free';
+
   /// 小程序工作台：工作列表。
   ///
   /// 挂在 shell **之外**（整屏页，无底部标签栏）。
@@ -462,6 +465,11 @@ List<RouteBase> buildMobileRoutes() {
     GoRoute(
       path: SpbRoutes.overlay,
       builder: (context, state) => const _OverlayQuickCapturePage(),
+    ),
+    GoRoute(
+      path: SpbRoutes.handsFree,
+      builder: (context, state) =>
+          const _OverlayQuickCapturePage(handsFree: true),
     ),
     // 小程序工作台同样在 shell **之外**：工作列表与详情都是整屏页（详情页
     // 底部有消息输入框，再叠一层标签栏会挤掉内容）。
@@ -3511,7 +3519,10 @@ class _WorkDetailPage extends ConsumerWidget {
 /// 与桌面端一致：结果由对话列表订阅 SSE 呈现。导航到「对话」列表让用户
 /// 能立刻看到新对话出现。
 class _OverlayQuickCapturePage extends ConsumerWidget {
-  const _OverlayQuickCapturePage();
+  const _OverlayQuickCapturePage({this.handsFree = false});
+
+  /// 免手模式只换布局与默认开麦；提交、语音会话与发送门控完全复用。
+  final bool handsFree;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -3612,6 +3623,8 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       voiceSendSettings: ref.watch(voiceSendSettingsProvider),
       // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
       voiceprintEvidence: () => VoiceprintEvidence.unknown,
+      handsFree: handsFree,
+      autoStartVoice: handsFree,
       dragDrop: ref.watch(dragDropCapabilityProvider),
       onClose: close,
     );

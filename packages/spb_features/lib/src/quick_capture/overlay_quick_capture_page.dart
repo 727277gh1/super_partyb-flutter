@@ -133,6 +133,8 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.hintText,
     this.autofocus = true,
     this.showKeyboardHints = false,
+    this.handsFree = false,
+    this.autoStartVoice = false,
     this.initialText = '',
     this.initialFiles = const [],
     this.initialError,
@@ -240,6 +242,18 @@ class OverlayQuickCapturePage extends StatefulWidget {
 
   /// 是否自动聚焦。悬浮窗应自动聚焦（唤起即可打字）。
   final bool autofocus;
+
+  /// 免手模式：只渲染大字状态、当前草稿和本轮反馈，隐藏常规控件细节。
+  ///
+  /// 布局差异只影响呈现，语音会话、决策、改写与提交仍走同一套状态机——
+  /// 否则两套页面会各自漂移出不同的发送门控。
+  final bool handsFree;
+
+  /// 进入页面后自动开启连续听写；仅在 [handsFree] 且已注入语音控制器时生效。
+  ///
+  /// 唤醒进入免手页时使用；用户显式从普通入口打开时保持关闭，避免未经
+  /// 同意就占用麦克风。
+  final bool autoStartVoice;
 
   /// 状态行是否显示物理键盘的快捷键说明（默认**不显示**）。
   ///
@@ -412,6 +426,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     widget.voiceActivation?.addListener(_onVoiceChanged);
     widget.commandIntent?.addListener(_onCommandIntent);
     _onVoiceChanged();
+    if (widget.handsFree && widget.autoStartVoice) {
+      // 首帧后开麦：initState 内开麦会让首帧渲染与采集启动互相等待。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _busy || _continuousActive) return;
+        if (widget.voiceActivation == null) return;
+        unawaited(_startContinuousMode());
+      });
+    }
     if ((widget.commandIntent?.pending ?? false)) {
       // 快捷入口可能比页面早到（冷启动、后台挂起后回前台）。放到首帧后执行：
       // `_startCommandMode` 会 setState，且在 initState 内开麦会让首帧渲染
@@ -1094,6 +1116,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
       if (response.topIntent == VoiceIntent.send) {
         return _applySend(request);
       }
+      // 用户明确要求取消：结束本次语音交互并保留草稿，不落回重说。
+      if (response.topIntent == VoiceIntent.cancel) {
+        return _applyCancel(request);
+      }
     }
     await _enterReentry(request, response);
   }
@@ -1207,6 +1233,25 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
     await _runDraftEdit(instruction: instruction);
     voice?.acknowledgeTranscript(voice.transcriptRevision);
     if (mounted) setState(() {});
+  }
+
+  /// 取消：结束连续采集，保留当前草稿；确认句不进入正文。
+  ///
+  /// 只有整句证据干净（非否定/条件/复合句）才会走到这里，见 [_applyDecision]。
+  /// 取消不是发送授权，也不撤销已有操作。
+  Future<void> _applyCancel(VoiceDecisionRequest request) async {
+    final session = _continuousSession;
+    final voice = widget.voiceActivation;
+    session.releaseStaged();
+    voice?.acknowledgeTranscript(voice.transcriptRevision);
+    _reentry.clear();
+    _rerecordPlan = null;
+    if (_continuousActive) {
+      session.stop();
+      await (voice?.stopContinuous() ?? Future<void>.value());
+    }
+    if (!mounted) return;
+    setState(() => _hint = const Hint('已取消本次语音输入，草稿已保留', HintKind.info));
   }
 
   /// 撤销：只回退最近一次仍可撤销的语音操作；撤销不了就如实提示。
@@ -2151,6 +2196,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
   /// - true（悬浮窗）：`mainAxisSize.min`，高度 = 内容高度；
   /// - false（全屏页面）：铺满视口，按钮行用 `Expanded` 贴底。
   Widget _buildCard(ColorScheme scheme, {required bool fitContent}) {
+    if (widget.handsFree) {
+      return _buildHandsFreeCard(scheme, fitContent: fitContent);
+    }
     return DecoratedBox(
       // 拖拽悬停时整窗高亮：让用户确认「松手就会加进来」。
       decoration: BoxDecoration(
@@ -2326,6 +2374,158 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage> {
         ),
       ),
     );
+  }
+
+  /// 免手布局：状态、草稿、反馈三块，字号放大，按钮只留必要兜底。
+  ///
+  /// 复用同一个 [_controller]、[_continuousSession] 与提交门控；这里只换呈现，
+  /// 不额外复制语音状态机。
+  Widget _buildHandsFreeCard(ColorScheme scheme, {required bool fitContent}) {
+    final textTheme = Theme.of(context).textTheme;
+    final voice = widget.voiceActivation;
+    final status = _handsFreeStatus(voice);
+    final hint = _hint;
+    final draft = TextField(
+      key: const ValueKey('overlay-input'),
+      controller: _controller,
+      focusNode: _focusNode,
+      autofocus: widget.autofocus,
+      enabled: !_busy && !_fillBusy,
+      minLines: fitContent ? 3 : null,
+      maxLines: fitContent ? 8 : null,
+      expands: !fitContent,
+      keyboardType: TextInputType.multiline,
+      style: textTheme.headlineMedium?.copyWith(height: 1.4),
+      textAlignVertical: TextAlignVertical.top,
+      decoration: const InputDecoration(
+        hintText: '说一句话，或直接在这里输入',
+        border: InputBorder.none,
+        isDense: true,
+      ),
+    );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(color: scheme.surface),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(SpbSpacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: fitContent ? MainAxisSize.min : MainAxisSize.max,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    _continuousActive ? Icons.graphic_eq : Icons.mic_none,
+                    size: 32,
+                    color: scheme.primary,
+                  ),
+                  const SizedBox(width: SpbSpacing.sm),
+                  Expanded(
+                    child: Text(
+                      status,
+                      key: const ValueKey('hands-free-status'),
+                      style: textTheme.titleLarge?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: SpbSpacing.md),
+              if (fitContent) draft else Expanded(child: draft),
+              if (hint != null) ...[
+                const SizedBox(height: SpbSpacing.sm),
+                Text(
+                  hint.text,
+                  key: const ValueKey('hands-free-feedback'),
+                  style: textTheme.titleMedium?.copyWith(
+                    color: switch (hint.kind) {
+                      HintKind.error => scheme.error,
+                      HintKind.warn => scheme.tertiary,
+                      HintKind.info => scheme.onSurfaceVariant,
+                    },
+                  ),
+                ),
+              ],
+              if (_continuousActive) ...[
+                const SizedBox(height: SpbSpacing.sm),
+                Text(
+                  '刚听到：${voice?.transcript ?? _continuousSession.staged?.text ?? ''}',
+                  key: const ValueKey('hands-free-heard'),
+                  style: textTheme.bodyLarge?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              const SizedBox(height: SpbSpacing.md),
+              Wrap(
+                spacing: SpbSpacing.md,
+                runSpacing: SpbSpacing.sm,
+                children: [
+                  OutlinedButton.icon(
+                    key: const ValueKey('overlay-continuous-voice'),
+                    onPressed: _busy || _fillBusy
+                        ? null
+                        : (_continuousActive
+                              ? () => _stopContinuousMode()
+                              : _startContinuousMode),
+                    icon: Icon(
+                      _continuousActive
+                          ? Icons.stop_circle_outlined
+                          : Icons.multitrack_audio,
+                    ),
+                    label: Text(_continuousActive ? '结束' : '开始听'),
+                  ),
+                  if (_continuousActive)
+                    OutlinedButton.icon(
+                      key: const ValueKey('overlay-continuous-pause'),
+                      onPressed: _toggleContinuousPause,
+                      icon: const Icon(Icons.pause_circle_outline),
+                      label: Text(
+                        _continuousSession.phase ==
+                                    ContinuousVoicePhase.paused ||
+                                (voice?.continuousIdle ?? false)
+                            ? '继续'
+                            : '暂停',
+                      ),
+                    ),
+                  FilledButton.icon(
+                    key: const ValueKey('overlay-submit'),
+                    onPressed: _canSubmit && !_hasOversizedAttachment
+                        ? _handleSubmit
+                        : null,
+                    icon: const Icon(Icons.send),
+                    label: const Text('发送'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 免手模式状态行：优先说明当前采集相位，其次才回落到提示。
+  String _handsFreeStatus(VoiceActivationController? voice) {
+    if (_busy) return '正在发送…';
+    if (_fillBusy) return '正在生成…';
+    if (_decideBusy) return '正在听懂这句话…';
+    if (_editBusy) return '正在修改草稿…';
+    if (_continuousActive) {
+      if (_continuousSession.phase == ContinuousVoicePhase.paused ||
+          (voice?.continuousIdle ?? false)) {
+        return '已暂停，点“继续”或说“继续”';
+      }
+      if (_continuousSession.isProcessing) return '正在处理上一句…';
+      return voice?.phase == VoiceActivationPhase.recording
+          ? '正在听，说完停一下'
+          : '正在听，可以直接说话';
+    }
+    if (voice?.phase == VoiceActivationPhase.transcribing) return '正在转写…';
+    return '免手模式：点“开始听”后直接说话';
   }
 
   Widget _buildSuffixIcon() {
