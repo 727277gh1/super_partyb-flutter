@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'support/hands_free_journey.dart';
+
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -54,6 +56,7 @@ class _Speech extends SpeechApi {
 }
 
 void main() {
+  registerHandsFreeJourneys();
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('后台/锁屏失效采集，回前台不恢复监听也不产生发送授权', () async {

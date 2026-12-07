@@ -237,6 +237,12 @@ Future<TestHarness> pumpApp(
   DesktopCapabilities? capabilities,
   VoiceActivationController? voiceActivation,
   VoiceDecisionApi? voiceDecisionApi,
+  VoiceDraftEditApi? voiceDraftEditApi,
+  ChatApi Function(Dio)? chatApiFactory,
+  MediaPlaybackFactory? mediaPlaybackFactory,
+  PcmAudioSource Function()? pcmAudioSource,
+  SpeechApi? speechApi,
+  Future<String> Function()? userId,
 
   /// 本地通知发送桩（issue #21）。默认 [NoopNotificationSink]。
   ///
@@ -409,6 +415,16 @@ Future<TestHarness> pumpApp(
         voiceActivationProvider.overrideWithValue(voiceActivation),
       if (voiceDecisionApi != null)
         voiceDecisionApiProvider.overrideWithValue(voiceDecisionApi),
+      if (voiceDraftEditApi != null)
+        voiceDraftEditApiProvider.overrideWithValue(voiceDraftEditApi),
+      if (chatApiFactory != null)
+        chatApiProvider.overrideWith((ref) => chatApiFactory(dio)),
+      if (mediaPlaybackFactory != null)
+        mediaPlaybackFactoryProvider.overrideWithValue(mediaPlaybackFactory),
+      if (pcmAudioSource != null)
+        pcmAudioSourceProvider.overrideWithValue(pcmAudioSource),
+      if (speechApi != null) speechApiProvider.overrideWithValue(speechApi),
+      if (userId != null) currentUserIdProvider.overrideWith((ref) => userId()),
       desktopCapabilitiesProvider.overrideWithValue(
         capabilities ?? const NoopDesktopCapabilities(),
       ),

@@ -16,6 +16,7 @@ import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 
 import 'support/desktop_harness.dart';
+import 'support/hands_free_journey.dart';
 
 class _Auth extends AuthStateNotifier {
   @override
@@ -116,6 +117,7 @@ class _NoDrop implements DragDropCapability {
 }
 
 void main() {
+  registerHandsFreeJourneys();
   test('桌面区分前台限制与麦克风租约：手动录音抢占结束连续会话', () async {
     final db = AppDatabase(NativeDatabase.memory());
     final preferences = PreferencesStore(db);

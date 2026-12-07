@@ -455,24 +455,31 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
           child: child ?? const SizedBox.shrink(),
         );
         if (voiceActivation != null) {
-          content = VoiceActivationIndicator(
-            controller: voiceActivation,
-            onOpen: () {
-              if (voiceActivation.phase == VoiceActivationPhase.enrolling ||
-                  voiceActivation.phase == VoiceActivationPhase.starting) {
-                if (_router
-                        .routerDelegate
-                        .currentConfiguration
-                        .last
-                        .matchedLocation !=
-                    SpbRoutes.settings) {
-                  unawaited(_router.push<void>(SpbRoutes.settings));
-                }
-              } else {
-                _openVoiceInput();
-              }
-            },
+          content = ListenableBuilder(
+            listenable: _router.routeInformationProvider,
             child: content,
+            builder: (context, page) => VoiceActivationIndicator(
+              showIndicator:
+                  _router.routeInformationProvider.value.uri.path !=
+                  SpbRoutes.handsFree,
+              controller: voiceActivation,
+              onOpen: () {
+                if (voiceActivation.phase == VoiceActivationPhase.enrolling ||
+                    voiceActivation.phase == VoiceActivationPhase.starting) {
+                  if (_router
+                          .routerDelegate
+                          .currentConfiguration
+                          .last
+                          .matchedLocation !=
+                      SpbRoutes.settings) {
+                    unawaited(_router.push<void>(SpbRoutes.settings));
+                  }
+                } else {
+                  _openVoiceInput();
+                }
+              },
+              child: page!,
+            ),
           );
         }
         return content;

@@ -216,6 +216,11 @@ Future<TestHarness> pumpApp(
   VoiceActivationController? voiceActivation,
   PcmAudioSource Function()? pcmAudioSource,
   VoiceDecisionApi? voiceDecisionApi,
+  VoiceDraftEditApi? voiceDraftEditApi,
+  ChatApi Function(Dio)? chatApiFactory,
+  MediaPlaybackFactory? mediaPlaybackFactory,
+  SpeechApi? speechApi,
+  Future<String> Function()? userId,
 }) async {
   final dio = createDio(baseUrl: 'https://api.test/pba');
   final adapter = DioAdapter(dio: dio);
@@ -301,6 +306,14 @@ Future<TestHarness> pumpApp(
         pcmAudioSourceProvider.overrideWithValue(pcmAudioSource),
       if (voiceDecisionApi != null)
         voiceDecisionApiProvider.overrideWithValue(voiceDecisionApi),
+      if (voiceDraftEditApi != null)
+        voiceDraftEditApiProvider.overrideWithValue(voiceDraftEditApi),
+      if (chatApiFactory != null)
+        chatApiProvider.overrideWith((ref) => chatApiFactory(dio)),
+      if (mediaPlaybackFactory != null)
+        mediaPlaybackFactoryProvider.overrideWithValue(mediaPlaybackFactory),
+      if (speechApi != null) speechApiProvider.overrideWithValue(speechApi),
+      if (userId != null) currentUserIdProvider.overrideWith((ref) => userId()),
       desktopCapabilitiesProvider.overrideWithValue(
         const NoopDesktopCapabilities(),
       ),

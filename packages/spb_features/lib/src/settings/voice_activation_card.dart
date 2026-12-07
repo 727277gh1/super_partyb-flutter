@@ -291,16 +291,21 @@ class VoiceActivationIndicator extends StatelessWidget {
     required this.controller,
     required this.onOpen,
     required this.child,
+    this.showIndicator = true,
   });
   final VoiceActivationController controller;
   final VoidCallback onOpen;
   final Widget child;
+
+  /// 免手页已有状态与停止控件，避免浮条遮住页面的关闭入口。
+  final bool showIndicator;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
       final visible =
+          showIndicator &&
           controller.phase != VoiceActivationPhase.off &&
           controller.phase != VoiceActivationPhase.paused;
       return Stack(

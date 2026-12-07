@@ -476,18 +476,25 @@ class _SpbDesktopAppState extends ConsumerState<SpbDesktopApp> {
           child: child,
         );
         if (voiceActivation != null) {
-          child = VoiceActivationIndicator(
-            controller: voiceActivation,
-            onOpen: () => unawaited(
-              ref
-                  .read(desktopCapabilitiesProvider)
-                  .showWindow(
-                    voiceActivation.phase == VoiceActivationPhase.enrolling
-                        ? WindowRole.settings
-                        : WindowRole.quickCapture,
-                  ),
-            ),
+          child = ListenableBuilder(
+            listenable: _router.routeInformationProvider,
             child: child,
+            builder: (context, page) => VoiceActivationIndicator(
+              showIndicator:
+                  _router.routeInformationProvider.value.uri.path !=
+                  SpbRoutes.handsFree,
+              controller: voiceActivation,
+              onOpen: () => unawaited(
+                ref
+                    .read(desktopCapabilitiesProvider)
+                    .showWindow(
+                      voiceActivation.phase == VoiceActivationPhase.enrolling
+                          ? WindowRole.settings
+                          : WindowRole.quickCapture,
+                    ),
+              ),
+              child: page!,
+            ),
           );
         }
         if (isWindows) {
