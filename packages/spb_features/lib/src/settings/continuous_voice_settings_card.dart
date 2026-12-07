@@ -12,11 +12,13 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
     required this.preferences,
     required this.onModeChanged,
     required this.onVoiceprintFilterChanged,
+    required this.onHandsFreeWakeEnabledChanged,
   });
 
   final VoiceSendPreferences preferences;
   final ValueChanged<VoiceSendMode> onModeChanged;
   final ValueChanged<bool> onVoiceprintFilterChanged;
+  final ValueChanged<bool> onHandsFreeWakeEnabledChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -80,6 +82,13 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
             onChanged: onVoiceprintFilterChanged,
             title: const Text('声纹过滤'),
             subtitle: const Text('证据未知或不匹配时拒绝自动发送，绝不伪造本人匹配'),
+          ),
+          SwitchListTile(
+            key: const ValueKey('hands-free-wake'),
+            value: preferences.handsFreeWakeEnabled,
+            onChanged: onHandsFreeWakeEnabledChanged,
+            title: const Text('唤醒后进入免手页'),
+            subtitle: const Text('大字显示状态与草稿，进入后自动开麦；关闭时仍用悬浮快速输入窗'),
           ),
           const SizedBox(height: SpbSpacing.sm),
         ],

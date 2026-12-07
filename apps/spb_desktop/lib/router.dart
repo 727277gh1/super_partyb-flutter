@@ -3269,6 +3269,9 @@ class _SettingsPage extends ConsumerWidget {
       onVoiceprintFilterChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setVoiceprintFilterEnabled(enabled),
+      onHandsFreeWakeChanged: (enabled) => ref
+          .read(voiceSendPreferencesProvider.notifier)
+          .setHandsFreeWakeEnabled(enabled),
       desktopInfo: DesktopIntegrationInfo(
         visible: ref.watch(desktopCapabilitiesProvider).isSupported,
         hotkeyLabel: HotkeyBinding.quickCapture.label,

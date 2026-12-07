@@ -230,6 +230,7 @@ class SettingsPage extends StatefulWidget {
     this.voiceSendPreferences = const VoiceSendPreferences(),
     this.onVoiceSendModeChanged,
     this.onVoiceprintFilterChanged,
+    this.onHandsFreeWakeChanged,
     this.runSync,
     this.scanDirtyFiles,
     this.uploadChanges,
@@ -279,6 +280,7 @@ class SettingsPage extends StatefulWidget {
   final VoiceSendPreferences voiceSendPreferences;
   final ValueChanged<VoiceSendMode>? onVoiceSendModeChanged;
   final ValueChanged<bool>? onVoiceprintFilterChanged;
+  final ValueChanged<bool>? onHandsFreeWakeChanged;
 
   final LoadSyncSettings loadSettings;
   final SaveSyncSettings saveSettings;
@@ -1958,13 +1960,16 @@ class _SettingsPageState extends State<SettingsPage>
                   controller: widget.voiceActivation!,
                 ),
                 if (widget.onVoiceSendModeChanged != null &&
-                    widget.onVoiceprintFilterChanged != null) ...[
+                    widget.onVoiceprintFilterChanged != null &&
+                    widget.onHandsFreeWakeChanged != null) ...[
                   const SizedBox(height: SpbSpacing.md),
                   ContinuousVoiceSettingsCard(
                     preferences: widget.voiceSendPreferences,
                     onModeChanged: widget.onVoiceSendModeChanged!,
                     onVoiceprintFilterChanged:
                         widget.onVoiceprintFilterChanged!,
+                    onHandsFreeWakeEnabledChanged:
+                        widget.onHandsFreeWakeChanged!,
                   ),
                 ],
               ],

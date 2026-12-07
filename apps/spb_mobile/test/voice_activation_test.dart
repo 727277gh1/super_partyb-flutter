@@ -77,6 +77,23 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('开启免手落点后唤醒打开 /hands-free；转写仍回填同一草稿', (tester) async {
+    createVoice();
+    final harness = await pumpApp(tester, voiceActivation: voice);
+    await harness.container
+        .read(voiceSendPreferencesProvider.notifier)
+        .setHandsFreeWakeEnabled(true);
+    harness.container.read(voiceWakeRequestProvider.notifier).request();
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.handsFree,
+    );
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(find.textContaining('正在听'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('唤醒打开输入页，转写只回填草稿；重复唤醒不叠加页面', (tester) async {
     createVoice();
     final harness = await pumpApp(tester, voiceActivation: voice);

@@ -7,6 +7,7 @@ void main() {
   testWidgets('模式选择保存偏好但不等于发送授权', (tester) async {
     VoiceSendMode? mode;
     bool? voiceprint;
+    bool? handsFreeWake;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -14,6 +15,7 @@ void main() {
             preferences: const VoiceSendPreferences(),
             onModeChanged: (value) => mode = value,
             onVoiceprintFilterChanged: (value) => voiceprint = value,
+            onHandsFreeWakeEnabledChanged: (value) => handsFreeWake = value,
           ),
         ),
       ),
@@ -29,6 +31,8 @@ void main() {
     expect(mode, VoiceSendMode.naturalLanguageShadow);
     await tester.tap(find.byKey(const ValueKey('voiceprint-filter')));
     expect(voiceprint, isTrue);
+    await tester.tap(find.byKey(const ValueKey('hands-free-wake')));
+    expect(handsFreeWake, isTrue);
   });
 
   test('默认关闭；shadow 模式不产生自动发送资格', () {
@@ -62,5 +66,10 @@ void main() {
       VoiceSendPreferences.fromStored(mode: 'garbage').mode,
       VoiceSendMode.off,
     );
+    expect(
+      voiceHandsFreeWakePreferenceKey('user-a'),
+      isNot(voiceHandsFreeWakePreferenceKey('user-b')),
+    );
+    expect(const VoiceSendPreferences().handsFreeWakeEnabled, isFalse);
   });
 }

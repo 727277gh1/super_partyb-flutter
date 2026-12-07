@@ -70,6 +70,7 @@ class DesktopIntegration {
     this.onSyncNow,
     this.onOpenSyncDirectory,
     this.isSyncConfigured,
+    this.handsFreeWakeEnabled,
   }) : _capabilities = capabilities,
        _router = router;
 
@@ -81,6 +82,9 @@ class DesktopIntegration {
 
   /// 托盘「打开同步目录」的动作（通常是 `revealPath`）。null 时该项禁用。
   final Future<void> Function()? onOpenSyncDirectory;
+
+  /// 唤醒后是否进入免手大字页；每次导航时现读，偏好改动立即生效。
+  final bool Function()? handsFreeWakeEnabled;
 
   /// 是否已配置同步目录。
   ///
@@ -190,10 +194,14 @@ class DesktopIntegration {
   /// 一看，窗口被别的程序遮住了。故显示悬浮窗要额外把窗口切成悬浮形态
   /// （见 [OverlayWindowController]）。设置窗没有这个需求（它就是普通页面）。
   Future<void> _navigateToRole(WindowRole role) async {
+    final handsFree =
+        role == WindowRole.quickCapture &&
+        (handsFreeWakeEnabled?.call() ?? false);
     final target = switch (role) {
       WindowRole.main => SpbRoutes.home,
       WindowRole.settings => SpbRoutes.settings,
-      WindowRole.quickCapture => SpbRoutes.overlay,
+      WindowRole.quickCapture =>
+        handsFree ? SpbRoutes.handsFree : SpbRoutes.overlay,
     };
 
     // 已在目标路由时跳过：`go` 到同一路径会重建页面，清掉用户正在编辑的
@@ -205,7 +213,7 @@ class DesktopIntegration {
 
     // 切换前先处理窗口形态：进入悬浮模式要在**导航前**完成，否则会先看到
     // 全尺寸的主窗口闪一下再缩成悬浮窗。
-    if (role == WindowRole.quickCapture) {
+    if (role == WindowRole.quickCapture && !handsFree) {
       await _enterOverlayWindow();
     } else {
       // 从悬浮窗切到其他页面：还原窗口（否则设置页会挤在 720 宽的小窗里）。
@@ -227,7 +235,7 @@ class DesktopIntegration {
 
     // 显示放在导航**之后**：这样用户看到的第一帧就是悬浮页本身，而不是
     // 「主界面被压成小窗」的中间态（见 [_revealOverlayWindow]）。
-    if (role == WindowRole.quickCapture) {
+    if (role == WindowRole.quickCapture && !handsFree) {
       await _revealOverlayWindow();
     }
   }

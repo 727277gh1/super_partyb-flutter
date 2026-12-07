@@ -420,10 +420,16 @@ class VoiceSendPreferences {
   const VoiceSendPreferences({
     this.mode = VoiceSendMode.off,
     this.voiceprintFilterEnabled = false,
+    this.handsFreeWakeEnabled = false,
   });
 
   final VoiceSendMode mode;
   final bool voiceprintFilterEnabled;
+
+  /// 唤醒后进入免手大字页（而不是悬浮快速输入窗）。默认关闭。
+  ///
+  /// 只影响落点，不改变语音会话、决策、改写或发送门控。
+  final bool handsFreeWakeEnabled;
 
   /// 只有严格确认模式才产生自动发送资格；模式选择本身不授权任何一次发送。
   VoiceSendSettings toSettings({
@@ -438,18 +444,22 @@ class VoiceSendPreferences {
   VoiceSendPreferences copyWith({
     VoiceSendMode? mode,
     bool? voiceprintFilterEnabled,
+    bool? handsFreeWakeEnabled,
   }) => VoiceSendPreferences(
     mode: mode ?? this.mode,
     voiceprintFilterEnabled:
         voiceprintFilterEnabled ?? this.voiceprintFilterEnabled,
+    handsFreeWakeEnabled: handsFreeWakeEnabled ?? this.handsFreeWakeEnabled,
   );
 
   factory VoiceSendPreferences.fromStored({
     String? mode,
     bool voiceprintFilterEnabled = false,
+    bool handsFreeWakeEnabled = false,
   }) => VoiceSendPreferences(
     mode: parseVoiceSendMode(mode),
     voiceprintFilterEnabled: voiceprintFilterEnabled,
+    handsFreeWakeEnabled: handsFreeWakeEnabled,
   );
 }
 
@@ -459,6 +469,10 @@ String voiceSendModePreferenceKey(String accountId) =>
 
 String voiceSendVoiceprintPreferenceKey(String accountId) =>
     'voice.voiceprint_filter.v1.$accountId';
+
+/// 免手页落点偏好同样按账号隔离。
+String voiceHandsFreeWakePreferenceKey(String accountId) =>
+    'voice.hands_free_wake.v1.$accountId';
 
 VoiceSendMode parseVoiceSendMode(String? raw) {
   for (final mode in VoiceSendMode.values) {

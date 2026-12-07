@@ -243,6 +243,7 @@ GoRouter _testRouter({String initialLocation = SpbRoutes.home}) {
       // 一条 stub；导航是否落到同步标签靠断言 query 参数。
       GoRoute(path: SpbRoutes.settings, builder: (_, _) => stub('settings')),
       GoRoute(path: SpbRoutes.overlay, builder: (_, _) => stub('overlay')),
+      GoRoute(path: SpbRoutes.handsFree, builder: (_, _) => stub('handsFree')),
     ],
   );
 }
@@ -444,6 +445,25 @@ void main() {
 
       expect(router.state.uri.path, SpbRoutes.overlay);
       expect(find.text('overlay'), findsOneWidget);
+    });
+
+    testWidgets('偏好开启时 quickCapture → /hands-free，且不进入悬浮窗', (tester) async {
+      final caps = _WiringCapabilities();
+      final router = _testRouter();
+      addTearDown(router.dispose);
+      DesktopIntegration(
+        capabilities: caps,
+        router: router,
+        handsFreeWakeEnabled: () => true,
+      ).attach();
+
+      await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+      caps.showCallback!(WindowRole.quickCapture);
+      await tester.pumpAndSettle();
+
+      expect(router.state.uri.path, SpbRoutes.handsFree);
+      expect(find.text('handsFree'), findsOneWidget);
+      expect(caps.enteredSpecs, isEmpty);
     });
 
     testWidgets('settings → /settings', (tester) async {

@@ -1083,6 +1083,9 @@ class _SettingsTab extends ConsumerWidget {
       onVoiceprintFilterChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setVoiceprintFilterEnabled(enabled),
+      onHandsFreeWakeChanged: (enabled) => ref
+          .read(voiceSendPreferencesProvider.notifier)
+          .setHandsFreeWakeEnabled(enabled),
       loadNotifications: ref.watch(loadNotificationSubscriptionsProvider),
       saveNotifications: ref.watch(saveNotificationSubscriptionsProvider),
       // 外观：选中即保存（不走 draft，见 SaveThemeMode 的说明）。

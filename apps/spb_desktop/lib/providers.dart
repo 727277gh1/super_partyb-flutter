@@ -1751,6 +1751,10 @@ class VoiceSendPreferencesNotifier extends AsyncNotifier<VoiceSendPreferences> {
         voiceSendVoiceprintPreferenceKey(userId),
         defaultValue: false,
       ),
+      handsFreeWakeEnabled: await store.getBool(
+        voiceHandsFreeWakePreferenceKey(userId),
+        defaultValue: false,
+      ),
     );
   }
 
@@ -1764,6 +1768,12 @@ class VoiceSendPreferencesNotifier extends AsyncNotifier<VoiceSendPreferences> {
     final current = state.value ?? const VoiceSendPreferences();
     state = AsyncData(current.copyWith(voiceprintFilterEnabled: enabled));
     await _persist(userIdKey: voiceSendVoiceprintPreferenceKey, value: enabled);
+  }
+
+  Future<void> setHandsFreeWakeEnabled(bool enabled) async {
+    final current = state.value ?? const VoiceSendPreferences();
+    state = AsyncData(current.copyWith(handsFreeWakeEnabled: enabled));
+    await _persist(userIdKey: voiceHandsFreeWakePreferenceKey, value: enabled);
   }
 
   Future<void> _persist({

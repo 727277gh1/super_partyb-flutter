@@ -353,13 +353,18 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
       ref.read(voiceCommandRequestProvider.notifier).consume();
       ref.read(voiceCommandIntentProvider).request();
     }
-    if (_router.routerDelegate.currentConfiguration.last.matchedLocation ==
-        SpbRoutes.overlay) {
+    final handsFree =
+        ref.read(voiceSendPreferencesProvider).value?.handsFreeWakeEnabled ??
+        false;
+    final target = handsFree ? SpbRoutes.handsFree : SpbRoutes.overlay;
+    final current =
+        _router.routerDelegate.currentConfiguration.last.matchedLocation;
+    if (current == SpbRoutes.overlay || current == SpbRoutes.handsFree) {
       // 已经在输入页：不叠第二个页面，意图已投递，页面会直接再录一条。
       return true;
     }
     // push 保留原页面与表单，输入页关闭后回到唤醒前的位置。
-    unawaited(_router.push<void>(SpbRoutes.overlay));
+    unawaited(_router.push<void>(target));
     return true;
   }
 
