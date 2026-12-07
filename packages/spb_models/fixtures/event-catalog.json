@@ -271,6 +271,42 @@
       "actions": []
     },
     {
+      "type": "autonomy_delivered",
+      "form": "durable",
+      "category": "event",
+      "timeline": false,
+      "persist": true,
+      "broadcast": false,
+      "diagnostics_exempt": false,
+      "retention": "permanent",
+      "log": null,
+      "envelope": [
+        "group_id",
+        "turn_id",
+        "request_id"
+      ],
+      "required": [
+        "work_kind",
+        "target_key",
+        "status",
+        "has_reply"
+      ],
+      "optional": [
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "model",
+        "reply_chars"
+      ],
+      "producer": [
+        "internal/workers/autonomydelivery/recorder.go:OnTurnEnd"
+      ],
+      "consumers": [
+        "debug"
+      ],
+      "actions": []
+    },
+    {
       "type": "confirmation_expired",
       "form": "durable",
       "category": "confirmation",
@@ -1316,6 +1352,34 @@
       ],
       "consumers": [
         "debug"
+      ],
+      "actions": []
+    },
+    {
+      "type": "local_capability_available",
+      "form": "durable",
+      "category": "event",
+      "timeline": false,
+      "persist": true,
+      "broadcast": true,
+      "diagnostics_exempt": false,
+      "retention": "permanent",
+      "log": null,
+      "envelope": [
+        "group_id",
+        "turn_id",
+        "request_id"
+      ],
+      "required": [
+        "callId",
+        "deviceId"
+      ],
+      "optional": [],
+      "producer": [
+        "internal/repo/sqlite/local_capability_calls.go:CreateLocalCapabilityCall"
+      ],
+      "consumers": [
+        "flutter"
       ],
       "actions": []
     },

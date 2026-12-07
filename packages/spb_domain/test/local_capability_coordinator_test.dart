@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:dio/dio.dart';
 
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
@@ -205,6 +208,8 @@ class _MemoryProtocol implements LocalCapabilityDeviceProtocol {
   bool failNextReceipt = false;
   bool unauthorizedOnClaim = false;
   int receiptCount = 0;
+  int claimRequests = 0;
+  Future<void> Function()? beforeClaim;
 
   LocalCapabilityDeviceCall _withState(
     LocalCapabilityCallState state, {
@@ -231,6 +236,8 @@ class _MemoryProtocol implements LocalCapabilityDeviceProtocol {
     required LocalCapabilityDeviceIdentity identity,
     int limit = 5,
   }) async {
+    claimRequests++;
+    await beforeClaim?.call();
     if (unauthorizedOnClaim) throw const AuthError('设备凭据已撤销', statusCode: 401);
     final calls = List<LocalCapabilityDeviceCall>.of(claimed);
     claimed.clear();
@@ -327,17 +334,338 @@ LocalCapabilityCoordinator _coordinator({
   required _MemoryLedger ledger,
   required _MemoryRevoker revoker,
   required LocalCapabilityExecutor executor,
+  SseClient? sse,
+  Future<void> Function(LocalCapabilityDeviceCall)? onCommandAvailable,
+  Duration pollInterval = const Duration(hours: 1),
 }) => LocalCapabilityCoordinator(
   api: protocol,
   identities: identities,
   ledger: ledger,
   executor: executor,
   authorizationRevoker: revoker,
-  pollInterval: const Duration(hours: 1),
-  onCommandAvailable: (_) async {},
+  pollInterval: pollInterval,
+  onCommandAvailable: onCommandAvailable ?? (_) async {},
+  sse: sse,
 );
 
+class _FakeSse extends SseClient {
+  _FakeSse() : super(dio: Dio(), baseUrl: 'https://fake.invalid');
+  final events = StreamController<SseFrame>.broadcast();
+  final connections = StreamController<SseState>.broadcast();
+  @override
+  Stream<SseFrame> get frames => events.stream;
+  @override
+  Stream<SseState> get states => connections.stream;
+  @override
+  Future<void> dispose() async {
+    await events.close();
+    await connections.close();
+    await super.dispose();
+  }
+}
+
+SseFrame _available({String? userId, String? deviceId, String? callId}) =>
+    SseFrame(
+      event: EventTypes.localCapabilityAvailable,
+      id: 'availability-event',
+      data: jsonEncode({
+        'eventId': 'availability-event',
+        'eventType': EventTypes.localCapabilityAvailable,
+        'userId': userId ?? _identity.userId,
+        'groupId': 'another-group',
+        'turnId': 't1',
+        'payload': {
+          'deviceId': deviceId ?? _identity.deviceId,
+          'callId': callId ?? 'call1',
+        },
+      }),
+    );
+
+LocalCapabilityExecutor _executor({Future<bool> Function(Uri)? openUrl}) =>
+    LocalCapabilityExecutor(
+      policy: const LocalCapabilityPolicy(
+        grants: LocalCapabilityGrants({LocalCapability.systemOpenUrl}),
+      ),
+      openUrl: openUrl ?? (_) async => true,
+      openSettings: () async {},
+      openSearch: (_) async {},
+      currentUserId: _identity.userId,
+      currentDeviceId: _identity.deviceId,
+    );
+
 void main() {
+  test('SSE 立即领取目标设备调用，跨 group 唤起但不自动执行', () async {
+    final protocol = _MemoryProtocol(_claimedCall(DateTime.now().toUtc()));
+    final sse = _FakeSse();
+    final shown = Completer<void>();
+    var opened = 0;
+    final coordinator = _coordinator(
+      protocol: protocol,
+      identities: _MemoryIdentityStore(),
+      ledger: _MemoryLedger(),
+      revoker: _MemoryRevoker(),
+      sse: sse,
+      executor: _executor(
+        openUrl: (_) async {
+          opened++;
+          return true;
+        },
+      ),
+      onCommandAvailable: (_) async {
+        shown.complete();
+      },
+    );
+    addTearDown(() async {
+      await coordinator.dispose();
+      await sse.dispose();
+    });
+    await coordinator.start(_identity);
+    final initial = protocol.claimRequests;
+    sse.events.add(_available(userId: 'other-user'));
+    sse.events.add(_available(deviceId: 'other-device'));
+    sse.events.add(
+      const SseFrame(
+        event: EventTypes.localCapabilityAvailable,
+        id: null,
+        data: '{}',
+      ),
+    );
+    sse.events.add(
+      const SseFrame(event: EventTypes.message, id: null, data: '{}'),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(protocol.claimRequests, initial);
+    protocol.claimed.add(protocol.call);
+    sse.events.add(_available());
+    await shown.future.timeout(const Duration(seconds: 1));
+    expect(protocol.claimRequests, greaterThan(initial));
+    expect(opened, 0);
+    await coordinator.accept(protocol.call.id);
+    expect(opened, 1);
+    sse.events.add(_available());
+    await Future<void>.delayed(Duration.zero);
+    expect(opened, 1, reason: '事件重放只唤起查询，不能重放副作用');
+  });
+
+  test('SSE 暂停后不领取，恢复和重连均立即补查', () async {
+    final protocol = _MemoryProtocol(_claimedCall(DateTime.now().toUtc()));
+    final sse = _FakeSse();
+    final coordinator = _coordinator(
+      protocol: protocol,
+      identities: _MemoryIdentityStore(),
+      ledger: _MemoryLedger(),
+      revoker: _MemoryRevoker(),
+      executor: _executor(),
+      sse: sse,
+    );
+    addTearDown(() async {
+      await coordinator.dispose();
+      await sse.dispose();
+    });
+    await coordinator.start(_identity);
+    await coordinator.pause();
+    final paused = protocol.claimRequests;
+    sse.events.add(_available());
+    sse.connections.add(SseState.connected);
+    await Future<void>.delayed(Duration.zero);
+    expect(protocol.claimRequests, paused);
+    await coordinator.start(_identity);
+    expect(protocol.claimRequests, paused + 1);
+    final reconnected = Completer<void>();
+    protocol.beforeClaim = () async {
+      reconnected.complete();
+    };
+    sse.connections.add(SseState.connected);
+    await reconnected.future.timeout(const Duration(seconds: 1));
+    expect(protocol.claimRequests, paused + 2);
+  });
+
+  test('领取中的 SSE 突发通知合并为后续一次检查，不丢唤起', () async {
+    final protocol = _MemoryProtocol(_claimedCall(DateTime.now().toUtc()));
+    final sse = _FakeSse();
+    final blocked = Completer<void>();
+    final entered = Completer<void>();
+    protocol.beforeClaim = () async {
+      if (!entered.isCompleted) {
+        entered.complete();
+        await blocked.future;
+      }
+    };
+    final coordinator = _coordinator(
+      protocol: protocol,
+      identities: _MemoryIdentityStore(),
+      ledger: _MemoryLedger(),
+      revoker: _MemoryRevoker(),
+      executor: _executor(),
+      sse: sse,
+    );
+    addTearDown(() async {
+      await coordinator.dispose();
+      await sse.dispose();
+    });
+    final starting = coordinator.start(_identity);
+    await entered.future;
+    for (var i = 0; i < 10; i++) {
+      sse.events.add(_available());
+    }
+    await Future<void>.delayed(Duration.zero);
+    expect(protocol.claimRequests, 1);
+    blocked.complete();
+    await starting;
+    expect(protocol.claimRequests, 2);
+  });
+
+  test('等待确认不阻塞 SSE，重连和恢复不会叠加同一调用弹窗', () async {
+    final protocol = _MemoryProtocol(_claimedCall(DateTime.now().toUtc()));
+    protocol.claimed.add(protocol.call);
+    final sse = _FakeSse();
+    final shown = Completer<void>();
+    final dismiss = Completer<void>();
+    var prompts = 0;
+    final coordinator = _coordinator(
+      protocol: protocol,
+      identities: _MemoryIdentityStore(),
+      ledger: _MemoryLedger(),
+      revoker: _MemoryRevoker(),
+      executor: _executor(),
+      sse: sse,
+      onCommandAvailable: (_) async {
+        prompts++;
+        shown.complete();
+        await dismiss.future;
+      },
+    );
+    addTearDown(() async {
+      if (!dismiss.isCompleted) dismiss.complete();
+      await coordinator.dispose();
+      await sse.dispose();
+    });
+    await coordinator.start(_identity).timeout(const Duration(seconds: 1));
+    await shown.future;
+    await coordinator.pause();
+    await coordinator.start(_identity).timeout(const Duration(seconds: 1));
+    sse.events.add(_available());
+    await Future<void>.delayed(Duration.zero);
+    expect(prompts, 1);
+    // 撤销不再等待 dialog；迟到的确认由 runtime generation 校验拒绝。
+    await coordinator.stopAndRevoke().timeout(const Duration(seconds: 1));
+    expect(coordinator.isActive, isFalse);
+    dismiss.complete();
+  });
+
+  test('SSE 重连补传失败回执，不重新执行 handler', () async {
+    final protocol = _MemoryProtocol(_claimedCall(DateTime.now().toUtc()));
+    protocol.claimed.add(protocol.call);
+    protocol.failNextReceipt = true;
+    final sse = _FakeSse();
+    var opened = 0;
+    final ledger = _MemoryLedger();
+    final coordinator = _coordinator(
+      protocol: protocol,
+      identities: _MemoryIdentityStore(),
+      ledger: ledger,
+      revoker: _MemoryRevoker(),
+      executor: _executor(
+        openUrl: (_) async {
+          opened++;
+          return true;
+        },
+      ),
+      sse: sse,
+    );
+    addTearDown(() async {
+      await coordinator.dispose();
+      await sse.dispose();
+    });
+    await coordinator.start(_identity);
+    await Future<void>.delayed(Duration.zero);
+    await coordinator.accept(protocol.call.id);
+    expect(protocol.receiptCount, 1);
+    sse.connections.add(SseState.connected);
+    await Future<void>.delayed(Duration.zero);
+    expect(protocol.receiptCount, 2);
+    expect(opened, 1);
+    expect(
+      (await ledger.get(
+        _identity.userId,
+        _identity.deviceId,
+        protocol.call.id,
+      ))!.receiptUploaded,
+      isTrue,
+    );
+  });
+  test('SSE 错误不会成为未处理异常，漏通知时定时检查仍能领取', () async {
+    final protocol = _MemoryProtocol(_claimedCall(DateTime.now().toUtc()));
+    final sse = _FakeSse();
+    final shown = Completer<void>();
+    final coordinator = _coordinator(
+      protocol: protocol,
+      identities: _MemoryIdentityStore(),
+      ledger: _MemoryLedger(),
+      revoker: _MemoryRevoker(),
+      executor: _executor(),
+      sse: sse,
+      pollInterval: const Duration(milliseconds: 20),
+      onCommandAvailable: (_) async {
+        if (!shown.isCompleted) shown.complete();
+      },
+    );
+    addTearDown(() async {
+      await coordinator.dispose();
+      await sse.dispose();
+    });
+    await coordinator.start(_identity);
+    sse.events.addError(const NetworkError('test disconnected'));
+    protocol.claimed.add(protocol.call);
+    await shown.future.timeout(const Duration(seconds: 1));
+    expect(protocol.claimRequests, greaterThanOrEqualTo(2));
+  });
+
+  test('handler 在途时收到 SSE 不会被误判成崩溃 unknown', () async {
+    final protocol = _MemoryProtocol(_claimedCall(DateTime.now().toUtc()));
+    protocol.claimed.add(protocol.call);
+    final sse = _FakeSse();
+    final entered = Completer<void>();
+    final completed = Completer<bool>();
+    final ledger = _MemoryLedger();
+    final coordinator = _coordinator(
+      protocol: protocol,
+      identities: _MemoryIdentityStore(),
+      ledger: ledger,
+      revoker: _MemoryRevoker(),
+      sse: sse,
+      executor: _executor(
+        openUrl: (_) {
+          entered.complete();
+          return completed.future;
+        },
+      ),
+    );
+    addTearDown(() async {
+      if (!completed.isCompleted) completed.complete(true);
+      await coordinator.dispose();
+      await sse.dispose();
+    });
+    await coordinator.start(_identity);
+    await Future<void>.delayed(Duration.zero);
+    final accepting = coordinator.accept(protocol.call.id);
+    await entered.future;
+    sse.events.add(_available());
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      (await ledger.get(
+        _identity.userId,
+        _identity.deviceId,
+        protocol.call.id,
+      ))!.state,
+      'executing',
+    );
+    expect(protocol.receiptCount, 0);
+    completed.complete(true);
+    expect((await accepting)!.status, LocalCapabilityStatus.done);
+    expect(protocol.receiptCount, 1);
+  });
+
   test('迟到回执重连后补传，已执行的动作不再次运行', () async {
     final now = DateTime.now().toUtc();
     final call = _claimedCall(now);
@@ -460,6 +788,7 @@ void main() {
     );
 
     await coordinator.start(_identity);
+    await Future<void>.delayed(Duration.zero);
     expect(shownCallId, call.id);
     expect(opened, 0, reason: '领取本身不能绕过逐次用户确认');
     final result = await coordinator.accept(call.id);

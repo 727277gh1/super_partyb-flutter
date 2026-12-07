@@ -105,6 +105,10 @@ class EventTypes {
   static const ttsFailed = 'tts_failed';
   static const retryScheduled = 'retry_scheduled';
   static const followUpSuggested = 'follow_up_suggested';
+
+  /// 已持久化的设备调用可领取；payload 仅含 callId/deviceId，不含动作参数。
+  /// 由本地能力协调器订阅原始用户 SSE，不受当前聚焦 group 过滤。
+  static const localCapabilityAvailable = 'local_capability_available';
   static const queueState = 'queue_state';
 
   /// 用户对「这条消息归属哪个对话」的人工反馈（正确/错误）。
@@ -287,6 +291,7 @@ class EventTypes {
   /// 新增事件时同步加进来；[ChatEvent.isKnown] 依赖它区分「服务端发了新事件」
   /// 与「契约漂移导致解析失败」。
   static const Set<String> all = {
+    localCapabilityAvailable,
     visualizationPublished,
     tokenUsage,
     start,
@@ -459,6 +464,8 @@ class EventTypes {
   /// 打标、本仓也没有分支」时区分「新增的控制事件」与「新增的时间线事件」。
   /// 两者都要看，任一说「不渲染」就不渲染。
   static const Set<String> diagnosticOnly = {
+    // 服务端工作账本：只持久化、不广播；同步事件目录时显式登记。
+    'autonomy_delivered',
     'executor_fallback',
     'executor_startup',
     'retry_push_done',

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
@@ -21,13 +22,15 @@ class LocalCapabilityCoordinator {
     required LocalCapabilityAuthorizationRevoker authorizationRevoker,
     required Future<void> Function(LocalCapabilityDeviceCall call)
     onCommandAvailable,
-    Duration pollInterval = const Duration(seconds: 5),
+    SseClient? sse,
+    Duration pollInterval = const Duration(seconds: 30),
   }) : _api = api,
        _identities = identities,
        _ledger = ledger,
        _executor = executor,
        _authorizationRevoker = authorizationRevoker,
        _onCommandAvailable = onCommandAvailable,
+       _sse = sse,
        _pollInterval = pollInterval {
     if (pollInterval <= Duration.zero) {
       throw ArgumentError.value(pollInterval, 'pollInterval');
@@ -42,6 +45,14 @@ class LocalCapabilityCoordinator {
   final Future<void> Function(LocalCapabilityDeviceCall call)?
   _onCommandAvailable;
   final Duration _pollInterval;
+  final SseClient? _sse;
+  StreamSubscription<SseFrame>? _frameSubscription;
+  StreamSubscription<SseState>? _stateSubscription;
+  Future<void> _promptQueue = Future<void>.value();
+  final Set<String> _pendingPrompts = {};
+  final Set<String> _executingCalls = {};
+  bool _active = false;
+  bool _pollAgain = false;
 
   LocalCapabilityDeviceIdentity? _identity;
   Timer? _timer;
@@ -52,6 +63,8 @@ class LocalCapabilityCoordinator {
 
   LocalCapabilityDeviceIdentity? get identity => _identity;
   bool get isPolling => _timer != null || _polling;
+  int get sessionGeneration => _generation;
+  bool get isActive => _active && !_disposed;
 
   /// 仅在应用前台调用；身份切换会先停旧请求并撤销旧账号的设备凭据与授权。
   Future<void> start(LocalCapabilityDeviceIdentity identity) async {
@@ -69,9 +82,19 @@ class LocalCapabilityCoordinator {
     if (_disposed || request != _startSerial) return;
     final generation = ++_generation;
     _identity = identity;
+    _active = true;
+    _frameSubscription = _sse?.frames.listen(
+      _onFrame,
+      onError: (Object error) {
+        SpbLog.info('本地能力 SSE 暂时断开，等待重连或恢复检查', {
+          'error_type': error.runtimeType.toString(),
+        });
+      },
+    );
+    _stateSubscription = _sse?.states.listen((state) {
+      if (state == SseState.connected && isActive) unawaited(pollOnce());
+    });
     await _identities.save(identity);
-    if (!_isCurrent(identity, generation)) return;
-    await recoverPending();
     if (!_isCurrent(identity, generation)) return;
     await pollOnce();
     if (!_isCurrent(identity, generation)) return;
@@ -89,11 +112,14 @@ class LocalCapabilityCoordinator {
 
   /// 前后台切换可暂停轮询但保留身份、授权与账本；不在后台承诺唤醒。
   Future<void> pause() async {
+    _active = false;
     _startSerial++;
     _generation++;
     _timer?.cancel();
     _timer = null;
     _polling = false;
+    _pollAgain = false;
+    await _cancelSseSubscriptions();
   }
 
   /// 登出、session 失效或用户主动撤销时清掉安全凭据并关闭本地授权。
@@ -107,16 +133,26 @@ class LocalCapabilityCoordinator {
 
   Future<void> pollOnce() async {
     final identity = _identity;
-    if (identity == null || _polling || _disposed) return;
+    if (identity == null || !isActive) return;
+    if (_polling) {
+      // 事件可能在领取响应到达前出现：合并成一次后续检查，不丢唤起信号。
+      _pollAgain = true;
+      return;
+    }
     _polling = true;
     final generation = _generation;
     try {
-      final calls = await _api.claim(identity: identity);
-      if (!_isCurrent(identity, generation)) return;
-      for (final call in calls) {
+      do {
+        _pollAgain = false;
+        await recoverPending();
         if (!_isCurrent(identity, generation)) return;
-        await _acceptClaim(identity, call, generation);
-      }
+        final calls = await _api.claim(identity: identity);
+        if (!_isCurrent(identity, generation)) return;
+        for (final call in calls) {
+          if (!_isCurrent(identity, generation)) return;
+          await _acceptClaim(identity, call, generation);
+        }
+      } while (_pollAgain && _isCurrent(identity, generation));
     } on AuthError catch (error) {
       if (error.isUnauthorized || error.isForbidden) {
         await _invalidateSession(identity, generation);
@@ -256,6 +292,11 @@ class LocalCapabilityCoordinator {
     );
     for (final entry in entries) {
       if (!_isCurrent(identity, generation)) return;
+      // 本进程仍在等待确认或执行，不能被并行的 SSE 检查误判为崩溃恢复。
+      if (_pendingPrompts.contains(entry.callId) ||
+          _executingCalls.contains(entry.callId)) {
+        continue;
+      }
       try {
         final call = await _api.recover(
           identity: identity,
@@ -310,7 +351,7 @@ class LocalCapabilityCoordinator {
         leaseExpiresAt: leaseExpiry,
       );
       if (_isCurrent(identity, generation) && entry.state == 'claimed') {
-        await _onCommandAvailable?.call(call);
+        _notifyCommand(identity, call, generation);
       }
     } on LocalCapabilityPayloadConflict {
       if (!_isCurrent(identity, generation)) return;
@@ -452,7 +493,7 @@ class LocalCapabilityCoordinator {
         leaseExpiresAt: leaseExpiry,
       );
       if (_isCurrent(identity, generation) && updated.state == 'claimed') {
-        await _onCommandAvailable?.call(call);
+        _notifyCommand(identity, call, generation);
       }
     }
   }
@@ -471,12 +512,17 @@ class LocalCapabilityCoordinator {
       leaseId,
     );
     if (!started || !_isCurrent(identity, generation)) return null;
-    final result = await _executor.execute(command);
-    await _ledger.settle(command, leaseId, result);
-    if (_isCurrent(identity, generation)) {
-      await _sendReceipt(identity, command.id, leaseId, result, generation);
+    _executingCalls.add(command.id);
+    try {
+      final result = await _executor.execute(command);
+      await _ledger.settle(command, leaseId, result);
+      if (_isCurrent(identity, generation)) {
+        await _sendReceipt(identity, command.id, leaseId, result, generation);
+      }
+      return result;
+    } finally {
+      _executingCalls.remove(command.id);
     }
-    return result;
   }
 
   Future<bool> _sendReceipt(
@@ -553,21 +599,84 @@ class LocalCapabilityCoordinator {
   }) async {
     if (invalidateStarts) _startSerial++;
     final previous = _identity;
+    _active = false;
     _generation++;
     _timer?.cancel();
     _timer = null;
     _identity = null;
     _polling = false;
+    _pollAgain = false;
+    await _cancelSseSubscriptions();
     if (!revokePrevious || previous == null) return;
     await _identities.clearForUser(previous.userId);
     await _authorizationRevoker.revokeAllForUser(previous.userId);
   }
 
   bool _isCurrent(LocalCapabilityDeviceIdentity identity, int generation) =>
-      !_disposed &&
+      isActive &&
       generation == _generation &&
       _identity?.userId == identity.userId &&
       _identity?.deviceId == identity.deviceId;
+
+  void _onFrame(SseFrame frame) {
+    final identity = _identity;
+    if (!isActive ||
+        identity == null ||
+        frame.event != EventTypes.localCapabilityAvailable) {
+      return;
+    }
+    try {
+      final json = jsonDecode(frame.data);
+      if (json is! Map<String, dynamic>) return;
+      final event = ChatEvent.fromJson(json);
+      final payload = event.payload;
+      if (event.eventType != EventTypes.localCapabilityAvailable ||
+          event.userId != identity.userId ||
+          payload == null ||
+          payload['deviceId'] != identity.deviceId ||
+          payload['callId'] is! String ||
+          (payload['callId'] as String).trim().isEmpty) {
+        return;
+      }
+      // 只把事件当作唤起信号；不信任事件参数，不绕过设备 claim/lease/确认。
+      unawaited(pollOnce());
+    } on Object {
+      SpbLog.warn('本地能力 SSE 通知格式无效');
+    }
+  }
+
+  void _notifyCommand(
+    LocalCapabilityDeviceIdentity identity,
+    LocalCapabilityDeviceCall call,
+    int generation,
+  ) {
+    if (!_pendingPrompts.add(call.id)) return;
+    // 等待用户不占用领取/恢复和 runtime 管理操作；多个调用仍逐一展示。
+    _promptQueue = _promptQueue
+        .then((_) async {
+          if (_isCurrent(identity, generation)) {
+            await _onCommandAvailable?.call(call);
+          }
+        })
+        .catchError((Object error) {
+          SpbLog.warn('本地能力确认处理失败', {
+            'error_type': error.runtimeType.toString(),
+          });
+        })
+        .whenComplete(() {
+          _pendingPrompts.remove(call.id);
+          if (isActive && generation != _generation) unawaited(pollOnce());
+        });
+  }
+
+  Future<void> _cancelSseSubscriptions() async {
+    final frames = _frameSubscription;
+    final states = _stateSubscription;
+    _frameSubscription = null;
+    _stateSubscription = null;
+    await frames?.cancel();
+    await states?.cancel();
+  }
 
   void _schedule(int generation) {
     _timer?.cancel();

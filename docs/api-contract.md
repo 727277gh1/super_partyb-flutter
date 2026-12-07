@@ -418,7 +418,9 @@ credential 只保存在客户端安全存储；丢失时走显式轮换。API Ke
 
 设备 DTO 的 snake_case 字段包括 `id/device_id/group_id/turn_id/capability/args/status/lease_id/lease_expires_at/expires_at/claim_count/created_at`，可含 `decision/result`。lease 45 秒、最多不超过调用 expiry。未确认 claimed lease 到期后可重新领取；confirmed 不重投，无法判定副作用时转 unknown；相同 lease 的迟到 done/failed 可以收敛 unknown。客户端执行前先持久化 executing；崩溃恢复只能上报 unknown，不重放动作。设备或 turn 撤权/终态会把未确认调用取消、已确认调用设 unknown。
 
-状态闭集为 `pending/claimed/confirmed/rejected/done/failed/unknown/expired/canceled`。只有 `done` 是设备本地 handler 的成功回执，不等于用户完成后续网页/搜索行为；`pending/claimed/confirmed` 不是成功；`unknown` 表示副作用可能已发生，不得自动重试。拒绝为 rejected。客户端 GET 使用原 call_id 查询，状态 DTO 带原 turn_id；**不增加 chatbus / SSE 事件**，技能依赖当前命令输出读取状态并返回当前 pigo turn。
+**SSE 即时领取通知**：新调用与 `local_capability_available` 事件在同一事务落库，提交后立即经现有 `/users/:user_id/chat/stream` 向 owner 广播。事件为 durable、`timeline=false`，信封关联原 user/group/turn，payload 仅含 camelCase `callId/deviceId`；不包含 args、URL、query、lease 或 credential。幂等创建重放不重复产生事件。客户端按当前 user/device 过滤，跨聚焦 group 收到即用设备凭据 claim，不能从事件直接执行。启动、恢复前台、SSE 重连立即补查持久状态；30 秒检查作为断线/漏通知兜底，并补传失败回执。用户确认异步排队、同 call 去重，暂停或撤销后旧确认失效；后台不领取、不承诺唤醒。SSE 游标可回放通知，执行幂等仍由 lease 与本地账本保证。
+
+状态闭集为 `pending/claimed/confirmed/rejected/done/failed/unknown/expired/canceled`。只有 `done` 是设备本地 handler 的成功回执，不等于用户完成后续网页/搜索行为；`pending/claimed/confirmed` 不是成功；`unknown` 表示副作用可能已发生，不得自动重试。拒绝为 rejected。客户端 GET 使用原 call_id 查询，状态 DTO 带原 turn_id；SSE 只通知设备领取，技能继续依赖当前命令输出读取持久状态并返回当前 pigo turn。
 
 错误：400 参数/结构错误；401 设备 credential 或 Key 无效；403 缺 scope；404 不存在或归属不符；409 幂等 / 状态冲突；429 速率或未终结调用上限；503 通用服务失败。失败时不得绕过 scope 或改用任意 API。模型是否选择技能并非确定性保证，当前链路也不支持 bridge/IM 群聊触发。
 

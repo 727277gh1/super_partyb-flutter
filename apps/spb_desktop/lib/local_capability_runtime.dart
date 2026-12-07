@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:spb_api/spb_api.dart';
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_data/spb_data.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
@@ -22,6 +23,8 @@ class LocalCapabilityRuntimeManager {
     required this._preferences,
     required this._bridge,
     required this._openUrl,
+    this._sse,
+    this._setSseActive,
   });
 
   final LocalCapabilityApi _api;
@@ -30,6 +33,8 @@ class LocalCapabilityRuntimeManager {
   final PreferencesStore _preferences;
   final LocalCapabilityPromptBridge _bridge;
   final LocalUrlOpener _openUrl;
+  final SseClient? _sse;
+  final Future<void> Function(String userId, bool active)? _setSseActive;
   final Map<String, _LocalCapabilityRuntime> _runtimes = {};
   final Map<String, Future<void>> _operations = {};
   bool _foreground = true;
@@ -44,10 +49,13 @@ class LocalCapabilityRuntimeManager {
     if (existing != null) {
       existing.executor.updatePolicy(LocalCapabilityPolicy(grants: grants));
       existing.grants = grants;
-      if (grants.capabilities.isEmpty) {
+      if (grants.capabilities.isEmpty || !_foreground) {
         await existing.coordinator.pause();
+        await _setSseActive?.call(userId, false);
+      } else if (!existing.coordinator.isActive) {
+        await _startRuntime(existing);
       } else {
-        await existing.coordinator.start(existing.identity);
+        await existing.coordinator.pollOnce();
       }
       return;
     }
@@ -96,6 +104,7 @@ class LocalCapabilityRuntimeManager {
     late final LocalCapabilityCoordinator coordinator;
     coordinator = LocalCapabilityCoordinator(
       api: _api,
+      sse: _sse,
       identities: _identities,
       ledger: _ledger,
       executor: executor,
@@ -106,7 +115,13 @@ class LocalCapabilityRuntimeManager {
       onCommandAvailable: (call) async {
         final present = _bridge.present;
         if (present == null) return;
+        final generation = coordinator.sessionGeneration;
         final decision = await present(call);
+        if (!_foreground ||
+            !coordinator.isActive ||
+            generation != coordinator.sessionGeneration) {
+          return;
+        }
         if (decision == true) {
           await coordinator.accept(call.id);
         } else if (decision == false &&
@@ -123,7 +138,7 @@ class LocalCapabilityRuntimeManager {
     );
     _runtimes[userId] = runtime;
     if (_foreground) {
-      await coordinator.start(identity);
+      await _startRuntime(runtime);
     } else {
       await coordinator.pause();
     }
@@ -134,6 +149,7 @@ class LocalCapabilityRuntimeManager {
 
   Future<void> _revoke(String userId) async {
     final runtime = _runtimes.remove(userId);
+    await _setSseActive?.call(userId, false);
     if (runtime != null) {
       await runtime.coordinator.stopAndRevoke();
       await runtime.coordinator.dispose();
@@ -146,13 +162,28 @@ class LocalCapabilityRuntimeManager {
     }
   }
 
+  Future<void> _startRuntime(_LocalCapabilityRuntime runtime) async {
+    await runtime.coordinator.start(runtime.identity);
+    if (_foreground && runtime.coordinator.isActive) {
+      try {
+        await _setSseActive?.call(runtime.identity.userId, true);
+      } on Object catch (error) {
+        SpbLog.warn('本地能力 SSE 暂不可用，保留恢复检查', {
+          'error_type': error.runtimeType.toString(),
+        });
+      }
+    }
+  }
+
   Future<void> setForeground(bool foreground) async {
     _foreground = foreground;
     for (final runtime in _runtimes.values.toList(growable: false)) {
       if (!foreground) {
         await runtime.coordinator.pause();
-      } else if (runtime.grants.capabilities.isNotEmpty) {
-        await runtime.coordinator.start(runtime.identity);
+        await _setSseActive?.call(runtime.identity.userId, false);
+      } else if (runtime.grants.capabilities.isNotEmpty &&
+          !runtime.coordinator.isActive) {
+        await _startRuntime(runtime);
       }
     }
   }
@@ -180,7 +211,12 @@ class LocalCapabilityRuntimeManager {
     );
     final runtimes = _runtimes.values.toList(growable: false);
     _runtimes.clear();
-    await Future.wait(runtimes.map((runtime) => runtime.coordinator.dispose()));
+    await Future.wait(
+      runtimes.map((runtime) async {
+        await runtime.coordinator.dispose();
+        await _setSseActive?.call(runtime.identity.userId, false);
+      }),
+    );
   }
 }
 

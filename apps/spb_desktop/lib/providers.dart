@@ -41,12 +41,37 @@ final localCapabilityPromptBridgeProvider =
 
 final localCapabilityRuntimeManagerProvider =
     Provider<LocalCapabilityRuntimeManager>((ref) {
+      ProviderSubscription<ChatStreamController>? streamSubscription;
+      String? streamUserId;
+      ref.onDispose(() => streamSubscription?.close());
       final manager = LocalCapabilityRuntimeManager(
         api: LocalCapabilityApi(ref.watch(dioProvider)),
         identities: LocalCapabilityDeviceStore(),
         ledger: LocalCapabilityLedgerStore(ref.watch(appDatabaseProvider)),
         preferences: ref.watch(preferencesStoreProvider),
         bridge: ref.watch(localCapabilityPromptBridgeProvider),
+        sse: ref.watch(sseClientProvider),
+        setSseActive: (userId, active) async {
+          if (!active) {
+            if (streamUserId == userId) {
+              streamSubscription?.close();
+              streamSubscription = null;
+              streamUserId = null;
+            }
+            return;
+          }
+          if (streamUserId != userId) {
+            streamSubscription?.close();
+            streamSubscription = ref.listen(
+              chatStreamControllerProvider(userId),
+              (_, _) {},
+            );
+            streamUserId = userId;
+          }
+          await ref
+              .read(chatStreamControllerProvider(userId))
+              .ensureConnected();
+        },
         openUrl: const SystemUrlOpener().call,
       );
       ref.onDispose(() => unawaited(manager.dispose()));

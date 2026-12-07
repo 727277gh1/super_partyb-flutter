@@ -83,7 +83,8 @@ sequenceDiagram
     U->>P: 「打开这个网站」
     P->>S: 选择已配置技能并给出结构化参数
     S->>B: 为当前用户/turn 创建设备调用
-    F->>B: 轮询/领取待处理调用
+    B-->>F: 已有用户 SSE 通知 callId/deviceId（不含动作参数）
+    F->>B: 立即领取（恢复/30 秒检查兜底）
     B-->>F: 返回结构化指令
     F->>F: 校验用户、设备、授权、参数并展示确认
     U->>F: 确认 / 拒绝
@@ -96,7 +97,7 @@ sequenceDiagram
     P-->>U: 根据实际结果回复
 ```
 
-PartyB 中配置技能只让 pigo 有机会选择该技能；**不保证模型每次都选中**。若「打开网站」等指令必须稳定触发，需由 PartyB 明确提供工具调用/路由规则，不能把确定性寄托在技能描述上。技能通过受控平台 API 发起调用，不直接连接用户设备；服务端按可信用户、turn 和已绑定设备创建指令。客户端主动领取避免公网入站；SSE 可以提示有任务，但不能替代可恢复的调用状态。
+PartyB 中配置技能只让 pigo 有机会选择该技能；**不保证模型每次都选中**。若「打开网站」等指令必须稳定触发，需由 PartyB 明确提供工具调用/路由规则，不能把确定性寄托在技能描述上。技能通过受控平台 API 发起调用，不直接连接用户设备；服务端按可信用户、turn 和已绑定设备创建指令。客户端主动领取避免公网入站；现通过已有用户 SSE 发送 `local_capability_available` 持久通知，收到即领取；启动、恢复前台与 SSE 重连立即补查，30 秒检查兜底。事件不能替代可恢复的调用状态。
 
 技能等待设备结果时必须有有限等待与可查询状态。用户拒绝、设备离线、超时、明确失败、结果未知都要分别表达；不能把「已创建指令」说成「本机已执行」。执行结果回到原 turn 的可见范围须在服务端契约中定义；共享群聊若不能满足发起人与其他成员之间的隐私预期，应禁用该能力。
 
@@ -268,8 +269,8 @@ PartyB 中配置技能只让 pigo 有机会选择该技能；**不保证模型�
 ### 当前代码路径
 
 - PartyB `skills/partyb` 提供受限 `local-capability` 创建与 `local-capability-status` 查询；当前 turn/group 来自运行环境注入，设备 ID 必须由调用者提供，脚本只访问固定 API 路径。
-- Go API 管理用户设备凭据，并持久化调用、租约、决策和回执；owner 来自已验证 API Key。创建只接受同 owner 的 running direct turn，bridge / IM 来源 fail closed。设备恢复要求相同 user/device；原 turn 状态通过 API Key 查询返回，不增加 chatbus 事件。
-- Flutter API 客户端把管理 session 与 device credential 请求分开；设备凭据进安全存储，执行账本按 user/device/call 隔离并持久化。协调器前台领取、校验指纹与 lease、要求单次确认，执行前持久化 executing；崩溃后收敛 unknown，不再次触发 handler。
+- Go API 管理用户设备凭据，并持久化调用、租约、决策和回执；owner 来自已验证 API Key。创建只接受同 owner 的 running direct turn，bridge / IM 来源 fail closed。设备恢复要求相同 user/device；原 turn 状态通过 API Key 查询返回；调用创建与仅含 `callId/deviceId` 的 `local_capability_available` 事件原子落库，提交后立即广播至 owner 的已有 SSE，游标可回放。
+- Flutter API 客户端把管理 session 与 device credential 请求分开；设备凭据进安全存储，执行账本按 user/device/call 隔离并持久化。协调器订阅已有用户 SSE、按 user/device 过滤且跨聚焦 group 立即领取，校验指纹与 lease、要求单次确认，执行前持久化 executing；崩溃后收敛 unknown，不再次触发 handler。启动、前台恢复、SSE 重连立即补查，30 秒恢复检查兜底并补传回执；确认异步串行展示、同 call 去重，暂停或撤销后迟到确认不执行。
 - grants 按用户命名空间持久化，默认空；撤权更新即时 policy，并在会话撤销时清凭据/授权。设置页只控制长期 grants，不能代替每次动作 dialog。
 - 桌面 URL handler 调用系统 opener；移动 URL handler 走 external application。搜索仅导航并预填 query，不自动提交或读取结果；设置只导航，不修改设置值。`done` 仅表示本地 handler 有限完成，不能证明浏览器展示网页或用户完成后续行为。
 - Go API 文件字段与状态是规范；Flutter `docs/api-contract.md` §5.2.3、`packages/spb_models/fixtures/local-capability-call-contract.json` 与模型测试是镜像和回归样本。fixture 不含凭据。
@@ -285,5 +286,7 @@ PartyB 中配置技能只让 pigo 有机会选择该技能；**不保证模型�
 | Windows Desktop | `rundll32` 默认浏览器派发、异常/取消表现 | 设置路由到达 | query 预填且不自动搜索 | pending、拒绝无 handler、撤权后停止领取 | 未执行 |
 | Android | external browser 派发及返回 app | 前台设置路由 | query 预填且不自动搜索 | 仅前台主动领取；后台不承诺唤醒；撤权后凭据失效 | 未执行 |
 | iOS | external browser 派发及返回 app | 前台设置路由 | query 预填且不自动搜索 | 仅前台主动领取；系统后台冻结时不得误报成功 | 未执行 |
+
+SSE 追加验收：开启能力后分别停留在设置、对话列表与另一个 group，创建目标设备调用应立即展示确认；其它设备不响应。断线期间创建后重连、恢复前台后均应立即补查；重复/回放通知不重复 handler，后台不领取，拒绝/撤销后的旧确认不执行。当前自动测试覆盖即时通知、原子提交与回放、用户/设备过滤、突发合并、重连补传和两端 runtime 生命周期，真实 GUI 时延仍未验收。
 
 通用人工步骤：在隔离测试环境以新设备注册开始，先验证 grants 默认关闭；逐项授权后，对每项能力分别测试确认与拒绝，确保拒绝不调用 handler；制造设备离线/请求等待超时并确认仍为非成功状态；恢复前台后使用同一 call 查询；验证已确认调用不会重新执行、执行中断报告 unknown；撤销设备后验证旧 credential 不可再 claim。另用两个用户和两个设备确认目标隔离，并确保 bridge/IM 群聊不能创建本地调用。发生系统派发异常时可能已有副作用，结果必须允许 unknown，不能为“验证重试”而重复执行真实敏感 URL。
