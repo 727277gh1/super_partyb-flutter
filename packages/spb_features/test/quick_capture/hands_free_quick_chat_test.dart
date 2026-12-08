@@ -1524,4 +1524,77 @@ void main() {
     await pumpFrames(tester);
     expect(find.text('刚听到：明天下午三点开会'), findsOneWidget);
   });
+
+  testWidgets('提交与回复到达各给一次触觉与系统提示音', (tester) async {
+    createVoice();
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        calls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    // 测试环境里 mock 通道的回调在真实 zone 执行，必须让出一次才能真正收到
+    // 页面在异步回调里发出的平台调用。
+    Future<void> flush() =>
+        tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'cue'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    calls.clear();
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    await flush();
+    expect(calls, contains('HapticFeedback.vibrate'), reason: '提交成功要有触觉');
+    expect(calls, contains('SystemSound.play'), reason: '提交成功要有提示音');
+    calls.clear();
+    reply.pending!.complete(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    await pumpFrames(tester);
+    await flush();
+    expect(calls, contains('HapticFeedback.vibrate'), reason: '回复到达要有触觉');
+    expect(calls, contains('SystemSound.play'), reason: '回复到达要有提示音');
+  });
+
+  testWidgets('没听清时显示禁用原因与跳过这句，跳过后门控解除', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(build(initialText: '草稿', autoStartVoice: true));
+    await pumpFrames(tester);
+    await speak(tester, '随便说一句');
+    expect(
+      find.byKey(const ValueKey('hands-free-submit-gate')),
+      findsOneWidget,
+      reason: '按钮禁用时必须说明为什么不能发送',
+    );
+    expect(find.text('没听懂这句，请重新说一次'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('hands-free-skip-utterance')));
+    await pumpFrames(tester);
+    expect(find.byKey(const ValueKey('hands-free-submit-gate')), findsNothing);
+  });
 }

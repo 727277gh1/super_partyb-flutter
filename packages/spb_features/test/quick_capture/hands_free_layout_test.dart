@@ -361,6 +361,46 @@ void main() {
     await f.close();
   });
 
+  testWidgets('回复正文到达后自动滚到可见位置', (tester) async {
+    final f = _Layout(tester);
+    await f.mount(const Size(360, 640));
+    await f.tap('overlay-submit');
+    f.respond();
+    await f.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    final viewport = tester.getRect(
+      find.byKey(const ValueKey('hands-free-scroll')),
+    );
+    final reply = tester.getRect(
+      find.byKey(const ValueKey('hands-free-reply-text')),
+    );
+    final scrollable = tester.state<ScrollableState>(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('hands-free-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(
+      reply.top,
+      lessThan(viewport.bottom),
+      reason: '正文到达后要滚到可见位置，不能停在折叠线下面',
+    );
+    expect(
+      reply.top,
+      greaterThanOrEqualTo(viewport.top - 1.0),
+      reason: '长回复也要从开头读起，不能把首段滚到视口之上',
+    );
+    expect(
+      scrollable.position.pixels,
+      greaterThan(0.0),
+      reason: '确实滚动过，而不是内容本来就放得下',
+    );
+    await f.close();
+  });
+
   testWidgets('显式关闭有草稿时丢弃确认仍可执行', (tester) async {
     final f = _Layout(tester);
     await f.mount(const Size(360, 640));
