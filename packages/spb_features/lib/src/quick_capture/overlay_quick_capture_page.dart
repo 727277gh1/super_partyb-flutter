@@ -3226,6 +3226,26 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (navigator != null && navigator.canPop()) navigator.pop();
   }
 
+  /// 「重说这一句」：丢掉这段没转出文字的录音，回到监听。
+  ///
+  /// 与「重试转写」的区别是**不重发同一段音频**：失败常常出在录音本身（杂音、
+  /// 说话太轻、断续），重试只会重犯同样的错。`cancelRecording` 在连续会话里
+  /// 只把相位退回监听，既不结束会话也不碰草稿与附件。
+  void _rerecordFailedUtterance() {
+    final voice = widget.voiceActivation;
+    if (voice == null || _busy || _fillBusy || !_pageActive) return;
+    final keepListening = voice.continuousMode || _continuousActive;
+    voice.cancelRecording();
+    // 失败结果若已落地（复核相位），也要清掉，避免被当成下一句正文追加。
+    voice.discardTranscript();
+    setState(
+      () => _hint = Hint(
+        keepListening ? '已丢掉这段录音，请再说一次；草稿没有变化' : '已丢掉这段录音；采集已结束，点“开始听”再重说',
+        HintKind.info,
+      ),
+    );
+  }
+
   /// 回复还在播放时关窗，先确认：关闭会直接切断正在听的语音。
   ///
   /// 只在真正处于播放阶段时问一次；播完、跳过播放或已经暂停都不打扰用户。
@@ -3671,14 +3691,32 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                   ),
                   const SizedBox(height: SpbSpacing.md),
                   draft,
+                  // 转写失败时给两条出口：「重试转写」重发同一段音频，
+                  // 「重说这一句」丢掉这段录音直接回到监听。只留前者的用户会
+                  // 在录音本身有问题（杂音、太轻、断续）时陷入反复重试的死路
+                  // （§6.125 §11.17）。
                   if (voice?.canRetry ?? false)
-                    TextButton.icon(
-                      key: const ValueKey('hands-free-transcription-retry'),
-                      onPressed: _busy || _fillBusy
-                          ? null
-                          : voice!.retryTranscription,
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('重试转写'),
+                    Wrap(
+                      spacing: SpbSpacing.sm,
+                      runSpacing: SpbSpacing.xs,
+                      children: [
+                        TextButton.icon(
+                          key: const ValueKey('hands-free-transcription-retry'),
+                          onPressed: _busy || _fillBusy
+                              ? null
+                              : voice!.retryTranscription,
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('重试转写'),
+                        ),
+                        TextButton.icon(
+                          key: const ValueKey('hands-free-rerecord-utterance'),
+                          onPressed: _busy || _fillBusy
+                              ? null
+                              : _rerecordFailedUtterance,
+                          icon: const Icon(Icons.mic),
+                          label: const Text('重说这一句'),
+                        ),
+                      ],
                     ),
                   // 改写差异承载本轮反馈，必须跟草稿同一量级；本页只换字级，
                   // 复用同一面板避免两套 diff 展示（§6.125 §11.14）。

@@ -498,6 +498,57 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('转写失败可以丢掉录音重说，而不是只重试同一段音频', (tester) async {
+    final uploads = <VoiceRecording>[];
+    createVoice(
+      transcribe: (recording) async {
+        uploads.add(recording);
+        throw StateError('录音太轻，识别不出来');
+      },
+    );
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(build(initialText: '原稿'));
+    await tester.pumpAndSettle();
+    for (var frame = 0; frame < 20; frame++) {
+      final bytes = Uint8List(640);
+      final pcm = ByteData.sublistView(bytes);
+      for (var i = 0; i < 320; i++) {
+        final t = (i + frame * 320) / 16000;
+        pcm.setInt16(
+          i * 2,
+          (6000 * math.sin(2 * math.pi * 440 * t)).round(),
+          Endian.little,
+        );
+      }
+      source.stream!.add(bytes);
+    }
+    unawaited(voice.finishRecording());
+    await tester.pumpAndSettle();
+    expect(voice.canRetry, isTrue);
+    expect(
+      find.byKey(const ValueKey('hands-free-rerecord-utterance')),
+      findsOneWidget,
+      reason: '录音本身有问题时，重发同一段音频只会重犯同样的错',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('hands-free-rerecord-utterance')),
+    );
+    await tester.pumpAndSettle();
+    expect(uploads, hasLength(1), reason: '重说不是重发同一段音频');
+    expect(voice.canRetry, isFalse, reason: '丢掉的录音不应再可重试');
+    expect(draftText(tester), '原稿');
+    expect(voice.phase, VoiceActivationPhase.listening);
+    expect(
+      find.textContaining('请再说一次'),
+      findsWidgets,
+      reason: '丢掉录音后要明确告诉用户接着说什么',
+    );
+    expect(submit.calls, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('处理本句时租约丢失回到开始听，不留假监听或旧动作', (tester) async {
     createVoice();
     await tester.pumpWidget(build(initialText: '草稿'));
