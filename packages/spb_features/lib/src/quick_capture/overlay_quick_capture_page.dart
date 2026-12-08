@@ -564,6 +564,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 页面/设备 → 按继续意愿恢复」，这里不重复那套资格检查。
   void _skipReplyPlayback() {
     if (!_handsFreeManaged) return;
+    _logHandsFree('跳过播放');
     setState(() => _voiceReplyHint = '已跳过剩余播放');
     unawaited(
       _settleReplyRound(
@@ -580,6 +581,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 结束时由 [_settleReplyRound] 保持采集关闭。
   void _revokeHandsFreeContinue() {
     if (!_handsFreeContinue && _handsFreeRevoked) return;
+    _logHandsFree('撤销续听');
     setState(() {
       _handsFreeRevoked = true;
       _handsFreeContinue = false;
@@ -677,6 +679,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   ///
   /// 有界：免手场景要的是「刚才那句再说一遍」，不是可翻阅的消息历史。
   final _replyHistory = <_HandsFreeReplyRecord>[];
+
+  /// 等待回复正文的看门狗。
+  ///
+  /// 服务端不返回、代理吞包、连接挂起时，免手用户看不见转圈也点不到
+  /// 「停止等待」——必须走到屏幕前才能自救。超时后如实收尾并恢复采集
+  /// （§6.125 §11.20）。
+  Timer? _replyWatchdog;
+  static const _replyWaitTimeout = Duration(seconds: 90);
   static const _replyHistoryLimit = 6;
   String? _voiceReplyRequestId;
   bool _historyExpanded = false;
@@ -852,6 +862,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   void _cancelVoiceReply() {
+    _cancelReplyWatchdog();
     _invalidateHandsFree();
     _voiceReply?.dispose();
     _voiceReply = null;
@@ -1489,6 +1500,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyAutoPlay = false;
       _voiceReplyManualPlay = false;
     }
+    _logHandsFree('开始听写');
     _cancelInFlightVoice('开始新的连续听写');
     _voiceSessionId =
         'vs${DateTime.now().microsecondsSinceEpoch}-$_voiceActionEpoch';
@@ -1539,6 +1551,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       VoiceActivationPhase.review,
     };
     if (!voice.continuousMode || !started.contains(voice.phase)) {
+      _logHandsFree('开麦失败', {'hasError': voice.error != null});
       session.stop();
       setState(
         () =>
@@ -1615,6 +1628,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _rerecordPlan = null;
     _editSession.invalidate('连续听写已结束');
     final unresolved = _reentry.hasUnresolved;
+    _logHandsFree('结束听写', {'unresolved': unresolved});
     setState(
       () => _hint = Hint(
         message ??
@@ -1806,6 +1820,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         response.baseRevision != request.baseRevision) {
       throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
     }
+    _logHandsFree('决策', {
+      'intent': response.topIntent.name,
+      'clarify': response.requiresClarification,
+      'negated': response.negatedOrConditional.name,
+      'compound': response.compoundOrAmbiguous.name,
+    });
     final evidenceClear =
         !response.requiresClarification &&
         response.negatedOrConditional == VoiceEvidence.no &&
@@ -2032,6 +2052,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final voice = widget.voiceActivation;
     final text = session.staged?.text ?? request.latestText;
     final category = error is VoiceApiException ? error.category : null;
+    _logHandsFree('决策失败', {'category': category?.name ?? 'unknown'});
     if (_respellHelps(category)) {
       // 只有「服务暂时不可用/结果异常」才值得让用户重复说一遍。
       _beginReentry(
@@ -2349,6 +2370,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   @override
   void dispose() {
+    _cancelReplyWatchdog();
     WidgetsBinding.instance.removeObserver(this);
     // 先排队关闭常亮，再走原有清理；异步平台调用不阻塞 dispose。
     _pageActivityEpoch++;
@@ -2654,6 +2676,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             revision: attempt.revision,
           );
         }
+        _logHandsFree('已投递', {
+          'attachments': attachments.length,
+          'failedUploads': result.failedUploads.length,
+        });
         if (stillSameVersion) {
           _controller.clear();
           setState(() {
@@ -2699,6 +2725,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         }
       } else {
         // 未投递/未知都**保留输入与附件**（用户多半想重试同一句话，清空会让他重打）。
+        _logHandsFree('投递失败', {
+          'status': result.status.name,
+          'error': result.error?.runtimeType.toString() ?? 'none',
+        });
         setState(() {
           _busy = false;
           _uploadProgress = null;
@@ -2755,13 +2785,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyLoading = true;
       _voiceReplyHint = '已发送，等待回复正文…';
     });
+    _logHandsFree('等待回复', {'audio': _voiceReplyAudio.length});
     unawaited(() async {
+      _armReplyWatchdog(round, account, activityEpoch);
       try {
         final result = await reply.run(
           input: input,
           clientRequestId: requestId,
           onReplyText: (text) {
             if (!current(reply)) return;
+            _armReplyWatchdog(round, account, activityEpoch);
             final first = _voiceReplyText.isEmpty;
             setState(() => _voiceReplyText = text);
             // 回答到达是免手场景最需要知道的时刻，除正文外至少给一记触觉。
@@ -2772,10 +2805,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           },
           onProgress: (status) {
             if (!current(reply)) return;
+            _armReplyWatchdog(round, account, activityEpoch);
             setState(() => _voiceReplyHint = status);
           },
         );
         if (!current(reply)) return;
+        _cancelReplyWatchdog();
         final firstText = _voiceReplyText.isEmpty;
         setState(() {
           _voiceReplyLoading = false;
@@ -2783,6 +2818,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           _voiceReplyAudio = result.audio;
           _voiceReplyTtsStatus = result.ttsStatus;
           _voiceReplyHint = _ttsResultHint(result.ttsStatus);
+        });
+        _logHandsFree('回复完成', {
+          'tts': result.ttsStatus.name,
+          'audio': result.audio.length,
+          'chars': result.text.length,
         });
         if (_voiceReplyText.trim().isNotEmpty) {
           _recordReply(
@@ -2803,8 +2843,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             widget.createVoiceReplyPlayer == null) {
           unawaited(_settleReplyRound(round, account, activityEpoch));
         }
-      } on Object {
+      } on Object catch (error) {
         if (!current(reply)) return;
+        _cancelReplyWatchdog();
+        _logHandsFree('回复失败', {'error': error.runtimeType.toString()});
         setState(() {
           _voiceReplyLoading = false;
           _voiceReplyHint = _voiceReplyText.isEmpty
@@ -2832,6 +2874,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   };
 
   void _stopVoiceReplyWaiting({bool resume = true}) {
+    _cancelReplyWatchdog();
     setState(() {
       _voiceReply?.dispose();
       _voiceReply = null; // 身份检查使已排队的进度/正文/音频回调永久失效。
@@ -2913,6 +2956,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 改写长期配置，下次还得再改回来（§6.125 §11.18）。
   void _revokeAutoplayThisRound() {
     if (!_voiceReplyAutoPlay) return;
+    _logHandsFree('本轮不播报');
     setState(() {
       _voiceReplyAutoPlay = false;
       // 不能说成「正在自动播报」：`_ttsResultHint` 描述的是偏好开启时的行为。
@@ -3351,6 +3395,53 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       .reversed
       .toList();
 
+  /// 免手流程的诊断事件：只记**类别与固定码**，不记正文、草稿与回复内容。
+  ///
+  /// 这条链路有租约、决策、改写、TTS、续听、重输等大量分支，线上「说完没
+  /// 反应」时无法复现就只能猜；写进 `SpbLog.recentLogs` 后可由「导出诊断日志」
+  /// 带出（§6.125 §11.20）。
+  void _logHandsFree(String event, [Map<String, Object?> fields = const {}]) {
+    if (!widget.handsFree) return;
+    SpbLog.info('免手 $event', fields);
+  }
+
+  void _armReplyWatchdog(int round, String account, int activity) {
+    _replyWatchdog?.cancel();
+    _replyWatchdog = Timer(_replyWaitTimeout, () {
+      _replyWatchdog = null;
+      if (!mounted || !_replyRoundCurrent(round, account, activity)) return;
+      if (!_voiceReplyLoading) return;
+      _timeoutVoiceReplyWaiting();
+    });
+  }
+
+  void _cancelReplyWatchdog() {
+    _replyWatchdog?.cancel();
+    _replyWatchdog = null;
+  }
+
+  /// 等不到回复正文：停掉本地等待，保留已取得的正文，并恢复采集。
+  void _timeoutVoiceReplyWaiting() {
+    _cancelReplyWatchdog();
+    final hadText = _voiceReplyText.trim().isNotEmpty;
+    setState(() {
+      _voiceReply?.dispose();
+      _voiceReply = null;
+      _voiceReplyLoading = false;
+      _voiceReplyAutoPlay = false;
+      _voiceReplyManualPlay = false;
+      _voiceReplyHint = hadText ? '等不到回复语音；回复正文已保留' : '等待回复超时；消息已发送，可在主窗口查看';
+    });
+    _logHandsFree('回复等待超时', {'hadText': hadText});
+    unawaited(
+      _settleReplyRound(
+        _handsFreeRound,
+        widget.submissionAccountId?.call() ?? '',
+        _pageActivityEpoch,
+      ),
+    );
+  }
+
   /// 存档一轮回复（有界、按请求去重）。
   void _recordReply({
     required String requestId,
@@ -3410,6 +3501,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final voice = widget.voiceActivation;
     if (voice == null || _busy || _fillBusy || !_pageActive) return;
     final keepListening = voice.continuousMode || _continuousActive;
+    _logHandsFree('丢掉录音重说');
     voice.cancelRecording();
     // 失败结果若已落地（复核相位），也要清掉，避免被当成下一句正文追加。
     voice.discardTranscript();
@@ -4093,6 +4185,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 跳过没听清的那一句：只清掉这道门控，草稿不变，继续听下一句。
   void _skipUnresolvedUtterance() {
     if (!_reentry.hasUnresolved) return;
+    _logHandsFree('跳过没听清的一句');
     _reentry.skip();
     setState(() => _hint = const Hint('已跳过没听清的那句，草稿未变；可以重新说一次', HintKind.info));
   }
@@ -4226,6 +4319,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       intent: intent,
       failure: failure,
     );
+    _logHandsFree('进入重输', {'reason': reason.name});
     _handsFreeCue(_HandsFreeCue.needsRepeat);
   }
 

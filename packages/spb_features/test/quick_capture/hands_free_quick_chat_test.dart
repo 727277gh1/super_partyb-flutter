@@ -878,6 +878,74 @@ void main() {
     }
   }
 
+  testWidgets('回复等待超时后收尾并恢复采集，不把用户锁在转圈里', (tester) async {
+    createVoice();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(text: '', audio: []),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'timeout'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    // 服务端不返回：看门狗到点必须收尾，免手用户没有别的自救途径。
+    await tester.pump(const Duration(seconds: 91));
+    await tester.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.textContaining('等待回复超时'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-stop-waiting')),
+      findsNothing,
+      reason: '等待已经结束，不该继续提供“停止等待”',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('免手诊断只记类别，不记草稿与回复正文', (tester) async {
+    createVoice();
+    SpbLog.clearRecentLogs();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复里的秘密内容-xyz',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    await tester.pumpWidget(
+      build(
+        initialText: '草稿里的秘密内容-abc',
+        autoStartVoice: false,
+        ttsEnabled: true,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'diag'),
+        replyFactory: () => reply,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await tester.pumpAndSettle();
+    final messages = SpbLog.recentLogs.map((r) => r.message).toList();
+    expect(messages, contains('免手 已投递'));
+    expect(messages, contains('免手 等待回复'));
+    expect(messages, contains('免手 回复完成'));
+    final leaked = SpbLog.recentLogs.where(
+      (r) =>
+          r.message.contains('秘密内容') ||
+          r.fields.values.any((value) => '$value'.contains('秘密内容')),
+    );
+    expect(leaked, isEmpty, reason: '诊断日志会被导出贴进 issue，不能带上草稿或回复正文');
+    SpbLog.clearRecentLogs();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   Future<NavigatorState?> losePage(WidgetTester tester, String how) async {
     NavigatorState? navigator;
     if (how == '覆盖') {
