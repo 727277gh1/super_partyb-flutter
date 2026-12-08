@@ -362,7 +362,7 @@ void main() {
     await j.close();
   });
 
-  for (final reason in ['用户暂停', '用户结束', '后台', '账号变化', '路由覆盖', '设备抢占']) {
+  for (final reason in ['用户撤销续听', '用户结束', '后台', '账号变化', '路由覆盖', '设备抢占']) {
     for (final when in ['等待', '播放']) {
       testWidgets('$when 时$reason 撤销自动续听，旧完成通知不能恢复新会话', (tester) async {
         final j = _Journey(tester);
@@ -376,9 +376,9 @@ void main() {
             : null;
         final starts = j.source.starts;
         switch (reason) {
-          case '用户暂停':
+          case '用户撤销续听':
             await tester.tap(
-              find.byKey(const ValueKey('overlay-continuous-pause')),
+              find.byKey(const ValueKey('hands-free-revoke-continue')),
             );
           case '用户结束':
             await tester.tap(
@@ -435,7 +435,7 @@ void main() {
     }
   }
 
-  testWidgets('用户重新开始输入后旧播放器完成不能暂停或重开新采集', (tester) async {
+  testWidgets('用户跳过剩余播放后旧播放器完成不能暂停或重开新采集', (tester) async {
     final j = _Journey(tester);
     await j.mount();
     await j.send();
@@ -443,12 +443,10 @@ void main() {
     final ended = tester
         .widget<AgentMediaPreview>(find.byType(AgentMediaPreview))
         .onPlaybackEnded!;
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.tap(find.byKey(const ValueKey('hands-free-skip-playback')));
     await j.pump();
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
-    await j.pump();
+    expect(j.source.active, isTrue, reason: '跳过剩余播放后按原授权续听');
     final starts = j.source.starts;
-    expect(j.source.active, isTrue);
     ended(AgentMediaPlaybackEnd.completed);
     ended(AgentMediaPlaybackEnd.failed);
     await j.pump();
@@ -499,7 +497,7 @@ void main() {
   });
 
   for (final action in [
-    'overlay-continuous-pause',
+    'hands-free-revoke-continue',
     'overlay-continuous-voice',
   ]) {
     testWidgets('显式 $action 后按钮重播可出声，完成后仍保持关麦', (tester) async {

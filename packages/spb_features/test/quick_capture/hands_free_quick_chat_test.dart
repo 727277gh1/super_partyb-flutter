@@ -248,6 +248,10 @@ String draftText(WidgetTester tester) => tester
     .controller!
     .text;
 
+IconData? statusIcon(WidgetTester tester) => tester
+    .widget<Icon>(find.byKey(const ValueKey('hands-free-status-icon')))
+    .icon;
+
 void main() {
   late _FakeSource source;
   late VoiceActivationController voice;
@@ -1033,7 +1037,7 @@ void main() {
     expect(reply.runs, 1);
     expect(closed, isFalse);
     expect(find.text('静默回复正文'), findsOneWidget);
-    expect(find.text('已保留 1 段语音，本次不会自动播报'), findsOneWidget);
+    expect(find.text('回复语音已保留，本次不会自动播报'), findsOneWidget);
     expect(players, 0);
     await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
     await pumpFrames(tester);
@@ -1421,5 +1425,103 @@ void main() {
     await tester.tap(toggle);
     await tester.pumpAndSettle();
     expect(saved, isTrue);
+  });
+
+  testWidgets('状态图标与色调随真实相位，错误不当正常态画', (tester) async {
+    createVoice();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'icon'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    expect(statusIcon(tester), Icons.mic_none);
+    voice
+      ..phase = VoiceActivationPhase.error
+      ..error = '麦克风被其他应用占用';
+    voice.notifyListeners();
+    await pumpFrames(tester);
+    expect(find.text('麦克风被其他应用占用'), findsOneWidget);
+    expect(statusIcon(tester), Icons.error_outline);
+    final scheme = Theme.of(
+      tester.element(find.byKey(const ValueKey('hands-free-status'))),
+    ).colorScheme;
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('hands-free-status')))
+          .style
+          ?.color,
+      scheme.error,
+    );
+    voice
+      ..phase = VoiceActivationPhase.off
+      ..error = null;
+    voice.notifyListeners();
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(find.text('等待回复，麦克风已暂停'), findsOneWidget);
+    expect(statusIcon(tester), Icons.mic_off, reason: '麦克风已暂停就不能挂声波图标');
+  });
+
+  testWidgets('回复正文用大字号，状态变化有 liveRegion 播报', (tester) async {
+    createVoice();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'font'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    final body = tester.widget<SelectableText>(
+      find.byKey(const ValueKey('hands-free-reply-text')),
+    );
+    expect(
+      body.style?.fontSize,
+      greaterThanOrEqualTo(18),
+      reason: '免手场景下回复正文不能是页面上最小的字',
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Semantics && widget.properties.liveRegion == true,
+      ),
+      findsWidgets,
+    );
+  });
+
+  testWidgets('没有转写时不渲染空的「刚听到：」', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await pumpFrames(tester);
+    expect(find.byKey(const ValueKey('hands-free-heard')), findsNothing);
+    voice
+      ..phase = VoiceActivationPhase.recording
+      ..notifyListeners();
+    await pumpFrames(tester);
+    expect(find.byKey(const ValueKey('hands-free-heard')), findsNothing);
+    _deliverTranscript(voice, '明天下午三点开会');
+    await pumpFrames(tester);
+    expect(find.text('刚听到：明天下午三点开会'), findsOneWidget);
   });
 }
