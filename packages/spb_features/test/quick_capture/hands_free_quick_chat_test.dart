@@ -1,14 +1,15 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:spb_api/spb_api.dart';
+import 'package:spb_core/spb_core.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
@@ -46,6 +47,9 @@ class _FakeSubmit {
   Completer<QuickCaptureEnqueueResult>? pending;
   bool Function()? checkEnqueue;
 
+  /// 非空时直接抛出，用来覆盖「提交失败」分支（长错误、可重试错误）。
+  SpbError? failure;
+
   Future<QuickCaptureEnqueueResult> call({
     required String input,
     required List<QuickCaptureAttachment> attachments,
@@ -55,6 +59,8 @@ class _FakeSubmit {
   }) async {
     calls.add(input);
     checkEnqueue = canEnqueue;
+    final failure = this.failure;
+    if (failure != null) throw failure;
     return pending?.future ??
         Future.value(const QuickCaptureEnqueueResult(delivered: true));
   }
@@ -791,6 +797,8 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       await pumpFrames(tester);
+      // 调试变量必须在用例体内复位：框架在 body 结束后先校验、再跑 tearDown。
+      debugDefaultTargetPlatformOverride = null;
     });
 
     for (final delayed in [true, false]) {
@@ -1001,6 +1009,8 @@ void main() {
       expect(submit.calls, ['问题']);
       await tester.pumpWidget(const SizedBox.shrink());
       await pumpFrames(tester);
+      // 调试变量必须在用例体内复位：框架在 body 结束后先校验、再跑 tearDown。
+      debugDefaultTargetPlatformOverride = null;
     });
   }
 
@@ -1507,6 +1517,140 @@ void main() {
         (widget) => widget is Semantics && widget.properties.liveRegion == true,
       ),
       findsWidgets,
+    );
+  });
+
+  testWidgets('语音追加保留用户光标，不甩到末尾', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(initialText: '第一句。第二句。', autoStartVoice: false),
+    );
+    await pumpFrames(tester);
+    final field = tester.widget<TextField>(
+      find.byKey(const ValueKey('overlay-input')),
+    );
+    final controller = field.controller!;
+    await tester.tap(find.byKey(const ValueKey('overlay-input')));
+    await pumpFrames(tester);
+    expect(field.focusNode!.hasFocus, isTrue);
+    // 用户正把光标停在句中手改，此时语音结果到达。
+    controller.selection = const TextSelection.collapsed(offset: 4);
+    await tester.pump();
+    await speak(tester, '补充一句');
+    expect(controller.text, '第一句。第二句。\n补充一句');
+    expect(
+      controller.selection.baseOffset,
+      4,
+      reason: '句中编辑时追加语音不能把光标甩到末尾，否则下一次输入会落错位置',
+    );
+  });
+
+  testWidgets('长错误提示可以展开看完整内容', (tester) async {
+    createVoice();
+    submit.failure = const HttpError(
+      503,
+      '服务端暂时不可用，附件「季度复盘报告-最终版.pdf」上传失败，'
+      '请稍后重试，或先移除附件再发送这句话。',
+    );
+    await tester.pumpWidget(build(initialText: '问题', autoStartVoice: false));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(find.byKey(const ValueKey('hands-free-feedback')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-feedback-detail')),
+      findsOneWidget,
+      reason: '三行放不下的失败原因必须能展开，免手页不允许用户凑近看',
+    );
+    await tester.tap(find.byKey(const ValueKey('hands-free-feedback-detail')));
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-feedback-full')),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<SelectableText>(
+            find.byKey(const ValueKey('hands-free-feedback-full')),
+          )
+          .data,
+      contains('季度复盘报告-最终版.pdf'),
+    );
+    await tester.tap(find.byKey(const ValueKey('hands-free-feedback-close')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('hands-free-feedback-dialog')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('桌面提示音用 alert，移动端系统不支持 alert 时退回 click', (tester) async {
+    createVoice();
+    final sounds = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'SystemSound.play') sounds.add('${call.arguments}');
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    Future<void> flush() =>
+        tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    Future<void> runWith(TargetPlatform platform) async {
+      debugDefaultTargetPlatformOverride = platform;
+      final reply = _FakeVoiceReply(
+        const QuickCaptureVoiceReplyResult(
+          text: '回复正文',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.disabled,
+        ),
+      )..pending = Completer();
+      await tester.pumpWidget(
+        build(
+          initialText: '问题',
+          autoStartVoice: false,
+          store: SubmissionAttemptStore(requestIdFactory: () => 'sound'),
+          replyFactory: () => reply,
+        ),
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await pumpFrames(tester);
+      await flush();
+      reply.pending!.complete(
+        const QuickCaptureVoiceReplyResult(
+          text: '回复正文',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.disabled,
+        ),
+      );
+      await pumpFrames(tester);
+      await flush();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpFrames(tester);
+      // 调试变量必须在用例体内复位：框架在 body 结束后先校验、再跑 tearDown。
+      debugDefaultTargetPlatformOverride = null;
+    }
+
+    await runWith(TargetPlatform.android);
+    expect(
+      sounds,
+      everyElement(endsWith('SystemSoundType.click')),
+      reason: 'Android/iOS 会静默忽略 alert，退回 click 才有声音',
+    );
+    sounds.clear();
+    await runWith(TargetPlatform.linux);
+    expect(sounds, contains('SystemSoundType.click'));
+    expect(
+      sounds,
+      contains('SystemSoundType.alert'),
+      reason: '桌面支持 alert，回复到达要能听出与提交不同的提示',
     );
   });
 

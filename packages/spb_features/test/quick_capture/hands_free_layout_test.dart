@@ -401,6 +401,40 @@ void main() {
     await f.close();
   });
 
+  testWidgets('回复播放中关闭要先确认，播完后关不再打扰', (tester) async {
+    final f = _Layout(tester);
+    await f.mount(const Size(360, 640));
+    await f.tap('overlay-submit');
+    f.respond();
+    await f.pump();
+    expect(f.players, isNotEmpty, reason: '已自动播报');
+    expect(find.text('正在播放回复，麦克风已暂停'), findsOneWidget, reason: '阶段应为播放');
+    expect(find.byKey(const ValueKey('overlay-discard-dialog')), findsNothing);
+    await f.tap('hands-free-close');
+    expect(
+      find.byKey(const ValueKey('overlay-playback-close-dialog')),
+      findsOneWidget,
+      reason: '播放中点关闭会把正在听的语音直接切断，必须先问一次',
+    );
+    expect(f.closed, 0);
+    await tester.tap(
+      find.byKey(const ValueKey('overlay-playback-close-cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(f.closed, 0);
+    // 播完后同一入口不再弹框：用户已经听完，没有东西会被切断。
+    f.players.first.finish();
+    await f.pump();
+    await f.tap('hands-free-close');
+    await f.pump();
+    expect(
+      find.byKey(const ValueKey('overlay-playback-close-dialog')),
+      findsNothing,
+    );
+    expect(f.closed, 1);
+    await f.close();
+  });
+
   testWidgets('显式关闭有草稿时丢弃确认仍可执行', (tester) async {
     final f = _Layout(tester);
     await f.mount(const Size(360, 640));

@@ -2294,13 +2294,24 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 提取成方法而不是两处各写一遍：分隔规则（空草稿不加换行、非空加一个）
   /// 若在两条路径上不一致，同一句话在不同入口会得到不同的拼接结果。
   void _appendVoiceText(String text) {
-    final previous = _controller.text;
+    final value = _controller.value;
+    final previous = value.text;
     final separator = previous.isEmpty || previous.endsWith('\n') ? '' : '\n';
+    final appended = '$previous$separator$text';
+    // 用户可能正在句中手改（光标不在末尾）：此时把光标甩到末尾会打断编辑，
+    // 下一次输入就落到错误的位置。只有选区结束点本来就在末尾（或未聚焦）时
+    // 才跟着追加内容走；否则原样保留选区（在后面追加文本不影响前面的偏移）。
+    final selection = value.selection;
+    final keepCaret =
+        _focusNode.hasFocus &&
+        selection.isValid &&
+        selection.end >= 0 &&
+        selection.end < previous.length;
     _controller.value = TextEditingValue(
-      text: '$previous$separator$text',
-      selection: TextSelection.collapsed(
-        offset: previous.length + separator.length + text.length,
-      ),
+      text: appended,
+      selection: keepCaret
+          ? selection
+          : TextSelection.collapsed(offset: appended.length),
     );
   }
 
@@ -2911,14 +2922,22 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           Padding(
             key: _replyAnchorKey,
             padding: EdgeInsets.zero,
-            child: Semantics(
-              liveRegion: true,
-              child: SelectableText(
-                _voiceReplyText,
-                key: const ValueKey('hands-free-reply-text'),
-                style: textTheme.titleLarge?.copyWith(height: 1.45),
-              ),
+            // 正文不挂 liveRegion：整段回复经常几百字，读屏会一口气读完、中途
+            // 停不下来，反而压掉后续的状态播报。改由下面那条极短的播报节点
+            // 声明「回复到了」，正文交给用户自己点选阅读（§6.125 §11.16）。
+            child: SelectableText(
+              _voiceReplyText,
+              key: const ValueKey('hands-free-reply-text'),
+              style: textTheme.titleLarge?.copyWith(height: 1.45),
             ),
+          ),
+        if (_voiceReplyText.isNotEmpty)
+          Semantics(
+            key: const ValueKey('hands-free-reply-announce'),
+            container: true,
+            liveRegion: true,
+            label: '回复已到达，正文可点选阅读',
+            child: const SizedBox.shrink(),
           ),
         if (_voiceReplyLoading) ...[
           const LinearProgressIndicator(),
@@ -2942,14 +2961,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             key: const ValueKey('hands-free-reply-audio-available'),
             style: textTheme.bodyLarge,
           ),
+        // 重播是可选动作，不能和「发送」同为主按钮：同一屏两个同等权重的
+        // 实心按钮会让主流程（说完就发）失去唯一入口（§6.125 §11.16）。
         SizedBox(
           width: double.infinity,
-          child: FilledButton.icon(
+          child: OutlinedButton.icon(
             key: const ValueKey('hands-free-replay-reply'),
             onPressed: _busy || _fillBusy || !_pageActive
                 ? null
                 : _replayVoiceReply,
-            style: FilledButton.styleFrom(minimumSize: const Size(48, 56)),
+            style: OutlinedButton.styleFrom(minimumSize: const Size(48, 56)),
             icon: const Icon(Icons.replay),
             label: const Text('重播最近回复'),
           ),
@@ -3059,7 +3080,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       });
       return;
     }
-    widget.onClose?.call();
+    // 关窗出口只留一个：Esc 也要经过播放确认与草稿确认，否则键盘用户与
+    // 点「关闭」的用户会看到两套不一样的保护（§6.125 §11.16）。
+    unawaited(_handleSystemBack());
   }
 
   Future<void> _addFiles(List<DroppedFile> files) async {
@@ -3163,7 +3186,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       return;
     }
 
-    if (_hasDraft || _hasPendingVoice) {
+    // 播放中关窗先问一次：正在听的语音会被直接切断。此时麦克风本来就因播放
+    // 而暂停，手上那句转写不是「正在采集的内容」，所以不再叠一个丢弃确认——
+    // 两个弹框连着弹是最容易被骂的一种交互（§6.125 §11.16）。
+    final playing = _isReplyPlaying;
+    if (!_hasDraft && playing) {
+      final stop = await _confirmStopPlayback();
+      if (!stop || !mounted) return;
+      _close();
+      return;
+    }
+    if (_hasDraft || (_hasPendingVoice && !playing)) {
       final discard = await _confirmDiscard();
       if (!discard || !mounted) return;
     }
@@ -3191,6 +3224,66 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
     final navigator = Navigator.maybeOf(context);
     if (navigator != null && navigator.canPop()) navigator.pop();
+  }
+
+  /// 回复还在播放时关窗，先确认：关闭会直接切断正在听的语音。
+  ///
+  /// 只在真正处于播放阶段时问一次；播完、跳过播放或已经暂停都不打扰用户。
+  bool get _isReplyPlaying =>
+      widget.handsFree &&
+      _handsFreeManaged &&
+      _handsFreeStage == _HandsFreeStage.playing &&
+      (_voiceReplyAutoPlay || _voiceReplyManualPlay);
+
+  Future<bool> _confirmStopPlayback() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('overlay-playback-close-dialog'),
+        title: const Text('回复还在播放，要关闭吗？'),
+        content: const Text('关闭会停止本次播放；正文已经保留，可回主窗口再听。'),
+        actions: [
+          TextButton(
+            key: const ValueKey('overlay-playback-close-cancel'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('继续听'),
+          ),
+          FilledButton(
+            key: const ValueKey('overlay-playback-close-confirm'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('关闭并停止播放'),
+          ),
+        ],
+      ),
+    );
+    // 点遮罩/返回键关掉对话框 = 不关闭（默认留在播放中）。
+    return confirmed ?? false;
+  }
+
+  /// 长错误的完整内容：省略号之外的部分只有这里能看到。
+  void _showHintDetail(String text) {
+    unawaited(
+      showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          key: const ValueKey('hands-free-feedback-dialog'),
+          title: const Text('完整提示'),
+          content: SingleChildScrollView(
+            child: SelectableText(
+              text,
+              key: const ValueKey('hands-free-feedback-full'),
+            ),
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('hands-free-feedback-close'),
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('知道了'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   /// 丢掉草稿前的确认框。返回 true 表示用户确认丢弃。
@@ -3611,6 +3704,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                         ),
                       ),
                     ),
+                    // 三行以外的失败原因（服务端错误码、附件名清单）会被省略号
+                    // 吃掉，而免手页恰恰不允许用户「凑近点看」。长错误给一个
+                    // 展开入口，短错误不占位（§6.125 §11.16）。
+                    if (hint.kind == HintKind.error &&
+                        hint.text.characters.length > 40)
+                      TextButton.icon(
+                        key: const ValueKey('hands-free-feedback-detail'),
+                        onPressed: () => _showHintDetail(hint.text),
+                        icon: const Icon(Icons.unfold_more, size: 18),
+                        label: const Text('查看完整提示'),
+                      ),
                   ],
 
                   if (heard != null) ...[
@@ -3915,21 +4019,40 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 免手页的非视觉提示：不同事件给不同的触觉强度与系统提示音。
   ///
   /// 只区分「提交成功 / 需要重说 / 回复到达」三件事，不朗读内容；真正的状态
-  /// 播报需要合成能力，仍是未实现能力（§6.125 §11.14）。桌面和不支持触觉的
+  /// 播报需要合成能力，仍是未实现能力（§6.125 §11.16）。桌面和不支持触觉的
   /// 平台自动退化为空操作，不能拿它替代状态文字。
   void _handsFreeCue(_HandsFreeCue cue) {
     if (!widget.handsFree || !_pageActive) return;
     switch (cue) {
       case _HandsFreeCue.sent:
         unawaited(HapticFeedback.mediumImpact());
-        unawaited(SystemSound.play(SystemSoundType.click));
+        unawaited(_playCueSound(urgent: false));
       case _HandsFreeCue.replyArrived:
         unawaited(HapticFeedback.mediumImpact());
-        unawaited(SystemSound.play(SystemSoundType.alert));
+        unawaited(_playCueSound(urgent: true));
       case _HandsFreeCue.needsRepeat:
         unawaited(HapticFeedback.heavyImpact());
-        unawaited(SystemSound.play(SystemSoundType.alert));
+        unawaited(_playCueSound(urgent: true));
     }
+  }
+
+  /// 系统提示音：`alert` 只在桌面平台有实现，Android/iOS 会**静默忽略**
+  /// （`SystemSound` 文档明写「desktop platforms are the only platforms that
+  /// support a system alert sound」）。
+  ///
+  /// 所以移动端退回 `click`：它至少保证「不看屏也知道发生了一件事」，两个等级的
+  /// 区别由触觉强度承担。真正的多音色 earcon 需要自带音频资源或播放器，会和
+  /// 免手播放抢媒体租约，不在本页做（§6.125 §11.16）。
+  Future<void> _playCueSound({required bool urgent}) {
+    final desktop = switch (Theme.of(context).platform) {
+      TargetPlatform.linux ||
+      TargetPlatform.macOS ||
+      TargetPlatform.windows => true,
+      _ => false,
+    };
+    return SystemSound.play(
+      desktop && urgent ? SystemSoundType.alert : SystemSoundType.click,
+    );
   }
 
   /// 回复正文首次到手：把滚动区带到正文。

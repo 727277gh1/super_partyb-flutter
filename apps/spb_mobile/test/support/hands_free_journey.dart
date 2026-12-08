@@ -491,6 +491,13 @@ void registerHandsFreeJourneys() {
           findsOneWidget,
         );
         await tap('hands-free-close');
+        // 播放中点关闭会先问「要不要切断正在听的语音」，与草稿确认一样按需点掉。
+        if (find
+            .byKey(const ValueKey('overlay-playback-close-confirm'))
+            .evaluate()
+            .isNotEmpty) {
+          await tap('overlay-playback-close-confirm');
+        }
         if (find
             .byKey(const ValueKey('overlay-discard-confirm'))
             .evaluate()
