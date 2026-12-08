@@ -647,6 +647,49 @@ void main() {
     expect(submit.calls, isEmpty, reason: '取消不是发送授权');
   });
 
+  testWidgets('本次不播报只改这一轮，不改保存的偏好', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final player = _Player();
+    final tts = <bool>[];
+    final reply = _FakeVoiceReply(
+      QuickCaptureVoiceReplyResult(text: '回复正文', audio: [_audioFile()]),
+    );
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        ttsEnabled: true,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'once'),
+        replyFactory: () => reply,
+        loadMedia: (_, _) async => '/tmp/reply.wav',
+        createPlayer: () => player,
+        onTtsChanged: tts.add,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await tester.pumpAndSettle();
+    expect(player.playing, isTrue, reason: '默认开启自动播报');
+    expect(
+      find.byKey(const ValueKey('hands-free-skip-tts-once')),
+      findsOneWidget,
+    );
+    await tester.tap(find.byKey(const ValueKey('hands-free-skip-tts-once')));
+    await tester.pumpAndSettle();
+    expect(player.playing, isFalse, reason: '本次不播报要立刻停，已经开播也一样');
+    expect(tts, isEmpty, reason: '“本次”不能改写保存的偏好');
+    expect(find.textContaining('本次不自动播报'), findsWidgets);
+    expect(
+      find.byKey(const ValueKey('hands-free-skip-tts-once')),
+      findsNothing,
+      reason: '已经撤掉这一轮，按钮不该继续承诺还能撤',
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('开启自动播报后发送不关页，等待同一请求的回复语音', (tester) async {
     createVoice();
     final reply = _FakeVoiceReply(

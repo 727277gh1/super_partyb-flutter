@@ -820,3 +820,26 @@ desktop 95），全仓分析与 27 个守卫脚本通过，Android arm64 debug A
 草稿不变）。features 2010 项通过，`dart analyze` 与 `tools/check_*.sh` 通过。
 
 仍缺：播报偏好「仅本次」、长对话的回复历史、状态语音播报（需合成能力）。
+
+### 11.18 「本次不播报」：一次性需求不能改写长期配置
+
+免手页的播报开关是**持久偏好**（与设置页 `continuous_voice_settings_card` 同一个
+`handsFreeTtsEnabled`），但「现在不能出声」几乎总是临时的：在会议室、旁边有人
+睡、正在打电话。只给持久开关，等于强迫用户用一次性需求改写长期配置，下次还得
+再改回来。
+
+修复：`_revokeAutoplayThisRound()` 只撤**这一轮**的 `_voiceReplyAutoPlay`，
+不动 `_ttsEnabled`、也不调 `onHandsFreeTtsChanged`；回复区在自动播报生效期间
+显示「本次不播报」（`hands-free-skip-tts-once`）。已经开播的立刻停（用户的意思
+是「现在别出声」），并如实说明「本次不自动播报；可点“重播最近回复”手动听」——
+不能复用 `_ttsResultHint`，那组文案描述的是「偏好开启时」的行为，会说出「正在
+自动播报」。开关旁补一句「上面的开关会保存为默认，下次也生效」，把一次性与持久
+两种意图分开说清楚。
+
+验收：新增「本次不播报只改这一轮，不改保存的偏好」（`onTtsChanged` 无回调、
+播放器 `playing` 变 false、按钮消失、提示不再宣称正在播报）。features 2011 项、
+mobile 281 项、desktop 311 项通过，`dart analyze` 与 `tools/check_*.sh` 通过。
+
+仍缺：长对话的回复历史（只保留最近一条）；状态语音播报（需合成能力）；门控文案
+`_handsFreeSubmitBlockedReason` 与 `_autoSendRejectionText` 输入不同（前者是页面
+状态、后者是域返回的拒绝原因），暂不合并，避免为合并而造一层假抽象。

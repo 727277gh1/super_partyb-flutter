@@ -2858,19 +2858,34 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   void _setTtsEnabled(bool enabled) {
-    setState(() {
-      _ttsEnabled = enabled;
-      // 再开启偏好只对下一次回复生效，不追认本次自动出声资格。
-      if (!enabled) {
-        _voiceReplyAutoPlay = false;
-        if (_voiceReplyTtsStatus != null) {
-          _voiceReplyHint = _ttsResultHint(_voiceReplyTtsStatus!);
-        }
-      }
-    });
+    setState(() => _ttsEnabled = enabled);
+    // 再开启偏好只对下一次回复生效，不追认本次自动出声资格。
     widget.onHandsFreeTtsChanged?.call(enabled);
-    if (!enabled &&
-        !_voiceReplyLoading &&
+    if (!enabled) _revokeAutoplayThisRound();
+  }
+
+  /// 撤掉**这一轮**的自动出声，不改保存的偏好。
+  ///
+  /// 免手页的开关是持久偏好（设置页同一个开关），而「现在这个环境不能出声」
+  /// 多半是临时的（在会议室、旁边有人睡）。只让用户改开关，等于用一次性需求
+  /// 改写长期配置，下次还得再改回来（§6.125 §11.18）。
+  void _revokeAutoplayThisRound() {
+    if (!_voiceReplyAutoPlay) return;
+    setState(() {
+      _voiceReplyAutoPlay = false;
+      // 不能说成「正在自动播报」：`_ttsResultHint` 描述的是偏好开启时的行为。
+      _voiceReplyHint = _voiceReplyAudio.isEmpty
+          ? '本次不自动播报；正文会显示在这里'
+          : '本次不自动播报；可点“重播最近回复”手动听';
+    });
+    // 已经开播的要立刻停：用户的意思是「现在别出声」。
+    unawaited(
+      _voiceReplyPlayerControl.stop().catchError((Object _) {
+        if (!mounted) return;
+        setState(() => _voiceReplyHint = '无法停止播放，请手动暂停或点“开始听”重试');
+      }),
+    );
+    if (!_voiceReplyLoading &&
         _handsFreeStage == _HandsFreeStage.playing &&
         !_voiceReplyManualPlay) {
       unawaited(
@@ -3035,9 +3050,20 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           ],
         ),
         Text(
-          '群未开启语音回复时只显示文字',
+          '群未开启语音回复时只显示文字；上面的开关会保存为默认，下次也生效',
           style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
         ),
+        // 只想安静这一轮：不碰保存的偏好，避免一次性需求改写长期配置。
+        if (_voiceReplyAutoPlay)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              key: const ValueKey('hands-free-skip-tts-once'),
+              onPressed: _revokeAutoplayThisRound,
+              icon: const Icon(Icons.volume_off),
+              label: const Text('本次不播报'),
+            ),
+          ),
       ],
     );
   }
