@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 
 import 'package:spb_api/spb_api.dart';
@@ -384,6 +385,27 @@ enum _HandsFreeTone { listening, busy, playing, paused, error, idle }
 /// 只分三级，不能用大量提示音：事件越多用户越分不清（§6.125 §11.14）。
 enum _HandsFreeCue { sent, replyArrived, needsRepeat }
 
+/// 一轮回复的存档，用于「之前的回复」列表（§6.125 §11.19）。
+///
+/// 只留本次会话内的有界条数：这是让用户回头再听一遍，不是消息历史。
+class _HandsFreeReplyRecord {
+  const _HandsFreeReplyRecord({
+    required this.requestId,
+    required this.input,
+    required this.text,
+    required this.audio,
+    required this.ttsStatus,
+  });
+
+  final String requestId;
+
+  /// 触发这次回复的那句话（列表里说明「这条是在回答什么」）。
+  final String input;
+  final String text;
+  final List<AgentFileItem> audio;
+  final QuickCaptureTtsStatus ttsStatus;
+}
+
 class _HandsFreeStatusVisual {
   const _HandsFreeStatusVisual(this.tone, this.icon);
 
@@ -650,6 +672,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   /// 回复正文的滚动锚点（正文到达后滚到可见位置）。
   final _replyAnchorKey = GlobalKey();
+
+  /// 本次会话内的回复存档（最近的在最后）与当前选中的请求。
+  ///
+  /// 有界：免手场景要的是「刚才那句再说一遍」，不是可翻阅的消息历史。
+  final _replyHistory = <_HandsFreeReplyRecord>[];
+  static const _replyHistoryLimit = 6;
+  String? _voiceReplyRequestId;
+  bool _historyExpanded = false;
 
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
   CancelSignal? _decideSignal;
@@ -1674,6 +1704,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _reentry.clear();
     _rerecordPlan = null;
     _editSession.invalidate(reason);
+    _replyHistory.clear();
+    _voiceReplyRequestId = null;
     _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     // 上一账号的转写不能落进新账号的草稿：先丢弃结果再停采集，否则控制器里
     // 残留的 transcript 会在「非连续模式」分支被当作正文追加。
@@ -2718,6 +2750,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyAutoPlay = _ttsEnabled;
       _voiceReplyManualPlay = false;
       _voiceReplyPlaybackEpoch++;
+      _voiceReplyRequestId = requestId;
       _voiceReplyAudio = const [];
       _voiceReplyLoading = true;
       _voiceReplyHint = '已发送，等待回复正文…';
@@ -2751,6 +2784,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           _voiceReplyTtsStatus = result.ttsStatus;
           _voiceReplyHint = _ttsResultHint(result.ttsStatus);
         });
+        if (_voiceReplyText.trim().isNotEmpty) {
+          _recordReply(
+            requestId: requestId,
+            input: input,
+            text: _voiceReplyText,
+            audio: _voiceReplyAudio,
+            ttsStatus: result.ttsStatus,
+          );
+        }
         if (firstText && _voiceReplyText.trim().isNotEmpty) {
           _handsFreeCue(_HandsFreeCue.replyArrived);
           _revealReplyText();
@@ -3064,6 +3106,56 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               label: const Text('本次不播报'),
             ),
           ),
+        // 之前的回复：只留最近几条，供「刚才那句再说一遍」（§6.125 §11.19）。
+        // 不放进发送流程，也不替代消息历史——它只是本次会话内的回看入口。
+        if (_earlierReplies.isNotEmpty) ...[
+          const Divider(height: SpbSpacing.lg),
+          TextButton.icon(
+            key: const ValueKey('hands-free-reply-history'),
+            onPressed: () =>
+                setState(() => _historyExpanded = !_historyExpanded),
+            icon: Icon(
+              _historyExpanded ? Icons.expand_less : Icons.expand_more,
+            ),
+            label: Text('之前的回复（${_earlierReplies.length}）'),
+          ),
+          if (_historyExpanded)
+            Column(
+              key: const ValueKey('hands-free-reply-history-list'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (index, record) in _earlierReplies.indexed)
+                  InkWell(
+                    key: ValueKey('hands-free-reply-history-$index'),
+                    onTap: () => _selectReplyFromHistory(record),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: SpbSpacing.sm,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            record.input,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                          Text(
+                            record.text,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: textTheme.bodyLarge,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+        ],
       ],
     );
   }
@@ -3250,6 +3342,63 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
     final navigator = Navigator.maybeOf(context);
     if (navigator != null && navigator.canPop()) navigator.pop();
+  }
+
+  /// 除当前这条之外的回复（最近的在最前）。
+  List<_HandsFreeReplyRecord> get _earlierReplies => _replyHistory
+      .where((r) => r.requestId != _voiceReplyRequestId)
+      .toList()
+      .reversed
+      .toList();
+
+  /// 存档一轮回复（有界、按请求去重）。
+  void _recordReply({
+    required String requestId,
+    required String input,
+    required String text,
+    required List<AgentFileItem> audio,
+    required QuickCaptureTtsStatus ttsStatus,
+  }) {
+    _replyHistory.removeWhere((r) => r.requestId == requestId);
+    _replyHistory.add(
+      _HandsFreeReplyRecord(
+        requestId: requestId,
+        input: input,
+        text: text,
+        audio: audio,
+        ttsStatus: ttsStatus,
+      ),
+    );
+    if (_replyHistory.length > _replyHistoryLimit) {
+      _replyHistory.removeRange(0, _replyHistory.length - _replyHistoryLimit);
+    }
+  }
+
+  /// 回到更早的一次回复：正文与语音都切过去，播放器仍走既有重播入口。
+  void _selectReplyFromHistory(_HandsFreeReplyRecord record) {
+    setState(() {
+      _voiceReplyRequestId = record.requestId;
+      _voiceReplyText = record.text;
+      _voiceReplyAudio = record.audio;
+      _voiceReplyTtsStatus = record.ttsStatus;
+      _voiceReplyLoading = false;
+      _voiceReplyHint = record.audio.isEmpty
+          ? '已切到更早的一次回复；这条没有语音'
+          : '已切到更早的一次回复；点“重播最近回复”会播这条';
+      _historyExpanded = false;
+    });
+  }
+
+  /// 无障碍播报：只在平台支持时发声（Android 的 announcement 已被官方标记
+  /// 为干扰性行为，靠 `liveRegion` 承担；iOS/web 用这条通道）。
+  ///
+  /// 这是**读屏用户**的通道，不是「自己会说话」：真正不带读屏的语音播报需要
+  /// 合成能力（服务端 TTS 或系统 TTS 插件），属新契约，见 §6.125 §11.19。
+  void _announceStatus(String message) {
+    final view = View.maybeOf(context);
+    if (view == null || !MediaQuery.supportsAnnounceOf(context)) return;
+    final direction = Directionality.maybeOf(context) ?? TextDirection.ltr;
+    unawaited(SemanticsService.sendAnnouncement(view, message, direction));
   }
 
   /// 「重说这一句」：丢掉这段没转出文字的录音，回到监听。
@@ -4091,12 +4240,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       case _HandsFreeCue.sent:
         unawaited(HapticFeedback.mediumImpact());
         unawaited(_playCueSound(urgent: false));
+        _announceStatus('已发送，正在等待回复');
       case _HandsFreeCue.replyArrived:
         unawaited(HapticFeedback.mediumImpact());
         unawaited(_playCueSound(urgent: true));
+        _announceStatus('回复已到达');
       case _HandsFreeCue.needsRepeat:
         unawaited(HapticFeedback.heavyImpact());
         unawaited(_playCueSound(urgent: true));
+        _announceStatus('没听清，请再说一次');
     }
   }
 

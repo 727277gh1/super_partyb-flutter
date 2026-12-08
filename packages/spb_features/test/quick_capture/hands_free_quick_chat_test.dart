@@ -690,6 +690,122 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('可以回看并切回之前的回复', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const replies = [
+      QuickCaptureVoiceReplyResult(
+        text: '第一条回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+      QuickCaptureVoiceReplyResult(
+        text: '第二条回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    ];
+    var requests = 0;
+    var served = 0;
+    await tester.pumpWidget(
+      build(
+        initialText: '第一问',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(
+          requestIdFactory: () => 'history-${requests++}',
+        ),
+        replyFactory: () => _FakeVoiceReply(replies[served++]),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('第一条回复正文'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-reply-history')),
+      findsNothing,
+      reason: '只有一条回复时没有可回看的内容',
+    );
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '第二问');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('第二条回复正文'), findsOneWidget);
+    final history = find.byKey(const ValueKey('hands-free-reply-history'));
+    expect(history, findsOneWidget);
+    expect(find.text('之前的回复（1）'), findsOneWidget);
+    await tester.tap(history);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('hands-free-reply-history-0')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('第一条回复正文'),
+      findsOneWidget,
+      reason: '选中更早的回复后正文要切过去，才能重播它',
+    );
+    expect(find.text('第二条回复正文'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('读屏可用时播报发送与回复到达，不支持时不硬播', (tester) async {
+    createVoice();
+    final announcements = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler<Object?>(
+      SystemChannels.accessibility,
+      (message) async {
+        if (message is Map && message['type'] == 'announce') {
+          final data = message['data'];
+          if (data is Map) announcements.add('${data['message']}');
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger
+          .setMockDecodedMessageHandler<Object?>(
+            SystemChannels.accessibility,
+            null,
+          ),
+    );
+    Future<void> pumpWith({required bool supportsAnnounce}) async {
+      tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+          FakeAccessibilityFeatures(supportsAnnounce: supportsAnnounce);
+      final reply = _FakeVoiceReply(
+        const QuickCaptureVoiceReplyResult(
+          text: '回复正文',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.disabled,
+        ),
+      );
+      await tester.pumpWidget(
+        build(
+          initialText: '问题',
+          autoStartVoice: false,
+          store: SubmissionAttemptStore(requestIdFactory: () => 'announce'),
+          replyFactory: () => reply,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    }
+
+    // 平台不说话时不硬播：Android 的 announcement 会打断读屏队列。
+    await pumpWith(supportsAnnounce: false);
+    expect(announcements, isEmpty);
+    await pumpWith(supportsAnnounce: true);
+    expect(announcements, contains('已发送，正在等待回复'));
+    expect(announcements, contains('回复已到达'));
+    tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue();
+    addTearDown(
+      tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue,
+    );
+  });
+
   testWidgets('开启自动播报后发送不关页，等待同一请求的回复语音', (tester) async {
     createVoice();
     final reply = _FakeVoiceReply(
