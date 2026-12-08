@@ -38,6 +38,7 @@ void main() {
       Object? env = const {'K': 'V'},
       Object? defaultModelId = 'm1',
       Object? modelTier = 'large',
+      Object? ttsProfileId = 'warm',
     }) => {
       'id': id,
       'name': name,
@@ -53,6 +54,7 @@ void main() {
       'env': env,
       'default_model_id': defaultModelId,
       'model_tier': modelTier,
+      'tts_profile_id': ttsProfileId,
       'created_at': '2024-03-05T08:00:00Z',
       'updated_at': '2024-03-05T08:09:10Z',
     };
@@ -68,7 +70,12 @@ void main() {
       expect(a.providerType, 'pigo');
       expect(a.defaultModelId, 'm1');
       expect(a.modelTier, 'large');
+      expect(a.ttsProfileId, 'warm');
       expect(a.createdAt, DateTime.parse('2024-03-05T08:00:00Z').toLocal());
+    });
+
+    test('tts_profile_id：缺失归一成空串（不绑定声音方案）', () {
+      expect(Agent.fromJson(agentJson(ttsProfileId: null)).ttsProfileId, '');
     });
 
     test('label：名称缺失时回落 id（不显示空白）', () {

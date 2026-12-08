@@ -29,6 +29,7 @@ class Agent {
     this.env,
     this.defaultModelId = '',
     this.modelTier = '',
+    this.ttsProfileId = '',
     this.createdAt,
     this.updatedAt,
     this.raw = const {},
@@ -69,6 +70,11 @@ class Agent {
   /// 模型档位（`small` / `large` 等）。
   final String modelTier;
 
+  /// 声音方案 id（服务端 `tts_profiles`）。空 = 沿用群组/全局默认音色。
+  ///
+  /// 客户端只做透传与展示，不解析厂商参数——音色与参数真源在服务端方案里。
+  final String ttsProfileId;
+
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
@@ -98,6 +104,7 @@ class Agent {
     env: _map(json['env']),
     defaultModelId: (json['default_model_id'] ?? '').toString(),
     modelTier: (json['model_tier'] ?? '').toString(),
+    ttsProfileId: (json['tts_profile_id'] ?? '').toString(),
     createdAt: _date(json['created_at']),
     updatedAt: _date(json['updated_at']),
     raw: json,
