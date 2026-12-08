@@ -16,6 +16,23 @@ abstract class MediaPlayback extends ChangeNotifier {
   double get rate;
   String? get error;
   Future<void> open(String localPath);
+
+  /// 底层是否支持原生播放列表：为 true 时 TTS 分段放进同一个列表连续出声，
+  /// 段与段之间由解码器直接接续（mpv gapless），不再逐段 stop/open。
+  bool get supportsPlaylist => false;
+
+  /// 以播放列表打开（至少一段）。不支持列表的播放器退回单段 [open]。
+  Future<void> openPlaylist(List<String> localPaths) => open(localPaths.first);
+
+  /// 向当前播放列表尾部追加一段本地文件。
+  Future<void> appendToPlaylist(String localPath) async {}
+
+  /// 播放列表中的当前段序号（从 0 开始）；单段播放恒为 0。
+  int get playlistIndex => 0;
+
+  /// 跳到播放列表中的指定段；不支持列表的播放器忽略该调用。
+  Future<void> jump(int index) async {}
+
   Future<void> play();
   Future<void> pause();
   Future<void> stop();
@@ -297,6 +314,44 @@ class MediaKitPlayback extends MediaPlayback {
   double get rate => _player.state.rate;
   @override
   String? get error => _error;
+
+  @override
+  bool get supportsPlaylist => true;
+
+  @override
+  int get playlistIndex => _player.state.playlist.index;
+
+  @override
+  Future<void> openPlaylist(List<String> localPaths) async {
+    if (_closed) throw StateError('媒体播放已关闭');
+    if (localPaths.isEmpty) throw StateError('播放列表为空');
+    _error = null;
+    await coordinator.acquire(
+      this,
+      _pauseForTakeover,
+      handsFreeReply: _handsFreeReply,
+      start: () async {
+        if (!_closed) {
+          await _player.open(
+            Playlist([for (final path in localPaths) Media(path)]),
+          );
+        }
+      },
+    );
+  }
+
+  @override
+  Future<void> appendToPlaylist(String localPath) async {
+    if (_closed) throw StateError('媒体播放已关闭');
+    // mpv 的 loadfile append：后续分段进入同一列表，跨段不重新初始化解码器。
+    await _player.add(Media(localPath));
+  }
+
+  @override
+  Future<void> jump(int index) async {
+    if (_closed) throw StateError('媒体播放已关闭');
+    await _player.jump(index);
+  }
 
   @override
   Future<void> open(String localPath) async {

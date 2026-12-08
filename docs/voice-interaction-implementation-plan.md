@@ -2,7 +2,7 @@
 
 状态：**V0–V3b 代码切片已完成；§6.124 §7 的「无法识别后语音重输」客户端闭环已有实现与历史无头测试记录（2026-12）；语音接口已接线，真实 Jev/改写模型线路、真实音频与真机端到端仍未验收，未部署、不构成发布声明**。设计依据为 [§6.123](design-decisions/voice-interaction-decision.md)，重输方案见 [§6.124 §7](design-decisions/voice-agent-tools.md#7-无法识别后的语音重输已实现待真实验收)。本文保留任务边界与验收口径，实际能力以「当前交付状态」和代码为准。
 
-**当前修复进度**：迟到语音动作及发送确认已增加客户端快照/代次拦截，真实前台与页面资格、资源回收及再唤醒/失败恢复已接通，TTS 分页/文件状态与完整性、原页文字降级、自动播报取消控制及最近回复重播、有条件半双工续听和小屏交互均已接通（§9、§6.125 §11.5–§11.13）。最终双端假网络旅程、指定回归、全仓分析、守卫与 Android 调试构建已通过；真实模型、真实音频与真机验收仍待完成（§9.12）。审查基线为 `8a4205f`，下文历史记录与本轮证据分别保存。
+**当前修复进度**：TTS 分段已改为原生播放列表连续播放（§9.13）；迟到语音动作及发送确认已增加客户端快照/代次拦截，真实前台与页面资格、资源回收及再唤醒/失败恢复已接通，TTS 分页/文件状态与完整性、原页文字降级、自动播报取消控制及最近回复重播、有条件半双工续听和小屏交互均已接通（§9、§6.125 §11.5–§11.13）。最终双端假网络旅程、指定回归、全仓分析、守卫与 Android 调试构建已通过；真实模型、真实音频与真机验收仍待完成（§9.12）。审查基线为 `8a4205f`，下文历史记录与本轮证据分别保存。
 
 **后续交互方案（客户端已落地）**：以 [§6.124 §7「无法识别后的语音重输」](design-decisions/voice-agent-tools.md#7-无法识别后的语音重输已实现待真实验收) 替代逐句候选选择。现在页面先把本句暂存、按动作边界执行，`unknown` 时客户端反馈并恢复听写等待重说，跳过是独立的闭集控制；保留未完成输入的提交门控，跳过后仍须新的发送授权。切片顺序与逐项提交、自动化结果、回退方式和真机待验项见[§7.6–§7.7](design-decisions/voice-agent-tools.md#77-实施结果2026-12)。现有决策接口无自由文本追问字段，所以只用固定的完整重述提示。简短听觉播报**本轮未实现**（见[§7.6](design-decisions/voice-agent-tools.md#76-本轮实施边界2026-12)）。下文 V1/V2/V3 中「逐句候选采纳/丢弃」的描述保留为历史切片记录，页面已不再使用该候选面板。
 
@@ -572,3 +572,32 @@ Android APK 位于 `apps/spb_mobile/build/app/outputs/flutter-apk/app-debug.apk`
 证明。已交付的是**群回复 TTS 播放、最近回复重播和条件续听**；短状态合成播报、草稿回读
 尚未实现，持久 `input_session`/输入动作/SSE 动作/Agent 草稿工具仍是提案。
 无后台采播、全双工或播放中语音打断能力声明。未部署、未发布、未 push；APK 保持在 Git 外。
+
+### 9.13 TTS 分段无缝播放（原生播放列表）验收记录
+
+接缝根因：分段之间执行 `stop()` → 下载 → `open()` 下一段，每次都要重新初始化解码器，
+再叠加取文件延迟，听感就是「说完一句、停半拍、再起一句」。此项只改客户端播放方式，
+不改 Go API、分段数量、服务端合成与缓存策略。
+
+实现：`MediaPlayback` 增加 `supportsPlaylist/openPlaylist/appendToPlaylist/playlistIndex/jump`，
+`MediaKitPlayback` 用 `Player.open(Playlist([...]))` + `Player.add(Media(...))`（mpv
+`loadfile append`）；`AgentMediaPreview` 在 TTS 分段队列上改为单一列表播放——首段打开列表，
+后续段下载完成即追加，段间由解码器直接接续（mpv 默认 `gapless-audio=weak`，同编码同采样率
+的 mpv3 分段满足条件）。段序号跟随原生 `playlist-index`，「第 n / m 段」、缓存回收窗口与
+上一段/下一段按钮改为列表内 `jump`；晚到分段仍走追加，追加发生在列表播完之后才跳到新段。
+普通单段音频与视频保持原有单文件打开。
+
+本次在仓库根实际执行：
+
+- `(cd packages/spb_features && flutter test)` → **2017 pass**；
+  `(cd packages/spb_platform && flutter test)` → **410 pass**；
+  `(cd apps/spb_desktop && flutter test)` → **311 pass**；
+  `(cd apps/spb_mobile && flutter test)` → **281 pass**。
+- `dart analyze .` → **No issues found!**；`tools/check_*.sh` 全部通过；`dart format` 无改动。
+- 新增回归 `packages/spb_features/test/chat/agent_media_playlist_test.dart`：断言首段只
+  `openPlaylist` 一次、后续段走 `appendToPlaylist`、段间无 `stop/open`、段序号跟随列表、
+  播完只结束一次、列表内跳段不重新下载。
+
+未验证：真实设备上 mpv 的实际接缝听感、不同编码（wav/不同采样率）下 gapless 是否退化为
+普通切换、以及追加失败时的逐段退回路径。mp3 编码器 padding（每段约 20–30 ms）仍存在，
+本项只消除 stop/open 与取文件造成的可感知停顿。
