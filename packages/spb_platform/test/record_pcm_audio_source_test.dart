@@ -89,6 +89,7 @@ void main() {
 
   test('真实采集封装按 PCM16 16 kHz 单声道启动，暂停立即关闭并解释原因', () async {
     await activation.setEnabled(true);
+    expect(platform.requested!.noiseSuppress, isFalse);
     expect(platform.requested!.encoder, AudioEncoder.pcm16bits);
     expect(platform.requested!.sampleRate, 16000);
     expect(platform.requested!.numChannels, 1);
@@ -129,6 +130,14 @@ void main() {
     platform.configChanged!(platform.requested!.copyWith(numChannels: 2));
     await fixture.flush();
     expect(activation.phase, VoiceActivationPhase.error);
+  });
+
+  test('连续听写请求平台降噪，暂停恢复仍使用听写配置', () async {
+    await activation.startContinuousListening();
+    expect(platform.requested!.noiseSuppress, isTrue);
+    await activation.pauseContinuous();
+    await activation.resumeContinuous();
+    expect(platform.requested!.noiseSuppress, isTrue);
   });
 
   test('用户停止不误报系统异常；迟到事件不重启设备', () async {

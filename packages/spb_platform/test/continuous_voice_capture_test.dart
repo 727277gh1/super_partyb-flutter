@@ -124,6 +124,27 @@ void main() {
     expect(controller.phase, VoiceActivationPhase.review);
   }
 
+  test('连续听写忽略宽带噪声和间歇敲击，同一设备随后仍能收句', () async {
+    await controller.startContinuousListening();
+    final random = math.Random(2026);
+    feed(
+      List.generate(
+        80,
+        (_) => _encode(
+          List.generate(320, (_) => (random.nextDouble() - 0.5) * 0.25),
+        ),
+      ),
+    );
+    for (var tap = 0; tap < 10; tap++) {
+      feed(speech(2));
+      feed(List.generate(4, (_) => _silence()));
+    }
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(uploads, isEmpty);
+    await completeUtterance();
+    expect(uploads, hasLength(1));
+  });
+
   test('免手回复先关麦再获媒体租约，最终释放后仅显式许可续听一次', () async {
     final coordinator = MediaPlaybackCoordinator(
       suspendWake: () => controller.pauseForManualRecording(),

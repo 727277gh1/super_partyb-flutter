@@ -28,7 +28,13 @@ abstract interface class PcmAudioEventSource {
   Stream<PcmAudioSourceEvent> get events;
 }
 
-class RecordPcmAudioSource implements PcmAudioSource, PcmAudioEventSource {
+/// 听写可以请求系统降噪；录制/匹配既有唤醒模板仍使用同一种原始输入。
+abstract interface class DictationPcmAudioSource implements PcmAudioSource {
+  Future<Stream<Uint8List>> startDictation();
+}
+
+class RecordPcmAudioSource
+    implements DictationPcmAudioSource, PcmAudioEventSource {
   AudioRecorder? _recorder;
   StreamSubscription<RecordState>? _states;
   final _events = StreamController<PcmAudioSourceEvent>.broadcast();
@@ -37,7 +43,12 @@ class RecordPcmAudioSource implements PcmAudioSource, PcmAudioEventSource {
   Stream<PcmAudioSourceEvent> get events => _events.stream;
 
   @override
-  Future<Stream<Uint8List>> start() async {
+  Future<Stream<Uint8List>> start() => _start(noiseSuppress: false);
+
+  @override
+  Future<Stream<Uint8List>> startDictation() => _start(noiseSuppress: true);
+
+  Future<Stream<Uint8List>> _start({required bool noiseSuppress}) async {
     final recorder = _recorder ??= AudioRecorder();
     if (!await recorder.hasPermission()) {
       throw const VoicePermissionDeniedException();
@@ -57,13 +68,13 @@ class RecordPcmAudioSource implements PcmAudioSource, PcmAudioEventSource {
       }
     });
     return recorder.startStream(
-      const RecordConfig(
+      RecordConfig(
         encoder: AudioEncoder.pcm16bits,
         sampleRate: WakeWordMfcc.sampleRate,
         numChannels: 1,
         autoGain: false,
         echoCancel: false,
-        noiseSuppress: false,
+        noiseSuppress: noiseSuppress,
       ),
     );
   }
@@ -718,7 +729,10 @@ class VoiceActivationController extends ChangeNotifier {
             },
           );
         }
-        final stream = await source.start();
+        final input = source;
+        final stream = continuous && input is DictationPcmAudioSource
+            ? await input.startDictation()
+            : await input.start();
         if (_disposed || epoch != _epoch) {
           await source.stop();
           return;
@@ -834,11 +848,19 @@ class VoiceActivationController extends ChangeNotifier {
       energy += v * v;
     }
     final rms = math.sqrt(energy / pcm.length);
-    final speech = rms > _energyThreshold;
+    final aboveNoise = rms > _energyThreshold;
+    // 只在等待开口时增加有声特征门控；录音一旦开始，不裁掉清辅音。
+    final speech =
+        aboveNoise &&
+        (!_continuous ||
+            phase != VoiceActivationPhase.listening ||
+            _hasVoicedOnset(pcm));
     _rms = rms;
     _speech = speech;
     if (energy == 0) _zeroFrames++;
-    if (!speech) _noiseFloor = 0.98 * _noiseFloor + 0.02 * math.min(rms, 0.012);
+    if (!aboveNoise) {
+      _noiseFloor = 0.98 * _noiseFloor + 0.02 * math.min(rms, 0.012);
+    }
     _frames++;
     if (phase == VoiceActivationPhase.recording) {
       _command.add(raw);
@@ -958,7 +980,36 @@ class VoiceActivationController extends ChangeNotifier {
     }
   }
 
-  /// 连续监听中：不跑 DTW，靠能量判定开口；proll 覆盖检测延迟。
+  /// 轻量起声筛选，不是声纹验证。16 kHz / 20 ms 帧经四点平均降采样，
+  /// 在 80–500 Hz 基频范围查找周期性；白噪声和孤立脉冲通常无稳定周期。
+  /// 去均值避免直流偏置被误认作周期。仅判定何时起录，保留原始 pre-roll。
+  static bool _hasVoicedOnset(List<double> pcm) {
+    final frame = Float64List(pcm.length ~/ 4);
+    var sum = 0.0;
+    for (var i = 0; i < frame.length; i++) {
+      final j = i * 4;
+      final v = (pcm[j] + pcm[j + 1] + pcm[j + 2] + pcm[j + 3]) / 4;
+      frame[i] = v;
+      sum += v;
+    }
+    final mean = sum / frame.length;
+    for (var i = 0; i < frame.length; i++) {
+      frame[i] -= mean;
+    }
+    for (var lag = 8; lag <= 50; lag++) {
+      var xy = 0.0, xx = 0.0, yy = 0.0;
+      for (var i = lag; i < frame.length; i++) {
+        final x = frame[i], y = frame[i - lag];
+        xy += x * y;
+        xx += x * x;
+        yy += y * y;
+      }
+      if (xy > 0 && xy * xy > 0.49 * xx * yy) return true;
+    }
+    return false;
+  }
+
+  /// 连续监听中不跑唤醒词匹配；pre-roll 覆盖起声检测延迟。
   void _continuousListeningFrame(Uint8List raw, bool speech) {
     _preRoll.addLast(raw);
     while (_preRoll.length > continuousConfig.preRollFrames) {
@@ -973,7 +1024,7 @@ class VoiceActivationController extends ChangeNotifier {
       _speechFrames++;
       _silence = 0;
       _captureElapsed = Duration.zero;
-    } else if (++_silence >= 25) {
+    } else if (++_silence >= 2) {
       _speechFrames = 0;
     }
     _decision = speech ? '听到声音，准备收句' : '等待说话';
