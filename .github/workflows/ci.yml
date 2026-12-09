@@ -513,15 +513,21 @@ jobs:
           [ -n "$DEF_CID" ] && args+=("--dart-define=SPB_OIDC_CLIENT_ID=$DEF_CID")
           [ -n "$DEF_HOST" ] && args+=("--dart-define=SPB_PREFERRED_HOSTS=$DEF_HOST")
           args+=("--dart-define=SPB_ENV=prod")
-          flutter build apk --release "${args[@]}"
+          # 单 ABI 包沿用原 versionCode，方便覆盖安装。
+          args+=(-P force-version-code-ignoring-abi=true)
+          flutter build apk --release --target-platform android-arm64 --split-per-abi "${args[@]}"
+          cd build/app/outputs/flutter-apk
+          mv app-arm64-v8a-release.apk app-release.apk
 
-      # APK 里的 AOT 快照是 lib/arm64-v8a/libapp.so（等）。同样断言默认地址
+      # APK 里的 AOT 快照是 lib/arm64-v8a/libapp.so。同样断言默认地址
       # 已被替换——APK 是最容易被随手发给别人安装的产物。
-      - name: Verify build defines reached the APK
+      - name: Verify APK ABI and build defines
         run: |
           set -euo pipefail
           apk=apps/spb_mobile/build/app/outputs/flutter-apk/app-release.apk
           [ -f "$apk" ] || { echo "❌ 未找到 $apk"; exit 1; }
+          abis=$(unzip -Z1 "$apk" | awk -F/ '$1 == "lib" && NF >= 3 {print $2}' | sort -u)
+          [[ "$abis" == arm64-v8a ]] || { echo "❌ APK 架构异常：$abis"; exit 1; }
           tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
           unzip -o -q "$apk" 'lib/*/libapp.so' -d "$tmp"
           shopt -s nullglob
