@@ -45,6 +45,7 @@ class LocalSpeakerExtractor {
     try {
       path = await (_copy ??= _model());
     } catch (_) {
+      // 模型准备失败时清掉缓存以允许重试，原异常继续交给调用方。
       _copy = null;
       rethrow;
     }

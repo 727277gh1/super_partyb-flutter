@@ -283,6 +283,7 @@ class VoiceActivationController extends ChangeNotifier {
       await saveTemplates(_profile(_templates, _reference!, enabled));
       if (!_disposed) _preferSpeaker = enabled;
     } catch (_) {
+      // 页面会展示保存失败的提示，保留此前已保存的偏好。
       if (!_disposed) error = '保存说话人偏好失败';
     } finally {
       _editingTemplates = false;
