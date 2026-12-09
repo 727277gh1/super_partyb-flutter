@@ -46,6 +46,41 @@ class _Activation extends VoiceActivationController {
 }
 
 void main() {
+  testWidgets('首次进入显示固定唤醒词，开启监听直接准备模型', (tester) async {
+    var opens = 0;
+    final activation = VoiceActivationController(
+      source: _UnusedAudio(),
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+      openFixedWakeDetector: () async {
+        opens++;
+        throw StateError('设备模型不可用');
+      },
+    );
+    await activation.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: VoiceActivationSettingsCard(controller: activation),
+          ),
+        ),
+      ),
+    );
+    expect(opens, 0);
+    expect(find.textContaining('说「你好乙方」'), findsOneWidget);
+    expect(find.text('录制自定义唤醒词'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('voice-enable')));
+    await tester.pumpAndSettle();
+    expect(opens, 1);
+    expect(activation.phase, VoiceActivationPhase.error);
+    expect(find.byKey(const ValueKey('voice-enroll')), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    activation.dispose();
+  });
+
   testWidgets('未录满时打开监听只展开录制引导，不自动开麦', (tester) async {
     final activation = _Activation();
     await activation.initialize();

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:spb_platform/spb_platform.dart';
 
-/// 显式开启模板监听；模板只存在本机，待机音频不上传。
+/// 显式开启本地唤醒监听；模板只存在本机，待机音频不上传。
 class VoiceActivationSettingsCard extends StatefulWidget {
   const VoiceActivationSettingsCard({super.key, required this.controller});
   final VoiceActivationController controller;
@@ -98,7 +98,9 @@ class _VoiceActivationSettingsCardState
                 contentPadding: EdgeInsets.zero,
                 title: const Text('监听唤醒词'),
                 subtitle: Text(
-                  count < 3
+                  controller.usesFixedWake
+                      ? '说「${FixedWakeDetector.phrase}」即可唤醒，可紧接着说正文。待机音频仅在本机处理。'
+                      : count < 3
                       ? '启用唤醒监听前，需先录制唤醒词。'
                       : '开启后持续用麦克风匹配唤醒词。待机音频不上传；唤醒后的语音会上传转写。',
                 ),
@@ -108,7 +110,7 @@ class _VoiceActivationSettingsCardState
                         controller.foreground &&
                         (!controller.busy || controller.enabled)
                     ? (enabled) {
-                        if (enabled && count < 3) {
+                        if (enabled && !controller.canListenForWake) {
                           setState(() => _showEnrollment = true);
                           return;
                         }
@@ -120,6 +122,28 @@ class _VoiceActivationSettingsCardState
                       }
                     : null,
               ),
+              if (controller.openFixedWakeDetector != null && count >= 3)
+                SwitchListTile(
+                  title: const Text('使用固定唤醒词「${FixedWakeDetector.phrase}」'),
+                  subtitle: const Text('关闭后使用自录唤醒词。停止监听后可切换。'),
+                  value: controller.usesFixedWake,
+                  onChanged:
+                      controller.busy ||
+                          controller.enabled ||
+                          controller.continuousMode
+                      ? null
+                      : controller.setFixedWakePreference,
+                ),
+              if (controller.usesFixedWake && count < 3 && !_showEnrollment)
+                TextButton(
+                  onPressed:
+                      controller.busy ||
+                          controller.enabled ||
+                          controller.continuousMode
+                      ? null
+                      : () => setState(() => _showEnrollment = true),
+                  child: const Text('录制自定义唤醒词'),
+                ),
               if (unified)
                 SwitchListTile(
                   title: const Text('优先听本人（实验功能）'),
@@ -278,17 +302,19 @@ class _VoiceActivationDiagnosticsPanelState
       widget.controller.setDiagnosticsEnabled(expanded);
     },
     children: [
-      Text('匹配灵敏度：${widget.controller.threshold.toStringAsFixed(2)}'),
-      Slider(
-        key: const ValueKey('voice-sensitivity'),
-        min: 0.02,
-        max: 0.14,
-        divisions: 12,
-        label: widget.controller.threshold.toStringAsFixed(2),
-        value: widget.controller.threshold,
-        onChanged: widget.controller.setThreshold,
-      ),
-      const Text('向右更容易唤醒，也更容易误触发。换麦克风或环境后可重新录制。'),
+      if (!widget.controller.usesFixedWake) ...[
+        Text('匹配灵敏度：${widget.controller.threshold.toStringAsFixed(2)}'),
+        Slider(
+          key: const ValueKey('voice-sensitivity'),
+          min: 0.02,
+          max: 0.14,
+          divisions: 12,
+          label: widget.controller.threshold.toStringAsFixed(2),
+          value: widget.controller.threshold,
+          onChanged: widget.controller.setThreshold,
+        ),
+        const Text('向右更容易唤醒，也更容易误触发。换麦克风或环境后可重新录制。'),
+      ],
       const SizedBox(height: 8),
       ValueListenableBuilder<VoiceActivationDiagnostics>(
         valueListenable: widget.controller.diagnostics,
@@ -300,11 +326,14 @@ class _VoiceActivationDiagnosticsPanelState
               key: const ValueKey('voice-diagnostic-report'),
             ),
             const SizedBox(height: 8),
-            const Text(
-              '距离越小越相似，不是识别概率。先确认有效帧持续增加，再看 RMS 是否超过能量门槛，'
-              '最后看 DTW 距离是否低于阈值。全零帧也可能是真实静音，需结合系统麦克风开关检查。'
-              '采集格式固定为 PCM16 / 16 kHz / 单声道。',
-            ),
+            if (widget.controller.usesFixedWake)
+              const Text('固定唤醒词在本机流式检测。可查看有效帧、唤醒次数和最近事件。')
+            else
+              const Text(
+                '距离越小越相似，不是识别概率。先确认有效帧持续增加，再看 RMS 是否超过能量门槛，'
+                '最后看 DTW 距离是否低于阈值。全零帧也可能是真实静音，需结合系统麦克风开关检查。'
+                '采集格式固定为 PCM16 / 16 kHz / 单声道。',
+              ),
             Wrap(
               spacing: 8,
               children: [

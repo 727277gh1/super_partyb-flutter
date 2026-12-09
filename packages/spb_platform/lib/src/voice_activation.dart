@@ -13,6 +13,8 @@ import 'voice_activation_diagnostics.dart';
 import 'voice_recorder.dart';
 import 'local_speaker.dart';
 import 'local_voice_command.dart';
+import 'fixed_wake_word.dart';
+export 'fixed_wake_word.dart';
 export 'local_voice_command.dart';
 export 'local_speaker.dart' show LocalSpeakerExtractor;
 
@@ -158,6 +160,9 @@ class VoiceActivationController extends ChangeNotifier {
     this.transcribeCancellable,
     this.speakerExtractor,
     this.recognizeLocalCommand,
+    this.openFixedWakeDetector,
+    this.loadFixedWakePreference,
+    this.saveFixedWakePreference,
     required this.onWake,
     this.foregroundOnly = false,
     this.loadAutoResume,
@@ -217,7 +222,7 @@ class VoiceActivationController extends ChangeNotifier {
           !busy &&
           !_editingTemplates &&
           _manualUsers == 0 &&
-          _templates.length >= 3) {
+          canListenForWake) {
         _diagnosticEvent('回到前台，按偏好自动恢复监听');
         await setEnabled(true);
       }
@@ -250,6 +255,37 @@ class VoiceActivationController extends ChangeNotifier {
   final Future<LocalVoiceCommand?> Function(Uint8List pcm)?
   recognizeLocalCommand;
   bool Function(LocalVoiceCommand)? _onLocalCommand;
+  final Future<FixedWakeDetector> Function()? openFixedWakeDetector;
+  final Future<bool> Function()? loadFixedWakePreference;
+  final Future<void> Function(bool)? saveFixedWakePreference;
+  bool _preferFixedWake = false;
+  bool _profileLoadFailed = false;
+  bool get usesFixedWake =>
+      !_profileLoadFailed &&
+      openFixedWakeDetector != null &&
+      (_templates.length < 3 || _preferFixedWake);
+  bool get canListenForWake => usesFixedWake || _templates.length >= 3;
+
+  Future<void> setFixedWakePreference(bool fixed) async {
+    if (_disposed || !loaded || busy || _enabled || _continuous) return;
+    _editingTemplates = true;
+    _notify();
+    try {
+      await saveFixedWakePreference?.call(fixed);
+      if (!_disposed) _preferFixedWake = fixed;
+    } catch (_) {
+      // 保留已生效的选择，设置页展示可重试的错误。
+      if (!_disposed) error = '保存唤醒词选择失败，请重试';
+    } finally {
+      _editingTemplates = false;
+      _notify();
+    }
+  }
+
+  FixedWakeDetector? _fixedWake;
+  bool _decodingWake = false;
+  final _wakeFrames = Queue<(Uint8List, bool)>();
+
   final _templates = <WakeWordTemplate>[];
   final _pendingWake = <WakeWordTemplate>[];
   final _pendingVectors = <List<double>>[];
@@ -438,6 +474,7 @@ class VoiceActivationController extends ChangeNotifier {
       enabled: _enabled,
       foreground: _foreground,
       templateCount: _templates.length,
+      fixedWake: usesFixedWake,
       threshold: threshold,
       packets: _packets,
       emptyPackets: _emptyPackets,
@@ -541,7 +578,14 @@ class VoiceActivationController extends ChangeNotifier {
       }
     } catch (_) {
       // 将损坏模板转成设置页可操作的提示，不打印用户的本地语音特征。
+      _profileLoadFailed = true;
       if (!_disposed) error = '无法读取唤醒模板，请清除后重新录制';
+    }
+    try {
+      _preferFixedWake = await loadFixedWakePreference?.call() ?? false;
+    } catch (_) {
+      // 已注册的用户默认继续使用自录模板。
+      _preferFixedWake = false;
     }
     try {
       _resumeOnForeground = await loadAutoResume?.call() ?? false;
@@ -581,12 +625,15 @@ class VoiceActivationController extends ChangeNotifier {
     if (!value) return stop();
     // 连续模式与唤醒监听互斥：两个订阅会同时写缓冲，设备也只能有一个流。
     if (_continuous) return;
+    final requestEpoch = _epoch;
     await initialize();
     if (_disposed ||
+        requestEpoch != _epoch ||
+        _continuous ||
         !_foreground ||
         busy ||
         _editingTemplates ||
-        _templates.length < 3) {
+        !canListenForWake) {
       return;
     }
     if (_enabled) return;
@@ -661,6 +708,7 @@ class VoiceActivationController extends ChangeNotifier {
     if (phase == VoiceActivationPhase.recording ||
         phase == VoiceActivationPhase.transcribing ||
         phase == VoiceActivationPhase.review) {
+      _closeFixedWake();
       _continuous = true;
       _continuousIdle = false;
       _leaseLossReason = null;
@@ -725,7 +773,7 @@ class VoiceActivationController extends ChangeNotifier {
         _disposed ||
         !_foreground ||
         _continuous ||
-        _templates.length < 3) {
+        !canListenForWake) {
       return;
     }
     await setEnabled(true);
@@ -738,6 +786,7 @@ class VoiceActivationController extends ChangeNotifier {
       await stop();
       await saveTemplates('[]');
       if (_disposed) return;
+      _profileLoadFailed = false;
       _templates.clear();
       _reference = null;
       _preferSpeaker = false;
@@ -785,11 +834,22 @@ class VoiceActivationController extends ChangeNotifier {
           ? '快捷入口开始录制指令'
           : '开始监听',
     );
-    _matcher = continuous ? null : WakeWordMatcher(List.of(_templates));
+    final fixed = _enabled && !continuous && !enrollment && usesFixedWake;
+    _matcher = continuous || fixed
+        ? null
+        : WakeWordMatcher(List.of(_templates));
     _notify();
     try {
       await _device(() async {
         if (_disposed || epoch != _epoch) return;
+        if (fixed) {
+          final detector = await openFixedWakeDetector!();
+          if (_disposed || epoch != _epoch) {
+            detector.close();
+            return;
+          }
+          _fixedWake = detector;
+        }
         if (source case final PcmAudioEventSource eventSource) {
           _sourceEvents = eventSource.events.listen(
             (event) {
@@ -831,7 +891,9 @@ class VoiceActivationController extends ChangeNotifier {
         final openedAt = _now();
         _subscription = stream.listen(
           (bytes) {
-            if (!_disposed && epoch == _epoch) _accept(bytes);
+            if (!_disposed && epoch == _epoch && _subscription != null) {
+              _accept(bytes);
+            }
           },
           onError: (Object _) {
             if (epoch == _epoch) unawaited(_fail('麦克风音频中断，请检查输入设备后重新开启'));
@@ -860,7 +922,13 @@ class VoiceActivationController extends ChangeNotifier {
       }
     } catch (_) {
       // 插件错误统一显示设备检查提示，不透传包含路径的原生错误。
-      if (epoch == _epoch) await _fail('无法打开麦克风，请检查设备和录音系统依赖');
+      if (epoch == _epoch) {
+        await _fail(
+          fixed && _fixedWake == null
+              ? '本地唤醒模型不可用，请重试或录制自定义唤醒词'
+              : '无法打开麦克风，请检查设备和录音系统依赖',
+        );
+      }
     }
   }
 
@@ -944,30 +1012,7 @@ class VoiceActivationController extends ChangeNotifier {
     }
     _frames++;
     if (phase == VoiceActivationPhase.recording) {
-      _command.add(raw);
-      if (speech) {
-        _speechFrames++;
-        _silence = 0;
-        // 有声视为活动：连续模式空闲预算归零。
-        _captureElapsed = Duration.zero;
-      } else {
-        _silence++;
-      }
-      final silenceLimit = _continuous ? continuousConfig.silenceFrames : 60;
-      final maxLimit = _continuous ? continuousConfig.maxFrames : 3000;
-      final noSpeechLimit = _continuous ? continuousConfig.noSpeechFrames : 400;
-      if ((_speechFrames >= 10 && _silence >= silenceLimit) ||
-          _frames >= maxLimit) {
-        unawaited(finishRecording());
-      } else if (noSpeechLimit > 0 &&
-          _speechFrames < 10 &&
-          _frames >= noSpeechLimit) {
-        _returnToListening(
-          _continuous
-              ? '未听到完整语音，$_retrySpeechHint'
-              : '未听到完整指令，$_retrySpeechHint',
-        );
-      }
+      _recordFrame(raw, speech);
       return;
     }
     if (phase == VoiceActivationPhase.enrolling) {
@@ -999,13 +1044,25 @@ class VoiceActivationController extends ChangeNotifier {
       _continuousListeningFrame(raw, speech);
       return;
     }
-    _preRoll.addLast(raw);
-    if (_preRoll.length > 10) _preRoll.removeFirst();
     if (_cooldown > 0) {
       _cooldown--;
       _decision = '唤醒冷却中';
       return;
     }
+    final detector = _fixedWake;
+    if (detector != null) {
+      _decision = '正在本地检测「${FixedWakeDetector.phrase}」';
+      _wakeFrames.addLast((raw, speech));
+      if (_wakeFrames.length > 100) {
+        // 避免慢设备累积待机音频，或在用户停止说话很久后才触发。
+        unawaited(_fail('本地唤醒检测跟不上麦克风输入，请重新开启或使用自录模板'));
+      } else if (!_decodingWake && _wakeFrames.length >= 4) {
+        unawaited(_detectFixedWake(detector));
+      }
+      return;
+    }
+    _preRoll.addLast(raw);
+    if (_preRoll.length > 10) _preRoll.removeFirst();
     if (speech) {
       _speechFrames++;
       _silence = 0;
@@ -1030,13 +1087,79 @@ class VoiceActivationController extends ChangeNotifier {
     if (!speech || _speechFrames < 10 || (!strong && _candidateHits < 2)) {
       return;
     }
+    _beginWake('模板匹配确认，开始指令录音');
+  }
+
+  void _recordFrame(Uint8List raw, bool speech) {
+    _command.add(raw);
+    if (speech) {
+      _speechFrames++;
+      _silence = 0;
+      // 有声视为活动：连续模式空闲预算归零。
+      _captureElapsed = Duration.zero;
+    } else {
+      _silence++;
+    }
+    final silenceLimit = _continuous ? continuousConfig.silenceFrames : 60;
+    final maxLimit = _continuous ? continuousConfig.maxFrames : 3000;
+    final noSpeechLimit = _continuous ? continuousConfig.noSpeechFrames : 400;
+    if ((_speechFrames >= 10 && _silence >= silenceLimit) ||
+        _frames >= maxLimit) {
+      unawaited(finishRecording());
+    } else if (noSpeechLimit > 0 &&
+        _speechFrames < 10 &&
+        _frames >= noSpeechLimit) {
+      _returnToListening(
+        _continuous ? '未听到完整语音，$_retrySpeechHint' : '未听到完整指令，$_retrySpeechHint',
+      );
+    }
+  }
+
+  Future<void> _detectFixedWake(FixedWakeDetector detector) async {
+    _decodingWake = true;
+    try {
+      while (_wakeFrames.length >= 4) {
+        final batch = BytesBuilder(copy: false);
+        for (var i = 0; i < 4; i++) {
+          final (frame, _) = _wakeFrames.removeFirst();
+          batch.add(frame);
+          // 模型按 320 ms 步长输出并需要右侧上下文，保留最后 600 ms。
+          _preRoll.addLast(frame);
+          if (_preRoll.length > 30) _preRoll.removeFirst();
+        }
+        final hit = await detector.detect(batch.takeBytes());
+        if (_fixedWake != detector || phase != VoiceActivationPhase.listening) {
+          return;
+        }
+        if (hit) {
+          final tail = _wakeFrames.toList();
+          _wakeFrames.clear();
+          _beginWake('固定唤醒词已命中，开始指令录音');
+          // 推理期间收到的后续帧仍属于第一条指令，照常计入录音端点。
+          for (final (frame, speech) in tail) {
+            if (phase != VoiceActivationPhase.recording) break;
+            _frames++;
+            _recordFrame(frame, speech);
+          }
+          return;
+        }
+      }
+    } catch (_) {
+      // 当前监听失败会关麦并显示原因，已结束的会话无需再次提示。
+      if (_fixedWake == detector) await _fail('本地唤醒检测中断，请重新开启监听');
+    } finally {
+      if (_fixedWake == detector) _decodingWake = false;
+    }
+  }
+
+  void _beginWake(String event) {
     _wakes++;
     _commandOnly = false;
     _decision = '已唤醒';
-    _diagnosticEvent('模板匹配确认，开始指令录音');
+    _diagnosticEvent(event);
     phase = VoiceActivationPhase.recording;
     _command = BytesBuilder(copy: false);
-    // 保留 200 ms 缓存，覆盖匹配延迟期间已说出的指令开头。
+    // 带入检测延迟期间已经说出的正文开头。
     for (final chunk in _preRoll) {
       _command.add(chunk);
     }
@@ -1283,6 +1406,7 @@ class VoiceActivationController extends ChangeNotifier {
         await saveTemplates(jsonEncode(next.map((t) => t.toJson()).toList()));
       }
       if (_disposed) return;
+      _profileLoadFailed = false;
       _templates
         ..clear()
         ..addAll(next);
@@ -1394,7 +1518,7 @@ class VoiceActivationController extends ChangeNotifier {
                   ? await cancellable(recording, signal)
                   : await transcribe(recording))
               .trim();
-      if (_disposed || epoch != _epoch) return;
+      if (_disposed || epoch != _epoch || signal.isCancelled) return;
       if (text.isEmpty) throw const FormatException();
       if (identical(_transcribeSignal, signal)) _transcribeSignal = null;
       transcript = text;
@@ -1406,7 +1530,7 @@ class VoiceActivationController extends ChangeNotifier {
     } catch (_) {
       // 音频留在有界内存中供重试，错误在语音面板内展示。
       if (identical(_transcribeSignal, signal)) _transcribeSignal = null;
-      if (_disposed || epoch != _epoch) return;
+      if (_disposed || epoch != _epoch || signal.isCancelled) return;
       error = '转写失败，请检查网络和服务端语音配置后重试，或取消录音';
       phase = VoiceActivationPhase.error;
       _diagnosticEvent('指令转写失败，等待重试或取消');
@@ -1449,7 +1573,6 @@ class VoiceActivationController extends ChangeNotifier {
     if (phase == VoiceActivationPhase.transcribing) {
       // 转写中取消：先中止请求，再回到可继续听的相位。
       _cancelTranscribe('用户取消本次语音');
-      _epoch++;
       _retryAudio = null;
       _returnToListening('录音已取消');
       return;
@@ -1549,7 +1672,16 @@ class VoiceActivationController extends ChangeNotifier {
     signal.cancel(reason ?? '采集已结束');
   }
 
+  void _closeFixedWake() {
+    final detector = _fixedWake;
+    _fixedWake = null;
+    _wakeFrames.clear();
+    _decodingWake = false;
+    detector?.close();
+  }
+
   Future<void> _closeAudio() {
+    _closeFixedWake();
     _watchdog?.cancel();
     _watchdog = null;
     final subscription = _subscription;
