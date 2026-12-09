@@ -146,6 +146,31 @@ class _WakeCaps extends FakeDesktopCapabilities
   }
 }
 
+class _OverlayWakeCaps extends _WakeCaps implements OverlayWindowController {
+  @override
+  bool isOverlayModeActive = false;
+  bool? restoredMainWindow;
+
+  @override
+  Future<bool> enterOverlayMode(WindowSpec spec) async {
+    isOverlayModeActive = true;
+    return true;
+  }
+
+  @override
+  Future<void> exitOverlayMode({bool showMainWindow = false}) async {
+    if (!isOverlayModeActive) return;
+    isOverlayModeActive = false;
+    restoredMainWindow = showMainWindow;
+  }
+
+  @override
+  Future<void> fitOverlayContentHeight(double contentHeight) async {}
+
+  @override
+  Future<void> revealOverlayMode() async {}
+}
+
 class _WakeDecision extends VoiceDecisionApi {
   _WakeDecision() : super(Dio());
   final requests = <VoiceDecisionRequest>[];
@@ -180,6 +205,104 @@ class _WakeDecision extends VoiceDecisionApi {
 }
 
 void main() {
+  test('旧版声纹过滤升级后默认手动，重新选择才保存语音确认', () async {
+    const user = 'voice-settings-user';
+    final db = AppDatabase(NativeDatabase.memory());
+    final store = PreferencesStore(db);
+    final container = ProviderContainer(
+      overrides: [
+        currentUserIdProvider.overrideWith((_) async => user),
+        preferencesStoreProvider.overrideWithValue(store),
+      ],
+    );
+    addTearDown(() async {
+      container.dispose();
+      await db.close();
+    });
+    await store.setString(
+      voiceSendModePreferenceKey(user),
+      VoiceSendMode.strictConfirmation.name,
+    );
+    await store.setBool(voiceSendVoiceprintPreferenceKey(user), value: true);
+
+    final loaded = await container.read(voiceSendPreferencesProvider.future);
+    expect(loaded.mode, VoiceSendMode.off);
+    expect(container.read(voiceSendSettingsProvider).enabled, isFalse);
+    await container
+        .read(voiceSendPreferencesProvider.notifier)
+        .setMode(VoiceSendMode.strictConfirmation);
+
+    container.invalidate(voiceSendPreferencesProvider);
+    await container.read(voiceSendPreferencesProvider.future);
+    expect(container.read(voiceSendSettingsProvider).enabled, isTrue);
+    expect(
+      await store.getBool(
+        voiceSendVoiceprintPreferenceKey(user),
+        defaultValue: false,
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets('桌面快速输入可不录唤醒词直进免手，且不修改入口偏好', (tester) async {
+    final audio = _Audio();
+    final voice = VoiceActivationController(
+      source: audio,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+    );
+    addTearDown(voice.dispose);
+    final caps = _OverlayWakeCaps();
+    final harness = await pumpApp(
+      tester,
+      capabilities: caps,
+      voiceActivation: voice,
+    );
+    await caps.showWindow(WindowRole.quickCapture);
+    await tester.pumpAndSettle();
+    expect(caps.isOverlayModeActive, isTrue);
+    final enter = find.byKey(const ValueKey('overlay-open-hands-free'));
+    final input = find.byKey(const ValueKey('overlay-input'));
+    await tester.enterText(input, '未发送的草稿');
+    await tester.tap(enter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-discard-cancel')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, '未发送的草稿');
+    expect(audio.starts, 0);
+
+    await tester.tap(enter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-discard-confirm')));
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.handsFree,
+    );
+    expect(audio.starts, 1);
+    expect(caps.isOverlayModeActive, isFalse);
+    expect(caps.restoredMainWindow, isTrue);
+    expect(enter, findsNothing);
+    expect(
+      tester
+          .widget<VoiceActivationIndicator>(
+            find.byType(VoiceActivationIndicator),
+          )
+          .showIndicator,
+      isFalse,
+    );
+    expect(
+      harness.container
+          .read(voiceSendPreferencesProvider)
+          .value!
+          .handsFreeWakeEnabled,
+      isFalse,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('桌面生产免手路由再唤醒接管在途转写，同页保稿并继续交 Jev', (tester) async {
     final audio = _Audio();
     final voice = VoiceActivationController(

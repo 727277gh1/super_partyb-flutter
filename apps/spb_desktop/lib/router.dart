@@ -3266,9 +3266,6 @@ class _SettingsPage extends ConsumerWidget {
           const VoiceSendPreferences(),
       onVoiceSendModeChanged: (mode) =>
           ref.read(voiceSendPreferencesProvider.notifier).setMode(mode),
-      onVoiceprintFilterChanged: (enabled) => ref
-          .read(voiceSendPreferencesProvider.notifier)
-          .setVoiceprintFilterEnabled(enabled),
       onHandsFreeWakeChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeWakeEnabled(enabled),
@@ -3420,14 +3417,14 @@ class _SettingsPage extends ConsumerWidget {
 ///
 /// 见 `_OverlayQuickCapturePage` 的说明：能力接口自己持有唯一真相
 /// （`isOverlayModeActive`），故这里无需在 UI 侧另存状态。
-void _exitOverlayWindow(WidgetRef ref) {
+void _exitOverlayWindow(WidgetRef ref, {bool showMainWindow = false}) {
   final caps = ref.read(desktopCapabilitiesProvider);
   if (caps is OverlayWindowController) {
     final overlay = caps as OverlayWindowController;
     if (overlay.isOverlayModeActive) {
       // 不 await：调用方正在关窗导航，等待会让界面卡住一帧；
       // 还原失败已在能力层内部记日志。
-      unawaited(overlay.exitOverlayMode());
+      unawaited(overlay.exitOverlayMode(showMainWindow: showMainWindow));
     }
   }
 }
@@ -3486,6 +3483,16 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
     return OverlayQuickCapturePage(
       fillController: fill,
       fillMode: host?.quickCaptureFillMode,
+      onOpenHandsFree: handsFree
+          ? null
+          : () {
+              _exitOverlayWindow(ref, showMainWindow: true);
+              if (context.canPop()) {
+                context.pushReplacement(SpbRoutes.handsFree);
+              } else {
+                context.go(SpbRoutes.handsFree);
+              }
+            },
       voiceActivation: ref.watch(voiceActivationProvider),
       handsFreeWakeIntent: handsFree
           ? ref.watch(handsFreeWakeIntentProvider)
@@ -3526,8 +3533,6 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       submissionAccountId: () => ref.read(currentUserIdProvider).value ?? '',
       submissionActive: () => foreground.isForeground,
       voiceSendSettings: ref.watch(voiceSendSettingsProvider),
-      // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
-      voiceprintEvidence: () => VoiceprintEvidence.unknown,
       handsFreeTtsEnabled:
           ref.watch(voiceSendPreferencesProvider).value?.handsFreeTtsEnabled ??
           false,

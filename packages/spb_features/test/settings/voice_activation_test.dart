@@ -46,7 +46,7 @@ class _Activation extends VoiceActivationController {
 }
 
 void main() {
-  testWidgets('设置解释本地模板与后端转写，未录满时不能开启监听', (tester) async {
+  testWidgets('未录满时打开监听只展开录制引导，不自动开麦', (tester) async {
     final activation = _Activation();
     await activation.initialize();
     await tester.pumpWidget(
@@ -59,13 +59,15 @@ void main() {
       ),
     );
     expect(find.text('语音唤醒（实验功能）'), findsOneWidget);
+    final toggle = find.byKey(const ValueKey('voice-enable'));
+    final enroll = find.byKey(const ValueKey('voice-enroll'));
+    expect(enroll, findsNothing);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(activation.enrollments, 0);
     expect(find.textContaining('已录制 0 / 5'), findsOneWidget);
-    final toggle = tester.widget<SwitchListTile>(
-      find.byKey(const ValueKey('voice-enable')),
-    );
-    expect(toggle.value, isFalse);
-    expect(toggle.onChanged, isNull);
-    await tester.tap(find.byKey(const ValueKey('voice-enroll')));
+    await tester.tap(enroll);
     expect(activation.enrollments, 1);
     await tester.pumpWidget(const SizedBox.shrink());
     activation.dispose();
@@ -169,8 +171,10 @@ void main() {
     );
     expect(find.byKey(const ValueKey('voice-diagnostic-report')), findsNothing);
     await tester.ensureVisible(find.byKey(const ValueKey('voice-diagnostics')));
-    await tester.tap(find.text('唤醒排查'));
+    expect(find.byKey(const ValueKey('voice-sensitivity')), findsNothing);
+    await tester.tap(find.text('唤醒没反应？'));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('voice-sensitivity')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('voice-diagnostic-report')),
       findsOneWidget,

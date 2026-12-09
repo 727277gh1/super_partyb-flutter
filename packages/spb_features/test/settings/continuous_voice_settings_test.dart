@@ -6,36 +6,36 @@ import 'package:spb_features/spb_features.dart';
 void main() {
   testWidgets('模式选择保存偏好但不等于发送授权', (tester) async {
     VoiceSendMode? mode;
-    bool? voiceprint;
     bool? handsFreeWake;
     bool? handsFreeTts;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: ContinuousVoiceSettingsCard(
-            preferences: const VoiceSendPreferences(),
-            onModeChanged: (value) => mode = value,
-            onVoiceprintFilterChanged: (value) => voiceprint = value,
-            onHandsFreeWakeEnabledChanged: (value) => handsFreeWake = value,
-            onHandsFreeTtsEnabledChanged: (value) => handsFreeTts = value,
+          body: SingleChildScrollView(
+            child: ContinuousVoiceSettingsCard(
+              preferences: const VoiceSendPreferences(),
+              onModeChanged: (value) => mode = value,
+              onHandsFreeWakeEnabledChanged: (value) => handsFreeWake = value,
+              onHandsFreeTtsEnabledChanged: (value) => handsFreeTts = value,
+              desktop: true,
+            ),
           ),
         ),
       ),
     );
 
-    expect(find.textContaining('无归属投递'), findsOneWidget);
-    expect(find.textContaining('处理期间不收音'), findsOneWidget);
-    expect(find.textContaining('不代表已授权发送'), findsOneWidget);
+    expect(find.text('手动发送（默认）'), findsOneWidget);
+    expect(find.text('两种方式都可以听写。'), findsOneWidget);
+    expect(find.textContaining('Alt + Space'), findsOneWidget);
+    expect(find.textContaining('自然语言'), findsNothing);
+    expect(find.text('声纹过滤'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('voice-send-mode-strict')));
     expect(mode, VoiceSendMode.strictConfirmation);
-    await tester.tap(find.byKey(const ValueKey('voice-send-mode-shadow')));
-    expect(mode, VoiceSendMode.naturalLanguageShadow);
-    await tester.tap(find.byKey(const ValueKey('voiceprint-filter')));
-    expect(voiceprint, isTrue);
     await tester.tap(find.byKey(const ValueKey('hands-free-wake')));
     expect(handsFreeWake, isTrue);
     expect(find.byKey(const ValueKey('hands-free-tts')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('hands-free-tts')));
     await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
     expect(handsFreeTts, isTrue);
   });
@@ -54,6 +54,50 @@ void main() {
         .copyWith(mode: VoiceSendMode.strictConfirmation)
         .toSettings();
     expect(strict.enabled, isTrue);
+  });
+
+  test('存量仅统计和曾启用声纹过滤的严格模式按手动处理', () {
+    VoiceSendPreferences prefs(
+      VoiceSendMode legacy, {
+      bool filter = false,
+      String? explicitMode,
+    }) => VoiceSendPreferences.fromStored(
+      mode: legacy.name,
+      voiceprintFilterEnabled: filter,
+      explicitMode: explicitMode,
+      handsFreeWakeEnabled: true,
+      handsFreeTtsEnabled: true,
+    );
+
+    expect(prefs(VoiceSendMode.naturalLanguageShadow).mode, VoiceSendMode.off);
+    final blocked = prefs(VoiceSendMode.strictConfirmation, filter: true);
+    expect(blocked.mode, VoiceSendMode.off);
+    expect(blocked.toSettings().enabled, isFalse);
+    expect(blocked.handsFreeWakeEnabled, isTrue);
+    expect(blocked.handsFreeTtsEnabled, isTrue);
+    expect(
+      prefs(VoiceSendMode.strictConfirmation).toSettings().enabled,
+      isTrue,
+    );
+    expect(
+      prefs(
+        VoiceSendMode.strictConfirmation,
+        explicitMode: 'off',
+      ).toSettings().enabled,
+      isFalse,
+    );
+    expect(
+      prefs(
+        VoiceSendMode.strictConfirmation,
+        filter: true,
+        explicitMode: VoiceSendMode.strictConfirmation.name,
+      ).toSettings().enabled,
+      isTrue,
+    );
+    expect(
+      voiceSendModeChoicePreferenceKey('user-a'),
+      isNot(voiceSendModeChoicePreferenceKey('user-b')),
+    );
   });
 
   test('偏好键按账号隔离，未知值回退关闭', () {

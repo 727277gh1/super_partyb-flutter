@@ -229,7 +229,6 @@ class SettingsPage extends StatefulWidget {
     this.voiceActivation,
     this.voiceSendPreferences = const VoiceSendPreferences(),
     this.onVoiceSendModeChanged,
-    this.onVoiceprintFilterChanged,
     this.onHandsFreeWakeChanged,
     this.onHandsFreeTtsChanged,
     this.runSync,
@@ -280,7 +279,6 @@ class SettingsPage extends StatefulWidget {
   /// 按账号保存的连续语音发送偏好。
   final VoiceSendPreferences voiceSendPreferences;
   final ValueChanged<VoiceSendMode>? onVoiceSendModeChanged;
-  final ValueChanged<bool>? onVoiceprintFilterChanged;
   final ValueChanged<bool>? onHandsFreeWakeChanged;
 
   /// 免手页发送后自动播报回复；与其它语音偏好成对出现才渲染卡片。
@@ -1960,24 +1958,22 @@ class _SettingsPageState extends State<SettingsPage>
               if (widget.voiceActivation != null) ...[
                 const SizedBox(height: SpbSpacing.lg),
                 const SectionTitle('语音输入', highlight: true),
-                VoiceActivationSettingsCard(
-                  controller: widget.voiceActivation!,
-                ),
                 if (widget.onVoiceSendModeChanged != null &&
-                    widget.onVoiceprintFilterChanged != null &&
                     widget.onHandsFreeWakeChanged != null &&
                     widget.onHandsFreeTtsChanged != null) ...[
-                  const SizedBox(height: SpbSpacing.md),
                   ContinuousVoiceSettingsCard(
                     preferences: widget.voiceSendPreferences,
                     onModeChanged: widget.onVoiceSendModeChanged!,
-                    onVoiceprintFilterChanged:
-                        widget.onVoiceprintFilterChanged!,
+                    desktop: widget.desktopInfo.visible,
                     onHandsFreeWakeEnabledChanged:
                         widget.onHandsFreeWakeChanged!,
                     onHandsFreeTtsEnabledChanged: widget.onHandsFreeTtsChanged!,
                   ),
+                  const SizedBox(height: SpbSpacing.md),
                 ],
+                VoiceActivationSettingsCard(
+                  controller: widget.voiceActivation!,
+                ),
               ],
 
               // 桌面能力项：移动端（visible == false）整段不展示。

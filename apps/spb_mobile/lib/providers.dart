@@ -2009,7 +2009,7 @@ final voiceSendPreferencesProvider =
 
 /// 页面消费的同步视图：偏好未加载时按「关闭」处理。
 final voiceSendSettingsProvider = Provider<VoiceSendSettings>((ref) {
-  final prefs = ref.watch(voiceSendPreferencesProvider).value;
+  final prefs = ref.watch(voiceSendPreferencesProvider).asData?.value;
   return (prefs ?? const VoiceSendPreferences()).toSettings();
 });
 
@@ -2020,6 +2020,9 @@ class VoiceSendPreferencesNotifier extends AsyncNotifier<VoiceSendPreferences> {
     if (userId.isEmpty) return const VoiceSendPreferences();
     final store = ref.read(preferencesStoreProvider);
     return VoiceSendPreferences.fromStored(
+      explicitMode: await store.getString(
+        voiceSendModeChoicePreferenceKey(userId),
+      ),
       mode: await store.getString(voiceSendModePreferenceKey(userId)),
       voiceprintFilterEnabled: await store.getBool(
         voiceSendVoiceprintPreferenceKey(userId),
@@ -2037,15 +2040,22 @@ class VoiceSendPreferencesNotifier extends AsyncNotifier<VoiceSendPreferences> {
   }
 
   Future<void> setMode(VoiceSendMode mode) async {
-    final current = state.value ?? const VoiceSendPreferences();
-    state = AsyncData(current.copyWith(mode: mode));
-    await _persist(userIdKey: voiceSendModePreferenceKey, value: mode.name);
-  }
-
-  Future<void> setVoiceprintFilterEnabled(bool enabled) async {
-    final current = state.value ?? const VoiceSendPreferences();
-    state = AsyncData(current.copyWith(voiceprintFilterEnabled: enabled));
-    await _persist(userIdKey: voiceSendVoiceprintPreferenceKey, value: enabled);
+    final userId = await ref.read(currentUserIdProvider.future);
+    if (userId.isEmpty || !ref.mounted) return;
+    await future;
+    if (!ref.mounted ||
+        ref.read(currentUserIdProvider).asData?.value != userId) {
+      return;
+    }
+    final current = state.asData?.value;
+    if (current == null || state.isLoading) return;
+    final selected = mode == VoiceSendMode.strictConfirmation
+        ? mode
+        : VoiceSendMode.off;
+    state = AsyncData(current.copyWith(mode: selected));
+    await ref
+        .read(preferencesStoreProvider)
+        .setString(voiceSendModeChoicePreferenceKey(userId), selected.name);
   }
 
   Future<void> setHandsFreeWakeEnabled(bool enabled) async {

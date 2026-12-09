@@ -461,19 +461,31 @@ class VoiceSendPreferences {
   );
 
   factory VoiceSendPreferences.fromStored({
+    String? explicitMode,
     String? mode,
     bool voiceprintFilterEnabled = false,
     bool handsFreeWakeEnabled = false,
     bool handsFreeTtsEnabled = false,
   }) => VoiceSendPreferences(
-    mode: parseVoiceSendMode(mode),
-    voiceprintFilterEnabled: voiceprintFilterEnabled,
+    // 旧版只有未启用声纹过滤的严格模式可沿用。被过滤的账号必须在新版
+    // 明确重新选择；不修改旧键，避免降级时意外解除旧版的发送限制。
+    mode:
+        parseVoiceSendMode(
+              explicitMode ?? (voiceprintFilterEnabled ? null : mode),
+            ) ==
+            VoiceSendMode.strictConfirmation
+        ? VoiceSendMode.strictConfirmation
+        : VoiceSendMode.off,
     handsFreeWakeEnabled: handsFreeWakeEnabled,
     handsFreeTtsEnabled: handsFreeTtsEnabled,
   );
 }
 
 /// 偏好键按账号隔离；切账号不能沿用别人的发送模式。
+String voiceSendModeChoicePreferenceKey(String accountId) =>
+    'voice.send_mode.v2.$accountId';
+
+/// 旧版键，仅用于读取升级前的偏好。
 String voiceSendModePreferenceKey(String accountId) =>
     'voice.send_mode.v1.$accountId';
 

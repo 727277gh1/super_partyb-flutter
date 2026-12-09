@@ -459,9 +459,15 @@ class _SpbMobileAppState extends ConsumerState<SpbMobileApp>
             listenable: _router.routeInformationProvider,
             child: content,
             builder: (context, page) => VoiceActivationIndicator(
+              // push / pushReplacement 打开的免手页不一定反映在外部 URI 上。
               showIndicator:
-                  _router.routeInformationProvider.value.uri.path !=
-                  SpbRoutes.handsFree,
+                  _router.routerDelegate.currentConfiguration.matches.isEmpty ||
+                  _router
+                          .routerDelegate
+                          .currentConfiguration
+                          .last
+                          .matchedLocation !=
+                      SpbRoutes.handsFree,
               controller: voiceActivation,
               onOpen: () {
                 if (voiceActivation.phase == VoiceActivationPhase.enrolling ||

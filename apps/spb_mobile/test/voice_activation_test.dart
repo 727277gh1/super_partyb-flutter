@@ -114,6 +114,59 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('快速输入可直进免手，切换确认保护草稿且不改落点', (tester) async {
+    createVoice();
+    final harness = await pumpApp(tester, voiceActivation: voice);
+    unawaited(harness.router.push(SpbRoutes.overlay));
+    await tester.pumpAndSettle();
+    final enter = find.byKey(const ValueKey('overlay-open-hands-free'));
+    final input = find.byKey(const ValueKey('overlay-input'));
+    await tester.enterText(input, '未发送的草稿');
+    await tester.tap(enter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-discard-cancel')));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, '未发送的草稿');
+    expect(audio.starts, 0);
+
+    await tester.tap(enter);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-discard-confirm')));
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
+      SpbRoutes.handsFree,
+    );
+    expect(audio.starts, 1);
+    expect(enter, findsNothing);
+    expect(
+      tester
+          .widget<VoiceActivationIndicator>(
+            find.byType(VoiceActivationIndicator),
+          )
+          .showIndicator,
+      isFalse,
+    );
+    expect(
+      harness.container
+          .read(voiceSendPreferencesProvider)
+          .value!
+          .handsFreeWakeEnabled,
+      isFalse,
+    );
+    await tester.tap(find.byKey(const ValueKey('hands-free-close')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('overlay-discard-confirm')));
+    await tester.pumpAndSettle();
+    expect(find.byType(OverlayQuickCapturePage), findsNothing);
+    // 音频设备的串行队列还需要实际异步任务完成。
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(voice.continuousMode, isFalse);
+    expect(audio.active, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('开启免手落点后唤醒打开 /hands-free；转写仍回填同一草稿', (tester) async {
     createVoice();
     final harness = await pumpApp(tester, voiceActivation: voice);

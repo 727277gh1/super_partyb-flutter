@@ -2,137 +2,117 @@ import 'package:flutter/material.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 
-/// 连续语音发送模式设置。
-///
-/// 保存模式只表示「下次用户说确认时采用哪种门控」，**不等于**授权本次发送；
-/// 每次发送仍需当前版本回显并通过严格资格检查。
+/// 连续听写的发送、入口和播报偏好。
 class ContinuousVoiceSettingsCard extends StatelessWidget {
   const ContinuousVoiceSettingsCard({
     super.key,
     required this.preferences,
     required this.onModeChanged,
-    required this.onVoiceprintFilterChanged,
     required this.onHandsFreeWakeEnabledChanged,
     required this.onHandsFreeTtsEnabledChanged,
+    this.desktop = false,
   });
 
   final VoiceSendPreferences preferences;
   final ValueChanged<VoiceSendMode> onModeChanged;
-  final ValueChanged<bool> onVoiceprintFilterChanged;
   final ValueChanged<bool> onHandsFreeWakeEnabledChanged;
   final ValueChanged<bool> onHandsFreeTtsEnabledChanged;
+  final bool desktop;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Card(
-      key: const ValueKey('settings-continuous-voice'),
-      margin: EdgeInsets.zero,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              SpbSpacing.md,
-              SpbSpacing.md,
-              SpbSpacing.md,
-              0,
-            ),
-            child: Text(
-              '连续语音与发送确认',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+  Widget build(BuildContext context) => Card(
+    key: const ValueKey('settings-continuous-voice'),
+    margin: EdgeInsets.zero,
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const _Heading(title: '发送方式', description: '两种方式都可以听写。'),
+        RadioGroup<VoiceSendMode>(
+          groupValue:
+              preferences.mode == VoiceSendMode.strictConfirmation &&
+                  !preferences.voiceprintFilterEnabled
+              ? VoiceSendMode.strictConfirmation
+              : VoiceSendMode.off,
+          onChanged: (mode) {
+            if (mode != null) onModeChanged(mode);
+          },
+          child: const Column(
+            children: [
+              RadioListTile<VoiceSendMode>(
+                key: ValueKey('voice-send-mode-off'),
+                value: VoiceSendMode.off,
+                title: Text('手动发送（默认）'),
+                subtitle: Text('说完后，点发送按钮。'),
+              ),
+              RadioListTile<VoiceSendMode>(
+                key: ValueKey('voice-send-mode-strict'),
+                value: VoiceSendMode.strictConfirmation,
+                title: Text('说“发送”确认'),
+                subtitle: Text('在连续听写中单独说一句“发送”，确认通过后才发送。'),
+              ),
+            ],
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.md),
-            child: Text(
-              '消息通过无归属投递进入队列，由服务端决定归属；'
-              '转写、决策或发送处理期间不收音。'
-              '保存模式不代表已授权发送：每次都要当前账号、会话、'
-              '草稿与附件版本一致，并由新的语音确认触发。',
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: scheme.onSurfaceVariant),
-            ),
+        ),
+        const Divider(),
+        _Heading(
+          title: '唤醒后打开',
+          description: desktop ? '也适用于 Alt + Space 和托盘的「快速输入」。' : null,
+        ),
+        RadioGroup<bool>(
+          groupValue: preferences.handsFreeWakeEnabled,
+          onChanged: (enabled) {
+            if (enabled != null) onHandsFreeWakeEnabledChanged(enabled);
+          },
+          child: const Column(
+            children: [
+              RadioListTile<bool>(
+                key: ValueKey('hands-free-wake-off'),
+                value: false,
+                title: Text('普通快速输入（默认）'),
+              ),
+              RadioListTile<bool>(
+                key: ValueKey('hands-free-wake'),
+                value: true,
+                title: Text('免手对话'),
+                subtitle: Text('大字显示状态和草稿，进入后自动开麦。'),
+              ),
+            ],
           ),
-          _VoiceModeTile(
-            key: const ValueKey('voice-send-mode-off'),
-            mode: VoiceSendMode.off,
-            selected: preferences.mode,
-            title: '关闭（推荐）',
-            subtitle: '语音只追加正文，不自动发送',
-            onChanged: onModeChanged,
-          ),
-          _VoiceModeTile(
-            key: const ValueKey('voice-send-mode-strict'),
-            mode: VoiceSendMode.strictConfirmation,
-            selected: preferences.mode,
-            title: '严格确认（试用）',
-            subtitle: '只有整句「发送」等闭集确认才复用提交事务',
-            onChanged: onModeChanged,
-          ),
-          _VoiceModeTile(
-            key: const ValueKey('voice-send-mode-shadow'),
-            mode: VoiceSendMode.naturalLanguageShadow,
-            selected: preferences.mode,
-            title: '自然语言（仅统计）',
-            subtitle: '只记录若开启会发送的 shadow，不执行发送',
-            onChanged: onModeChanged,
-          ),
-          SwitchListTile(
-            key: const ValueKey('voiceprint-filter'),
-            value: preferences.voiceprintFilterEnabled,
-            onChanged: onVoiceprintFilterChanged,
-            title: const Text('声纹过滤'),
-            subtitle: const Text('证据未知或不匹配时拒绝自动发送，绝不伪造本人匹配'),
-          ),
-          SwitchListTile(
-            key: const ValueKey('hands-free-wake'),
-            value: preferences.handsFreeWakeEnabled,
-            onChanged: onHandsFreeWakeEnabledChanged,
-            title: const Text('唤醒后进入免手页'),
-            subtitle: const Text('大字显示状态与草稿，进入后自动开麦；关闭时仍用悬浮快速输入窗'),
-          ),
-          SwitchListTile(
-            key: const ValueKey('hands-free-tts'),
-            value: preferences.handsFreeTtsEnabled,
-            onChanged: onHandsFreeTtsEnabledChanged,
-            title: const Text('免手页发送后自动播报回复'),
-            subtitle: const Text('复用该群已开启的语音回复；群未开启时只显示文字，不另行合成'),
-          ),
-          const SizedBox(height: SpbSpacing.sm),
-        ],
-      ),
-    );
-  }
+        ),
+        SwitchListTile(
+          key: const ValueKey('hands-free-tts'),
+          value: preferences.handsFreeTtsEnabled,
+          onChanged: onHandsFreeTtsEnabledChanged,
+          title: const Text('免手对话中自动朗读回复'),
+          subtitle: const Text('仅播放群里已生成的语音回复；没有语音时显示文字。'),
+        ),
+        const SizedBox(height: SpbSpacing.sm),
+      ],
+    ),
+  );
 }
 
-class _VoiceModeTile extends StatelessWidget {
-  const _VoiceModeTile({
-    super.key,
-    required this.mode,
-    required this.selected,
-    required this.title,
-    required this.subtitle,
-    required this.onChanged,
-  });
+class _Heading extends StatelessWidget {
+  const _Heading({required this.title, this.description});
 
-  final VoiceSendMode mode;
-  final VoiceSendMode selected;
   final String title;
-  final String subtitle;
-  final ValueChanged<VoiceSendMode> onChanged;
+  final String? description;
 
   @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      leading: Icon(
-        selected == mode
-            ? Icons.radio_button_checked
-            : Icons.radio_button_unchecked,
-      ),
-      title: Text(title),
-      subtitle: Text(subtitle),
-      onTap: () => onChanged(mode),
-    );
-  }
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(
+      SpbSpacing.md,
+      SpbSpacing.sm,
+      SpbSpacing.md,
+      0,
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        if (description case final text?)
+          Text(text, style: Theme.of(context).textTheme.bodySmall),
+      ],
+    ),
+  );
 }

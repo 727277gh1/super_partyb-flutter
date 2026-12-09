@@ -1080,9 +1080,6 @@ class _SettingsTab extends ConsumerWidget {
           const VoiceSendPreferences(),
       onVoiceSendModeChanged: (mode) =>
           ref.read(voiceSendPreferencesProvider.notifier).setMode(mode),
-      onVoiceprintFilterChanged: (enabled) => ref
-          .read(voiceSendPreferencesProvider.notifier)
-          .setVoiceprintFilterEnabled(enabled),
       onHandsFreeWakeChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeWakeEnabled(enabled),
@@ -3610,6 +3607,15 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
         // `push` 的 Future 在设置页 pop 时才完成，等它会把命令模式挂到用户返回为止。
         unawaited(context.push(SpbRoutes.settings));
       },
+      onOpenHandsFree: handsFree || external != null
+          ? null
+          : () {
+              if (context.canPop()) {
+                context.pushReplacement(SpbRoutes.handsFree);
+              } else {
+                context.go(SpbRoutes.handsFree);
+              }
+            },
       initialText: capture?.text ?? '',
       initialFiles: capture?.files ?? const [],
       initialError: capture?.error,
@@ -3632,8 +3638,6 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       submissionAccountId: () => ref.read(currentUserIdProvider).value ?? '',
       submissionActive: () => foreground.isForeground,
       voiceSendSettings: ref.watch(voiceSendSettingsProvider),
-      // 声纹过滤尚未接入真实模型；未知证据使自动发送被拒绝，绝不伪造匹配。
-      voiceprintEvidence: () => VoiceprintEvidence.unknown,
       handsFreeTtsEnabled:
           ref.watch(voiceSendPreferencesProvider).value?.handsFreeTtsEnabled ??
           false,

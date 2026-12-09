@@ -148,6 +148,7 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.commandIntent,
     this.handsFreeWakeIntent,
     this.onOpenSettings,
+    this.onOpenHandsFree,
     this.settingsDiscardsDraft = true,
     this.fillController,
     this.fillMode,
@@ -201,6 +202,9 @@ class OverlayQuickCapturePage extends StatefulWidget {
   /// 移动端在栈上压一层），而这层差别属于装配层。`spb_features` 不依赖
   /// `GoRouter` 也不认路由常量，页面只表达意图「用户要去设置」。
   final Future<void> Function()? onOpenSettings;
+
+  /// 直接切到免手路由，不修改唤醒落点。旧页的草稿保护由本页负责。
+  final VoidCallback? onOpenHandsFree;
 
   /// 打开设置是否会让本页（以及其中的草稿）消失。
   ///
@@ -742,6 +746,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   late String _voiceSessionId;
 
   bool _decideBusy = false;
+  bool _switchingToHandsFree = false;
 
   bool get _continuousActive =>
       _continuousSession.phase != ContinuousVoicePhase.off;
@@ -2345,6 +2350,32 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
   }
 
+  Future<void> _openHandsFree() async {
+    final open = widget.onOpenHandsFree;
+    bool canSwitch() =>
+        mounted &&
+        ModalRoute.of(context)?.isCurrent != false &&
+        !_busy &&
+        !_fillBusy &&
+        !_fillMode;
+    if (open == null || _switchingToHandsFree || !canSwitch()) return;
+    _switchingToHandsFree = true;
+    try {
+      if ((_hasDraft || _hasPendingVoice) && !await _confirmDiscard()) return;
+      if (!canSwitch()) return;
+      if (_hasPendingVoice) {
+        _cancelInFlightVoice('切换到免手对话');
+        _commandMode = false;
+        _commandArmed = false;
+        _continuousSession.stop();
+        await widget.voiceActivation?.stop();
+      }
+      if (canSwitch()) open();
+    } finally {
+      _switchingToHandsFree = false;
+    }
+  }
+
   /// 命令模式下的「打开设置」。
   ///
   /// 草稿保护由本页负责（宿主看不到草稿）：当宿主声明「打开设置会离开本页」
@@ -3843,40 +3874,52 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               if (widget.voiceActivation != null) ...[
                 if (widget.voiceActivation!.phase != VoiceActivationPhase.off)
                   VoiceActivationControls(controller: widget.voiceActivation!),
-                // 命令入口常驻（即使未开启监听）：快捷入口本来就不需要唤醒词，
-                // 语音命令也一样。`VoiceActivationControls` 在 `off` 相位下不
-                // 展示，若把按钮挤在它里，没开监听时就永远找不到入口。
-                TextButton.icon(
-                  key: const ValueKey('overlay-voice-command'),
-                  onPressed: _busy || _fillBusy || _continuousActive
-                      ? null
-                      : (_commandMode
-                            ? () => _exitCommandMode()
-                            : _startCommandMode),
-                  icon: Icon(
-                    _commandMode
-                        ? Icons.close
-                        : Icons.record_voice_over_outlined,
-                    size: 18,
-                  ),
-                  label: Text(_commandMode ? '退出命令模式' : '语音命令'),
-                ),
-                // 连续听写：默认关闭，显式点「连续听写」才开麦；命令模式与
-                // 连续听写互斥（两个入口抢同一个采集设备）。
-                TextButton.icon(
-                  key: const ValueKey('overlay-continuous-voice'),
-                  onPressed: _busy || _fillBusy
-                      ? null
-                      : (_continuousActive
-                            ? () => _stopContinuousMode()
-                            : (_commandMode ? null : _startContinuousMode)),
-                  icon: Icon(
-                    _continuousActive
-                        ? Icons.stop_circle_outlined
-                        : Icons.multitrack_audio,
-                    size: 18,
-                  ),
-                  label: Text(_continuousActive ? '结束连续听写' : '连续听写'),
+                Wrap(
+                  spacing: SpbSpacing.sm,
+                  children: [
+                    if (widget.onOpenHandsFree != null && !_fillMode)
+                      TextButton.icon(
+                        key: const ValueKey('overlay-open-hands-free'),
+                        onPressed: _busy || _fillBusy ? null : _openHandsFree,
+                        icon: const Icon(Icons.headset_mic_outlined, size: 18),
+                        label: const Text('开始免手对话'),
+                      ),
+                    // 命令入口常驻（即使未开启监听）：快捷入口本来就不需要唤醒词，
+                    // 语音命令也一样。`VoiceActivationControls` 在 `off` 相位下不
+                    // 展示，若把按钮挤在它里，没开监听时就永远找不到入口。
+                    TextButton.icon(
+                      key: const ValueKey('overlay-voice-command'),
+                      onPressed: _busy || _fillBusy || _continuousActive
+                          ? null
+                          : (_commandMode
+                                ? () => _exitCommandMode()
+                                : _startCommandMode),
+                      icon: Icon(
+                        _commandMode
+                            ? Icons.close
+                            : Icons.record_voice_over_outlined,
+                        size: 18,
+                      ),
+                      label: Text(_commandMode ? '退出命令模式' : '语音命令'),
+                    ),
+                    // 连续听写：默认关闭，显式点「连续听写」才开麦；命令模式与
+                    // 连续听写互斥（两个入口抢同一个采集设备）。
+                    TextButton.icon(
+                      key: const ValueKey('overlay-continuous-voice'),
+                      onPressed: _busy || _fillBusy
+                          ? null
+                          : (_continuousActive
+                                ? () => _stopContinuousMode()
+                                : (_commandMode ? null : _startContinuousMode)),
+                      icon: Icon(
+                        _continuousActive
+                            ? Icons.stop_circle_outlined
+                            : Icons.multitrack_audio,
+                        size: 18,
+                      ),
+                      label: Text(_continuousActive ? '结束连续听写' : '连续听写'),
+                    ),
+                  ],
                 ),
                 if (_continuousActive) ...[
                   TextButton.icon(
