@@ -23,8 +23,8 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
   bool _busy = false;
   bool _loaded = false;
   String? _error;
-  String? _requestId;
-  String? _requestFingerprint;
+  final _drafts = <String, String>{};
+  final _pendingWrites = <String, ({String fingerprint, String requestId})>{};
 
   @override
   void initState() {
@@ -73,6 +73,13 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
         if (detail != null &&
             !cases.any((item) => item.caseRef == detail!.caseRef)) {
           _cases = [detail, ...cases];
+        }
+        if (_detail?.caseRef != detail?.caseRef) {
+          final previous = _detail?.caseRef;
+          if (previous != null && _body.text.isNotEmpty) {
+            _drafts[previous] = _body.text;
+          }
+          _body.text = _drafts.remove(detail?.caseRef) ?? '';
         }
         _detail = detail;
         _messages = page?.messages ?? [];
@@ -125,10 +132,14 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
       return;
     }
     final fingerprint = jsonEncode([detail.caseRef, body, reopen]);
-    if (_requestFingerprint != fingerprint) {
-      _requestFingerprint = fingerprint;
-      _requestId =
-          'support-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32)}';
+    var pending = _pendingWrites[detail.caseRef];
+    if (pending == null || pending.fingerprint != fingerprint) {
+      pending = (
+        fingerprint: fingerprint,
+        requestId:
+            'support-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32)}',
+      );
+      _pendingWrites[detail.caseRef] = pending;
     }
     setState(() {
       _busy = true;
@@ -138,12 +149,12 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
     try {
       await widget.api.writeMessage(
         detail.caseRef,
-        requestId: _requestId!,
+        requestId: pending.requestId,
         body: body,
         reopen: reopen,
       );
-      _requestId = null;
-      _requestFingerprint = null;
+      _pendingWrites.remove(detail.caseRef);
+      if (!mounted) return;
       _body.clear();
       saved = true;
     } catch (_) {
@@ -164,7 +175,11 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
     });
     var saved = false;
     try {
-      await widget.api.resolve(detail.caseRef, resolved: resolved);
+      await widget.api.resolve(
+        detail.caseRef,
+        resolved: resolved,
+        answerRevision: detail.assistant!.answerRevision,
+      );
       saved = true;
     } catch (_) {
       // 结果未确认时提示重新读取权威状态，不暴露原始上游错误。
@@ -179,6 +194,12 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
   Widget build(BuildContext context) {
     final detail = _detail;
     final reopen = detail?.status == 'closed' || detail?.status == 'resolved';
+    final assistant = detail?.assistant;
+    final canConfirm =
+        detail?.status == 'waiting_user' &&
+        assistant?.state == 'answered' &&
+        assistant!.answer.isNotEmpty &&
+        assistant.answerRevision.isNotEmpty;
     return Card(
       margin: EdgeInsets.zero,
       child: ExpansionTile(
@@ -212,7 +233,8 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
                 if (detail != null) ...[
                   const Divider(),
                   SelectableText(detail.description),
-                  if (_messages.isEmpty &&
+                  if (!canConfirm &&
+                      _messages.isEmpty &&
                       (detail.assistant?.answer.isNotEmpty ?? false))
                     SelectableText(detail.assistant!.answer),
                   for (final message in _messages)
@@ -234,8 +256,9 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
                       onPressed: _busy ? null : _more,
                       child: const Text('加载更多消息'),
                     ),
-                  if (detail.status == 'waiting_user' &&
-                      detail.assistant?.state == 'answered')
+                  if (canConfirm) ...[
+                    const Text('待确认的答复'),
+                    SelectableText(assistant.answer),
                     Wrap(
                       spacing: 8,
                       children: [
@@ -249,6 +272,7 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
                         ),
                       ],
                     ),
+                  ],
                   TextField(
                     controller: _body,
                     enabled: !_busy,

@@ -56,12 +56,14 @@ class SupportCase {
 class SupportCaseAssistant {
   const SupportCaseAssistant({
     required this.state,
+    this.answerRevision = '',
     this.answer = '',
     this.autoCloseAt,
     this.closedAt,
     this.closedReason,
   });
   final String state;
+  final String answerRevision;
   final String answer;
   final DateTime? autoCloseAt;
   final DateTime? closedAt;
@@ -69,6 +71,7 @@ class SupportCaseAssistant {
   factory SupportCaseAssistant.fromJson(Map<String, dynamic> json) =>
       SupportCaseAssistant(
         state: SupportCase._string(json['state']),
+        answerRevision: SupportCase._string(json['answer_revision']),
         answer: SupportCase._string(json['answer']),
         autoCloseAt: DateTime.tryParse(
           SupportCase._string(json['auto_close_at']),

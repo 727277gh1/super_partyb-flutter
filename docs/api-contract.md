@@ -366,9 +366,9 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 | GET | `/me/support/cases` | 无 | `{"items":[工单对象...]}`，最多 100 条，按创建时间倒序 |
 | GET | `/me/support/cases/:case_ref` | 无 | 本人工单详情及 assistant 摘要 |
 | GET | `/me/support/cases/:case_ref/messages` | `after_id`，默认 0 | `messages/count/next_after_id`，每页最多 50 条公开消息 |
-| POST | `/me/support/cases/:case_ref/messages` | `{"request_id":"...","body":"..."}` | 首次 201，幂等重放 200；返回 `case_ref/status/message_id/duplicate` |
-| POST | `/me/support/cases/:case_ref/reopen` | 同上，body 可空 | 已关闭或解决的工单重新打开；相同幂等约定 |
-| POST | `/me/support/cases/:case_ref/resolution` | `{"verdict":"resolved"}` 或 `not_resolved` | HTTP 200 + `case_ref/status/assistant` |
+| POST | `/me/support/cases/:case_ref/messages` | `{"request_id":"...","body":"..."}` | 首次 201，幂等重放 200；补充人工工单保留 `handed_off`，返回 `case_ref/status/message_id/duplicate` |
+| POST | `/me/support/cases/:case_ref/reopen` | 同上，body 可空 | 仅 `closed` 和 `resolved` 可重开，其余状态首次请求返回 409；相同幂等约定 |
+| POST | `/me/support/cases/:case_ref/resolution` | `{"verdict":"resolved","answer_revision":"..."}`，verdict 也可为 `not_resolved`；从详情的 assistant 原样传回答复版本，缺失或过期返回 409 | HTTP 200 + `case_ref/status/assistant` |
 
 工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`（`open` / `waiting_user` / `resolved` / `closed`）、`created_at`、`updated_at`，并可带 `incident_status` 和 `assistant`（`state/answer/auto_close_at/closed_at/closed_reason`）。客户端宽容未知状态。建单回执由发起的 group turn 向用户返回。
 

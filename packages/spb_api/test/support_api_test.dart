@@ -41,6 +41,28 @@ void main() {
     expect(items.single.createdAt.toUtc(), DateTime.utc(2026, 11, 28, 3));
   });
 
+  test('确认使用详情返回的答复版本', () async {
+    adapter.onGet(
+      '/me/support/cases/case-1',
+      (server) => server.reply(200, {
+        ...supportCase,
+        'assistant': {'state': 'answered', 'answer_revision': 'message:7'},
+      }),
+    );
+    adapter.onPost(
+      '/me/support/cases/case-1/resolution',
+      (server) => server.reply(200, {'case_ref': 'case-1', 'status': 'closed'}),
+      data: {'verdict': 'resolved', 'answer_revision': 'message:7'},
+    );
+    final detail = await api.get('case-1');
+    final result = await api.resolve(
+      detail.caseRef,
+      resolved: true,
+      answerRevision: detail.assistant!.answerRevision,
+    );
+    expect(result.status, 'closed');
+  });
+
   test('non-2xx responses remain errors', () async {
     adapter.onGet(
       '/me/support/cases',

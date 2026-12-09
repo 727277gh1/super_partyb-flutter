@@ -59,11 +59,15 @@ class SupportApi {
   Future<SupportCaseResolution> resolve(
     String caseRef, {
     required bool resolved,
+    required String answerRevision,
   }) async => SupportCaseResolution.fromJson(
     _asMap(
       await _post(
         '/me/support/cases/${Uri.encodeComponent(caseRef)}/resolution',
-        body: {'verdict': resolved ? 'resolved' : 'not_resolved'},
+        body: {
+          'verdict': resolved ? 'resolved' : 'not_resolved',
+          'answer_revision': answerRevision,
+        },
       ),
     ),
   );
