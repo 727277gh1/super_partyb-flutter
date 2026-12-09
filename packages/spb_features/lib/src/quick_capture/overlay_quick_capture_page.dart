@@ -390,6 +390,7 @@ enum _HandsFreeCue { sent, replyArrived, needsRepeat }
 /// 只留本次会话内的有界条数：这是让用户回头再听一遍，不是消息历史。
 class _HandsFreeReplyRecord {
   const _HandsFreeReplyRecord({
+    required this.accountId,
     required this.requestId,
     required this.input,
     required this.text,
@@ -397,6 +398,7 @@ class _HandsFreeReplyRecord {
     required this.ttsStatus,
   });
 
+  final String accountId;
   final String requestId;
 
   /// 触发这次回复的那句话（列表里说明「这条是在回答什么」）。
@@ -689,7 +691,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   static const _replyWaitTimeout = Duration(seconds: 90);
   static const _replyHistoryLimit = 6;
   String? _voiceReplyRequestId;
+  _HandsFreeReplyRecord? _selectedReply;
+  bool _selectingReply = false;
   bool _historyExpanded = false;
+
+  String get _displayedReplyText => _selectedReply?.text ?? _voiceReplyText;
+  List<AgentFileItem> get _displayedReplyAudio =>
+      _selectedReply?.audio ?? _voiceReplyAudio;
 
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
   CancelSignal? _decideSignal;
@@ -709,11 +717,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   int _pageActivityEpoch = 0;
   ModalRoute<dynamic>? _pageRoute;
   bool _routeCurrent = true;
+  DialogRoute<bool>? _playbackCloseDialog;
   late bool _appForeground;
+
+  // 本页的播放关闭确认不撤销播放资格；真正的新页面覆盖它时仍会失效。
+  bool get _inputRouteActive =>
+      (_pageRoute?.isCurrent ?? true) ||
+      (_playbackCloseDialog?.isCurrent ?? false);
 
   bool get _pageActive =>
       _appForeground &&
-      (_pageRoute?.isCurrent ?? true) &&
+      _inputRouteActive &&
       (widget.submissionActive?.call() ?? true);
 
   /// 屏幕常亮的期望状态与实际已应用状态。
@@ -742,6 +756,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         lifecycle != AppLifecycleState.paused &&
         lifecycle != AppLifecycleState.detached;
     _ttsEnabled = widget.handsFreeTtsEnabled;
+    _accountScope = widget.submissionAccountId?.call() ?? '';
     _controller.text = widget.initialText;
     _continuousSession = ContinuousVoiceSession(
       initialText: widget.initialText,
@@ -801,7 +816,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _pageRoute = ModalRoute.of(context);
-    final current = ModalRoute.isCurrentOf(context) ?? true;
+    // 保持对页面路由的依赖，覆盖/返回时重新核对资格。
+    ModalRoute.isCurrentOf(context);
+    final current = _inputRouteActive;
     if (_routeCurrent != current) {
       if (!current) _deactivateInputPage(deferCapture: true);
       _routeCurrent = current;
@@ -869,6 +886,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _voiceReplyAccountId = null;
     _voiceReplyLoading = false;
     _voiceReplyText = '';
+    _selectedReply = null;
     _voiceReplyTtsStatus = null;
     _voiceReplyAutoPlay = false;
     _voiceReplyManualPlay = false;
@@ -914,6 +932,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       }
     }
     super.didUpdateWidget(oldWidget);
+    _syncAccountScope();
     if (_voiceReplyAccountId != null &&
         _voiceReplyAccountId != (widget.submissionAccountId?.call() ?? '')) {
       _cancelVoiceReply();
@@ -1709,7 +1728,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   ///
   /// 上一账号的未完成问题、候选与改写要求一律不作数：既不能跨账号执行，
   /// 也不能让它们的 `baseRevision` 在新账号的草稿上生效。
-  void _resetVoiceSession(String reason) {
+  void _resetVoiceSession(String reason, {bool showHint = true}) {
     _pageActivityEpoch++;
     _cancelVoiceReply();
     _cancelInFlightVoice(reason);
@@ -1719,13 +1738,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _rerecordPlan = null;
     _editSession.invalidate(reason);
     _replyHistory.clear();
+    _historyExpanded = false;
     _voiceReplyRequestId = null;
     _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     // 上一账号的转写不能落进新账号的草稿：先丢弃结果再停采集，否则控制器里
     // 残留的 transcript 会在「非连续模式」分支被当作正文追加。
     widget.voiceActivation?.discardTranscript();
     unawaited(widget.voiceActivation?.stopContinuous() ?? Future<void>.value());
-    setState(() => _hint = Hint(reason, HintKind.warn));
+    setState(() {
+      if (showHint) _hint = Hint(reason, HintKind.warn);
+    });
   }
 
   /// 账号是否已切换；切换时清空上一账号的语音恢复上下文。
@@ -1734,7 +1756,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final previous = _accountScope;
     _accountScope = account;
     if (previous == null || previous == account) return false;
-    _resetVoiceSession('账号已切换，已丢弃上一账号未完成的语音');
+    // 首次身份从加载中变为已知时也清理旧语音，但保留剪贴板等入口错误。
+    _resetVoiceSession('账号已切换，已丢弃上一账号未完成的语音', showHint: previous.isNotEmpty);
     return true;
   }
 
@@ -2781,6 +2804,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyManualPlay = false;
       _voiceReplyPlaybackEpoch++;
       _voiceReplyRequestId = requestId;
+      _selectedReply = null;
       _voiceReplyAudio = const [];
       _voiceReplyLoading = true;
       _voiceReplyHint = '已发送，等待回复正文…';
@@ -2826,6 +2850,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         });
         if (_voiceReplyText.trim().isNotEmpty) {
           _recordReply(
+            accountId: account,
             requestId: requestId,
             input: input,
             text: _voiceReplyText,
@@ -2895,9 +2920,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   void _replayVoiceReply() async {
-    if (!widget.handsFree || !_pageActive || _busy || _fillBusy) return;
+    if (!widget.handsFree ||
+        !_pageActive ||
+        _busy ||
+        _fillBusy ||
+        _selectingReply ||
+        _voiceReplyLoading) {
+      return;
+    }
     final account = widget.submissionAccountId?.call() ?? '';
-    if (account != _voiceReplyAccountId || _voiceReplyAudio.isEmpty) {
+    if (account != (_selectedReply?.accountId ?? _voiceReplyAccountId) ||
+        _displayedReplyAudio.isEmpty) {
       setState(() => _voiceReplyHint = '当前没有可重播的回复语音，不会重新生成或发送');
       return;
     }
@@ -2993,7 +3026,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
     final scheme = theme.colorScheme;
-    final audio = _voiceReplyAudio;
+    final audio = _displayedReplyAudio;
+    final replyText = _displayedReplyText;
     final load = widget.loadVoiceReplyMedia;
     final createPlayer = widget.createVoiceReplyPlayer;
     final activityEpoch = _pageActivityEpoch;
@@ -3003,7 +3037,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final canPlay =
         (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
         _pageActive &&
-        account == _voiceReplyAccountId &&
+        account == (_selectedReply?.accountId ?? _voiceReplyAccountId) &&
         audio.isNotEmpty &&
         load != null &&
         createPlayer != null;
@@ -3019,7 +3053,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         // 回答优先：免手场景（远距离/不方便看屏）最需要读的是回复正文，
         // 不能让它成为页面上字号最小的内容。正文到手后把滚动区带到这块，
         // 免手用户不会自己发现折叠线下面的内容。
-        if (_voiceReplyText.isNotEmpty)
+        if (_selectedReply != null)
+          Text('正在回看之前的回复', style: textTheme.titleMedium),
+        if (replyText.isNotEmpty)
           Padding(
             key: _replyAnchorKey,
             padding: EdgeInsets.zero,
@@ -3027,12 +3063,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             // 停不下来，反而压掉后续的状态播报。改由下面那条极短的播报节点
             // 声明「回复到了」，正文交给用户自己点选阅读（§6.125 §11.16）。
             child: SelectableText(
-              _voiceReplyText,
+              replyText,
               key: const ValueKey('hands-free-reply-text'),
               style: textTheme.titleLarge?.copyWith(height: 1.45),
             ),
           ),
-        if (_voiceReplyText.isNotEmpty)
+        if (replyText.isNotEmpty)
           Semantics(
             key: const ValueKey('hands-free-reply-announce'),
             container: true,
@@ -3068,7 +3104,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           width: double.infinity,
           child: OutlinedButton.icon(
             key: const ValueKey('hands-free-replay-reply'),
-            onPressed: _busy || _fillBusy || !_pageActive
+            onPressed:
+                _busy ||
+                    _fillBusy ||
+                    _voiceReplyLoading ||
+                    _selectingReply ||
+                    !_pageActive
                 ? null
                 : _replayVoiceReply,
             style: OutlinedButton.styleFrom(minimumSize: const Size(48, 56)),
@@ -3171,7 +3212,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                 for (final (index, record) in _earlierReplies.indexed)
                   InkWell(
                     key: ValueKey('hands-free-reply-history-$index'),
-                    onTap: () => _selectReplyFromHistory(record),
+                    onTap: _selectingReply || _busy || _fillBusy
+                        ? null
+                        : () => _selectReplyFromHistory(record),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         vertical: SpbSpacing.sm,
@@ -3390,7 +3433,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   /// 除当前这条之外的回复（最近的在最前）。
   List<_HandsFreeReplyRecord> get _earlierReplies => _replyHistory
-      .where((r) => r.requestId != _voiceReplyRequestId)
+      .where(
+        (r) =>
+            r.accountId == (widget.submissionAccountId?.call() ?? '') &&
+            r.requestId != (_selectedReply?.requestId ?? _voiceReplyRequestId),
+      )
       .toList()
       .reversed
       .toList();
@@ -3444,6 +3491,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   /// 存档一轮回复（有界、按请求去重）。
   void _recordReply({
+    required String accountId,
     required String requestId,
     required String input,
     required String text,
@@ -3453,6 +3501,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _replyHistory.removeWhere((r) => r.requestId == requestId);
     _replyHistory.add(
       _HandsFreeReplyRecord(
+        accountId: accountId,
         requestId: requestId,
         input: input,
         text: text,
@@ -3465,19 +3514,54 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
   }
 
-  /// 回到更早的一次回复：正文与语音都切过去，播放器仍走既有重播入口。
-  void _selectReplyFromHistory(_HandsFreeReplyRecord record) {
+  /// 回看不改在途回复的身份、加载态和看门狗；旧播放先收尾再切换正文。
+  Future<void> _selectReplyFromHistory(_HandsFreeReplyRecord record) async {
+    final account = widget.submissionAccountId?.call() ?? '';
+    if (!_pageActive ||
+        _busy ||
+        _fillBusy ||
+        _selectingReply ||
+        record.accountId != account) {
+      return;
+    }
+    final activity = _pageActivityEpoch;
+    final playbackEpoch = ++_voiceReplyPlaybackEpoch;
+    final round = _handsFreeRound;
     setState(() {
-      _voiceReplyRequestId = record.requestId;
-      _voiceReplyText = record.text;
-      _voiceReplyAudio = record.audio;
-      _voiceReplyTtsStatus = record.ttsStatus;
-      _voiceReplyLoading = false;
-      _voiceReplyHint = record.audio.isEmpty
-          ? '已切到更早的一次回复；这条没有语音'
-          : '已切到更早的一次回复；点“重播最近回复”会播这条';
-      _historyExpanded = false;
+      _selectingReply = true;
+      _voiceReplyAutoPlay = false;
+      _voiceReplyManualPlay = false;
     });
+    try {
+      if (_handsFreeManaged && !_voiceReplyLoading) {
+        await _settleReplyRound(round, account, activity);
+      } else {
+        await _voiceReplyPlayerControl.stop();
+      }
+      if (!mounted ||
+          !_pageActive ||
+          activity != _pageActivityEpoch ||
+          playbackEpoch != _voiceReplyPlaybackEpoch ||
+          account != (widget.submissionAccountId?.call() ?? '')) {
+        return;
+      }
+      setState(() {
+        _selectedReply = record;
+        if (!_voiceReplyLoading) {
+          _voiceReplyHint = record.audio.isEmpty
+              ? '已切到更早的一次回复；这条没有语音'
+              : '已切到更早的一次回复；点“重播最近回复”会播这条';
+        }
+        _historyExpanded = false;
+      });
+    } catch (_) {
+      // 停止失败以明确恢复入口反馈，撤销续听，避免误播历史或自动开麦。
+      if (mounted && activity == _pageActivityEpoch) {
+        _pauseReplyLoop('无法停止回复播放，请点“开始听”重试');
+      }
+    } finally {
+      if (mounted) setState(() => _selectingReply = false);
+    }
   }
 
   /// 无障碍播报：只在平台支持时发声（Android 的 announcement 已被官方标记
@@ -3523,28 +3607,47 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       (_voiceReplyAutoPlay || _voiceReplyManualPlay);
 
   Future<bool> _confirmStopPlayback() async {
-    final confirmed = await showDialog<bool>(
+    if (_playbackCloseDialog != null) return false;
+    final dialog = DialogRoute<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        key: const ValueKey('overlay-playback-close-dialog'),
-        title: const Text('回复还在播放，要关闭吗？'),
-        content: const Text('关闭会停止本次播放；正文已经保留，可回主窗口再听。'),
-        actions: [
-          TextButton(
-            key: const ValueKey('overlay-playback-close-cancel'),
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('继续听'),
-          ),
-          FilledButton(
-            key: const ValueKey('overlay-playback-close-confirm'),
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('关闭并停止播放'),
-          ),
-        ],
-      ),
+      builder: (dialogContext) {
+        // 确认框被真正的新页面覆盖时，页面自身的 isCurrent 已经是 false，
+        // 因此还要订阅确认框的路由变化，及时撤销播放和采集资格。
+        if (!(ModalRoute.isCurrentOf(dialogContext) ?? true)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && !_inputRouteActive) {
+              _routeCurrent = false;
+              _deactivateInputPage(deferCapture: true);
+            }
+          });
+        }
+        return AlertDialog(
+          key: const ValueKey('overlay-playback-close-dialog'),
+          title: const Text('回复还在播放，要关闭吗？'),
+          content: const Text('关闭会停止本次播放；正文已经保留，可回主窗口再听。'),
+          actions: [
+            TextButton(
+              key: const ValueKey('overlay-playback-close-cancel'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('继续听'),
+            ),
+            FilledButton(
+              key: const ValueKey('overlay-playback-close-confirm'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('关闭并停止播放'),
+            ),
+          ],
+        );
+      },
     );
-    // 点遮罩/返回键关掉对话框 = 不关闭（默认留在播放中）。
-    return confirmed ?? false;
+    _playbackCloseDialog = dialog;
+    try {
+      // 点遮罩/返回键关掉对话框 = 不关闭，播放与本轮资格保持。
+      return await Navigator.of(context, rootNavigator: true).push(dialog) ??
+          false;
+    } finally {
+      if (identical(_playbackCloseDialog, dialog)) _playbackCloseDialog = null;
+    }
   }
 
   /// 长错误的完整内容：省略号之外的部分只有这里能看到。

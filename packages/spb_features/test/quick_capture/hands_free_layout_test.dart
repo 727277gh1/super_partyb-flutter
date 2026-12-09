@@ -401,7 +401,7 @@ void main() {
     await f.close();
   });
 
-  testWidgets('回复播放中关闭要先确认，播完后关不再打扰', (tester) async {
+  testWidgets('回复播放中关闭要先确认，播完后仅确认新采集的内容', (tester) async {
     final f = _Layout(tester);
     await f.mount(const Size(360, 640));
     await f.tap('overlay-submit');
@@ -417,12 +417,17 @@ void main() {
       reason: '播放中点关闭会把正在听的语音直接切断，必须先问一次',
     );
     expect(f.closed, 0);
+    expect(f.players.first.playing, isTrue, reason: '确认框不能打断播放');
     await tester.tap(
       find.byKey(const ValueKey('overlay-playback-close-cancel')),
     );
     await tester.pumpAndSettle();
     expect(f.closed, 0);
-    // 播完后同一入口不再弹框：用户已经听完，没有东西会被切断。
+    expect(f.players.first.playing, isTrue, reason: '点继续听后仍播放当前段');
+    f.players.first.finish();
+    await f.pump();
+    expect(f.players.first.playing, isTrue, reason: '第一段结束后接续第二段');
+    // 整条回复的两段都播完后才不再弹框。
     f.players.first.finish();
     await f.pump();
     await f.tap('hands-free-close');
@@ -431,9 +436,72 @@ void main() {
       find.byKey(const ValueKey('overlay-playback-close-dialog')),
       findsNothing,
     );
+    // 播完会恢复采集，仍需保留新一轮语音的丢弃保护。
+    expect(
+      find.byKey(const ValueKey('overlay-discard-dialog')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('丢弃'));
+    await tester.pumpAndSettle();
     expect(f.closed, 1);
     await f.close();
   });
+
+  testWidgets('播放关闭确认被其他页面覆盖时停播，返回不恢复旧播放', (tester) async {
+    final f = _Layout(tester);
+    await f.mount(const Size(360, 640));
+    await f.tap('overlay-submit');
+    f.respond();
+    await f.pump();
+    await f.tap('hands-free-close');
+    expect(f.players.first.playing, isTrue);
+    final navigator = Navigator.of(
+      tester.element(
+        find.byKey(const ValueKey('overlay-playback-close-dialog')),
+      ),
+    );
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute(builder: (_) => const Scaffold(body: Text('另一个页面'))),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(f.players.first.playing, isFalse);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey('overlay-playback-close-cancel')),
+    );
+    await tester.pumpAndSettle();
+    expect(f.players.first.playing, isFalse, reason: '被覆盖后旧播放授权永久失效');
+    expect(f.closed, 0);
+    await f.close();
+  });
+
+  for (final dismiss in ['back', 'barrier']) {
+    testWidgets('播放关闭确认通过 $dismiss 取消后仍继续听', (tester) async {
+      final f = _Layout(tester);
+      await f.mount(const Size(360, 640));
+      await f.tap('overlay-submit');
+      f.respond();
+      await f.pump();
+      await f.tap('hands-free-close');
+      expect(f.players.first.playing, isTrue);
+      if (dismiss == 'back') {
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.tapAt(const Offset(5, 5));
+      }
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('overlay-playback-close-dialog')),
+        findsNothing,
+      );
+      expect(f.players.first.playing, isTrue);
+      expect(f.closed, 0);
+      await f.close();
+    });
+  }
 
   testWidgets('显式关闭有草稿时丢弃确认仍可执行', (tester) async {
     final f = _Layout(tester);

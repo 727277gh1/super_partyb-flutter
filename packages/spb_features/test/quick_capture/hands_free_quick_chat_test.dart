@@ -2019,4 +2019,212 @@ void main() {
     await pumpFrames(tester);
     expect(find.byKey(const ValueKey('hands-free-submit-gate')), findsNothing);
   });
+
+  testWidgets('回看历史先停止当前音频，明确重播播放所选条目', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 2000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var requests = 0;
+    var served = 0;
+    final players = <_Player>[];
+    await tester.pumpWidget(
+      build(
+        initialText: '第一问',
+        autoStartVoice: false,
+        ttsEnabled: true,
+        store: SubmissionAttemptStore(
+          requestIdFactory: () => 'history-play-${requests++}',
+        ),
+        replyFactory: () => _FakeVoiceReply(
+          QuickCaptureVoiceReplyResult(
+            text: '回复${++served}',
+            audio: [
+              AgentFileItem(
+                id: 'history-audio-$served',
+                createdAt: DateTime.utc(2026),
+                relativePath: 'reports/tts/reply-$served.wav',
+                fileName: 'reply-$served.wav',
+                displayName: '回复语音$served',
+                action: 'created',
+                ufsFileId: 'history-ufs-$served',
+                mimeType: 'audio/wav',
+              ),
+            ],
+            ttsStatus: QuickCaptureTtsStatus.completed,
+          ),
+        ),
+        loadMedia: (file, _) async => file.fileName,
+        createPlayer: () {
+          final player = _Player();
+          players.add(player);
+          return player;
+        },
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    players.last.finish();
+    await pumpFrames(tester);
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '第二问');
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    final current = players.last;
+    expect(current.playing, isTrue);
+    expect(current.opened, ['reply-2.wav']);
+    await tester.tap(find.byKey(const ValueKey('hands-free-reply-history')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('hands-free-reply-history-0')));
+    await pumpFrames(tester);
+    expect(find.text('回复1'), findsOneWidget);
+    expect(current.playing, isFalse);
+    await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
+    await pumpFrames(tester);
+    expect(players.last.opened, ['reply-1.wav']);
+    expect(players.last.playing, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+  });
+
+  testWidgets('同页切账号立即清空历史，切回原账号也不恢复旧条目', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 2000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    var accountId = 'account-A';
+    var requests = 0;
+    var served = 0;
+    final store = SubmissionAttemptStore(
+      requestIdFactory: () => 'account-history-${requests++}',
+    );
+    QuickCaptureVoiceReply replyFactory() => _FakeVoiceReply(
+      QuickCaptureVoiceReplyResult(
+        text: 'A账号回复${++served}',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    Widget mount() => build(
+      initialText: '第一问',
+      autoStartVoice: false,
+      store: store,
+      account: () => accountId,
+      replyFactory: replyFactory,
+    );
+    await tester.pumpWidget(mount());
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '第二问');
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-reply-history')),
+      findsOneWidget,
+    );
+    for (final next in ['account-B', 'account-A']) {
+      accountId = next;
+      await tester.pumpWidget(mount());
+      await pumpFrames(tester);
+      expect(
+        find.byKey(const ValueKey('hands-free-reply-history')),
+        findsNothing,
+      );
+      expect(find.textContaining('A账号回复'), findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+  });
+
+  for (final timeout in [true, false]) {
+    testWidgets('等待中回看保留本轮任务与超时，结果${timeout ? '超时' : '到达'}不覆盖历史选择', (
+      tester,
+    ) async {
+      createVoice();
+      await tester.binding.setSurfaceSize(const Size(1000, 2000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      var requests = 0;
+      var served = 0;
+      final waiting = _FakeVoiceReply(
+        const QuickCaptureVoiceReplyResult(text: '', audio: []),
+      )..pending = Completer<QuickCaptureVoiceReplyResult>();
+      await tester.pumpWidget(
+        build(
+          initialText: '第一问',
+          autoStartVoice: false,
+          store: SubmissionAttemptStore(
+            requestIdFactory: () => 'waiting-history-${requests++}',
+          ),
+          replyFactory: () => served++ == 0
+              ? _FakeVoiceReply(
+                  const QuickCaptureVoiceReplyResult(text: '回复1', audio: []),
+                )
+              : waiting,
+        ),
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await pumpFrames(tester);
+      await tester.enterText(
+        find.byKey(const ValueKey('overlay-input')),
+        '第二问',
+      );
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+      await pumpFrames(tester);
+      await tester.tap(find.byKey(const ValueKey('hands-free-reply-history')));
+      await pumpFrames(tester);
+      await tester.tap(
+        find.byKey(const ValueKey('hands-free-reply-history-0')),
+      );
+      await pumpFrames(tester);
+      expect(
+        find.byKey(const ValueKey('hands-free-stop-waiting')),
+        findsOneWidget,
+      );
+      expect(find.text('回复1'), findsOneWidget);
+      expect(
+        tester
+            .widget<OutlinedButton>(
+              find.byKey(const ValueKey('hands-free-replay-reply')),
+            )
+            .onPressed,
+        isNull,
+      );
+      waiting.replyText?.call('本轮正文已到达');
+      await pumpFrames(tester);
+      expect(find.text('回复1'), findsOneWidget);
+      if (timeout) {
+        await tester.pump(const Duration(seconds: 91));
+        await pumpFrames(tester);
+        expect(waiting.disposed, isTrue);
+        expect(find.textContaining('等不到回复语音'), findsOneWidget);
+      }
+      waiting.pending!.complete(
+        const QuickCaptureVoiceReplyResult(text: '回复2', audio: []),
+      );
+      await pumpFrames(tester);
+      expect(find.text('回复1'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('hands-free-stop-waiting')),
+        findsNothing,
+      );
+      if (!timeout) {
+        await tester.tap(
+          find.byKey(const ValueKey('hands-free-reply-history')),
+        );
+        await pumpFrames(tester);
+        expect(find.text('回复2'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('hands-free-reply-history-0')),
+        );
+        await pumpFrames(tester);
+        expect(find.text('回复2'), findsOneWidget);
+        expect(find.text('回复1'), findsNothing);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+      await pumpFrames(tester);
+    });
+  }
 }
