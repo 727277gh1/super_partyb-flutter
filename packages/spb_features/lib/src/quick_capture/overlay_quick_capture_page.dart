@@ -3060,12 +3060,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 顺序按免手场景的优先级排：先正文（要大字号），再等待/提示，然后重播与
   /// 播放器，最后才是自动播报偏好。不要把设置项放在回答前面：它属于设置页，
   /// 也可以在这里临时调，但不应占据首个视觉位置（§6.125 §11.14）。
-  Widget _buildVoiceReplySection() {
-    final theme = Theme.of(context);
-    final textTheme = theme.textTheme;
-    final scheme = theme.colorScheme;
+  Widget _buildReplyPlayer() {
     final audio = _displayedReplyAudio;
-    final replyText = _displayedReplyText;
     final load = widget.loadVoiceReplyMedia;
     final createPlayer = widget.createVoiceReplyPlayer;
     final activityEpoch = _pageActivityEpoch;
@@ -3079,6 +3075,76 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         audio.isNotEmpty &&
         load != null &&
         createPlayer != null;
+    if (!canPlay) return const SizedBox.shrink();
+    return SizedBox(
+      key: ValueKey(playbackEpoch),
+      child: AgentMediaPreview(
+        compactAudio: true,
+        key: const ValueKey('hands-free-voice-reply-player'),
+        file: audio.first,
+        siblings: audio,
+        load: load,
+        createPlayer: createPlayer,
+        controller: _voiceReplyPlayerControl,
+        beforePlayback: () =>
+            _prepareReplyPlayback(round, account, activityEpoch),
+        onPlaybackEnded: (end) =>
+            _replyPlaybackEnded(round, account, activityEpoch, end),
+        playbackActive: () =>
+            mounted &&
+            (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
+            playbackEpoch == _voiceReplyPlaybackEpoch &&
+            activityEpoch == _pageActivityEpoch &&
+            _pageActive &&
+            account == (widget.submissionAccountId?.call() ?? ''),
+      ),
+    );
+  }
+
+  Widget _buildReplyDocument() {
+    final theme = Theme.of(context);
+    final playing = _handsFreeStage == _HandsFreeStage.playing;
+    return SizedBox(
+      width: double.infinity,
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          key: _replyAnchorKey,
+          padding: const EdgeInsets.all(SpbSpacing.lg),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _selectedReply != null ? '正在回看之前的回复' : '本轮回复',
+                style: theme.textTheme.labelLarge,
+              ),
+              if (playing) const Text('当前播报的回复'),
+              _buildReplyPlayer(),
+              const SizedBox(height: SpbSpacing.sm),
+              SelectableText(
+                _displayedReplyText,
+                key: const ValueKey('hands-free-reply-text'),
+                style: theme.textTheme.headlineSmall?.copyWith(height: 1.5),
+              ),
+              Semantics(
+                key: const ValueKey('hands-free-reply-announce'),
+                container: true,
+                liveRegion: true,
+                label: '回复已到达，正文可点选阅读',
+                child: const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVoiceReplySection() {
+    final theme = Theme.of(context);
+    final textTheme = theme.textTheme;
+    final scheme = theme.colorScheme;
+    final audio = _displayedReplyAudio;
     final canSkipPlayback =
         _handsFreeManaged &&
         _handsFreeStage == _HandsFreeStage.playing &&
@@ -3088,32 +3154,6 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       key: const ValueKey('hands-free-voice-reply'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 回答优先：免手场景（远距离/不方便看屏）最需要读的是回复正文，
-        // 不能让它成为页面上字号最小的内容。正文到手后把滚动区带到这块，
-        // 免手用户不会自己发现折叠线下面的内容。
-        if (_selectedReply != null)
-          Text('正在回看之前的回复', style: textTheme.titleMedium),
-        if (replyText.isNotEmpty)
-          Padding(
-            key: _replyAnchorKey,
-            padding: EdgeInsets.zero,
-            // 正文不挂 liveRegion：整段回复经常几百字，读屏会一口气读完、中途
-            // 停不下来，反而压掉后续的状态播报。改由下面那条极短的播报节点
-            // 声明「回复到了」，正文交给用户自己点选阅读（§6.125 §11.16）。
-            child: SelectableText(
-              replyText,
-              key: const ValueKey('hands-free-reply-text'),
-              style: textTheme.titleLarge?.copyWith(height: 1.45),
-            ),
-          ),
-        if (replyText.isNotEmpty)
-          Semantics(
-            key: const ValueKey('hands-free-reply-announce'),
-            container: true,
-            liveRegion: true,
-            label: '回复已到达，正文可点选阅读',
-            child: const SizedBox.shrink(),
-          ),
         if (_voiceReplyLoading) ...[
           const LinearProgressIndicator(),
           TextButton(
@@ -3122,11 +3162,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             child: const Text('停止等待（不撤回消息）'),
           ),
         ],
-        if (_voiceReplyHint != null && _voiceReplyHint!.isNotEmpty)
+        if (!_showReplyActivityInHeader &&
+            _voiceReplyHint != null &&
+            _voiceReplyHint!.isNotEmpty)
           Text(
             _voiceReplyHint!,
             key: const ValueKey('hands-free-voice-reply-status'),
-            maxLines: 3,
+            maxLines: _voiceReplyLoading ? 1 : 3,
             overflow: TextOverflow.ellipsis,
             style: textTheme.titleMedium,
           ),
@@ -3177,30 +3219,6 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                   label: const Text('播完不再听'),
                 ),
             ],
-          ),
-        if (canPlay)
-          SizedBox(
-            key: ValueKey(playbackEpoch),
-            child: AgentMediaPreview(
-              compactAudio: true,
-              key: const ValueKey('hands-free-voice-reply-player'),
-              file: audio.first,
-              siblings: audio,
-              load: load,
-              createPlayer: createPlayer,
-              controller: _voiceReplyPlayerControl,
-              beforePlayback: () =>
-                  _prepareReplyPlayback(round, account, activityEpoch),
-              onPlaybackEnded: (end) =>
-                  _replyPlaybackEnded(round, account, activityEpoch, end),
-              playbackActive: () =>
-                  mounted &&
-                  (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
-                  playbackEpoch == _voiceReplyPlaybackEpoch &&
-                  activityEpoch == _pageActivityEpoch &&
-                  _pageActive &&
-                  account == (widget.submissionAccountId?.call() ?? ''),
-            ),
           ),
         const SizedBox(height: SpbSpacing.md),
         // 播报偏好放最后：设置页已有同一个开关，这里只做就地调整。
@@ -4035,7 +4053,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           focusNode: _focusNode,
           autofocus: widget.autofocus && !widget.autoStartVoice,
           enabled: !_busy && !_fillBusy,
-          minLines: 3,
+          minLines: _displayedReplyText.isEmpty ? 3 : 1,
           maxLines: 8,
           keyboardType: TextInputType.multiline,
           style: textTheme.headlineMedium?.copyWith(height: 1.4),
@@ -4092,7 +4110,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                           child: Text(
                             status,
                             key: const ValueKey('hands-free-status'),
-                            maxLines: 2,
+                            maxLines: _showReplyActivityInHeader ? 1 : 2,
                             overflow: TextOverflow.ellipsis,
                             style: textTheme.titleLarge?.copyWith(
                               color: statusColor,
@@ -4110,6 +4128,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                     ],
                   ),
                   const SizedBox(height: SpbSpacing.md),
+                  if (_displayedReplyText.isNotEmpty) ...[
+                    _buildReplyDocument(),
+                    const SizedBox(height: SpbSpacing.md),
+                  ],
                   draft,
                   // 转写失败时给两条出口：「重试转写」重发同一段音频，
                   // 「重说这一句」丢掉这段录音直接回到监听。只留前者的用户会
@@ -4344,7 +4366,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   /// 免手模式状态行：优先说明当前采集相位，其次才回落到提示。
+  bool get _showReplyActivityInHeader =>
+      _voiceReplyLoading &&
+      (_voiceReplyHint == QuickCaptureReplyTask.thinkingStatus ||
+          _voiceReplyHint == QuickCaptureReplyTask.executingStatus);
+
   String _handsFreeStatus(VoiceActivationController? voice) {
+    if (_showReplyActivityInHeader) return _voiceReplyHint!;
     if (_handsFreeManaged) return _continuousStatus(voice);
     if (_busy) return '正在发送…';
     if (_fillBusy) return '正在生成…';

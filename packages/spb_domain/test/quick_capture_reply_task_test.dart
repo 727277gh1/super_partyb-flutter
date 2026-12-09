@@ -176,6 +176,32 @@ void main() {
     expect(api.readCursors, [null, '4']);
   });
 
+  test('同轮思考和工具切换只发布状态，不发布过程正文', () async {
+    completePage();
+    final statuses = <String>[];
+    final result = task.run('需求', onProgress: statuses.add);
+    emit(_event(EventTypes.userMessage, 1, request: _request));
+    emit(_event(EventTypes.toolCall, 2, turn: 'other'));
+    emit(_event(EventTypes.thought, 3, text: '思考详情'));
+    emit(_event(EventTypes.thought, 4, text: '另一个片段'));
+    emit(_event(EventTypes.toolCall, 5, text: '工具参数'));
+    emit(_event(EventTypes.toolResult, 6, text: '工具输出'));
+    expect(await result, '完整回复');
+    expect(
+      statuses.where(
+        (s) =>
+            s == QuickCaptureReplyTask.executingStatus ||
+            s == QuickCaptureReplyTask.thinkingStatus,
+      ),
+      [
+        QuickCaptureReplyTask.thinkingStatus,
+        QuickCaptureReplyTask.executingStatus,
+        QuickCaptureReplyTask.thinkingStatus,
+      ],
+    );
+    expect(statuses.join(), isNot(contains('工具输出')));
+  });
+
   test('漏掉全部 SSE 时用持久化对账；同文候选不能替代 request_id', () async {
     api.candidates = [_summary('other'), _summary('t')];
     api.turns['other'] = _turn(id: 'other', request: '其他设备');

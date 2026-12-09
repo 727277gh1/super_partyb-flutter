@@ -1762,6 +1762,15 @@ void main() {
     await pumpFrames(tester);
     expect(find.text('等待回复，麦克风已暂停'), findsOneWidget);
     expect(statusIcon(tester), Icons.mic_off, reason: '麦克风已暂停就不能挂声波图标');
+    for (final phase in [
+      QuickCaptureReplyTask.thinkingStatus,
+      QuickCaptureReplyTask.executingStatus,
+    ]) {
+      reply.progress!(phase);
+      await pumpFrames(tester);
+      expect(find.text(phase), findsOneWidget);
+      expect(tester.widget<Text>(find.text(phase)).maxLines, 1);
+    }
   });
 
   testWidgets('回复正文用大字号，状态变化有 liveRegion 播报', (tester) async {
@@ -1791,6 +1800,12 @@ void main() {
       body.style?.fontSize,
       greaterThanOrEqualTo(18),
       reason: '免手场景下回复正文不能是页面上最小的字',
+    );
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('hands-free-reply-text'))).dy,
+      lessThan(
+        tester.getTopLeft(find.byKey(const ValueKey('overlay-input'))).dy,
+      ),
     );
     expect(
       find.byWidgetPredicate(

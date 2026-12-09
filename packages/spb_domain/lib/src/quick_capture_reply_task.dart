@@ -42,6 +42,9 @@ class QuickCaptureReplyTask {
   bool _accepted = false;
   bool _disposed = false;
   int _epoch = 0;
+  static const thinkingStatus = '正在思考…';
+  static const executingStatus = '正在执行工具…';
+  String? _activity;
   void Function(String)? _onProgress;
 
   bool get busy => _result != null;
@@ -104,6 +107,7 @@ class QuickCaptureReplyTask {
     _checkedTurns.clear();
     _checking = false;
     _accepted = false;
+    _activity = null;
     _onProgress = onProgress;
     final result = _result = Completer<String>();
     final epoch = ++_epoch;
@@ -150,6 +154,19 @@ class QuickCaptureReplyTask {
           event.groupId.isNotEmpty) {
         _turnId = event.turnId;
         _groupId = event.groupId;
+      }
+      if (event.turnId == _turnId && event.groupId == _groupId) {
+        final activity = switch (event.eventType) {
+          EventTypes.toolCall => executingStatus,
+          EventTypes.toolResult || EventTypes.thought => thinkingStatus,
+          EventTypes.message => '正在生成回复…',
+          _ => null,
+        };
+        // 不向页面转发思考、工具参数或结果；流式增量只在阶段切换时通知。
+        if (activity != null && activity != _activity) {
+          _activity = activity;
+          _onProgress?.call(activity);
+        }
       }
       if (_accepted &&
           event.turnId == _turnId &&
@@ -221,7 +238,7 @@ class QuickCaptureReplyTask {
         return;
       }
       if (!turn.isCompleted) {
-        _onProgress?.call('正在生成回复…');
+        _onProgress?.call(_activity ?? '正在生成回复…');
         return;
       }
       final events = <ChatEvent>[];
