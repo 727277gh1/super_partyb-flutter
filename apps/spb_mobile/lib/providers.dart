@@ -625,6 +625,7 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final resumeKey = 'voice.resume_on_foreground.v1.$userId';
   final controller = VoiceActivationController(
     source: sourceFactory(),
+    speakerExtractor: LocalSpeakerExtractor.extract,
     loadTemplates: () => preferences.getString(key),
     saveTemplates: (value) => preferences.setString(key, value),
     // 回到前台自动恢复监听：仅移动端前台限制有意义，默认关闭。

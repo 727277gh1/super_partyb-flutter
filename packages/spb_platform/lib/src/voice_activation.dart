@@ -11,6 +11,8 @@ import 'package:spb_domain/spb_domain.dart';
 
 import 'voice_activation_diagnostics.dart';
 import 'voice_recorder.dart';
+import 'local_speaker.dart';
+export 'local_speaker.dart' show LocalSpeakerExtractor;
 
 export 'voice_activation_diagnostics.dart';
 
@@ -152,6 +154,7 @@ class VoiceActivationController extends ChangeNotifier {
     required this.saveTemplates,
     required this.transcribe,
     this.transcribeCancellable,
+    this.speakerExtractor,
     required this.onWake,
     this.foregroundOnly = false,
     this.loadAutoResume,
@@ -240,7 +243,53 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   final _mfcc = WakeWordMfcc();
+  final SpeakerExtractor? speakerExtractor;
   final _templates = <WakeWordTemplate>[];
+  final _pendingWake = <WakeWordTemplate>[];
+  final _pendingVectors = <List<double>>[];
+  List<double>? _reference;
+  bool _preferSpeaker = false;
+  bool get hasSpeaker => _reference != null;
+  bool get preferSpeaker => _preferSpeaker;
+  int get enrollmentStep => _pendingWake.length;
+  bool get naturalSample => speakerExtractor != null && enrollmentStep == 3;
+  String? speakerNotice;
+  void cancelRegistration() {
+    _pendingWake.clear();
+    _pendingVectors.clear();
+    if (!_disposed &&
+        (phase == VoiceActivationPhase.enrolling || _editingTemplates)) {
+      unawaited(stop());
+    }
+  }
+
+  String _profile(
+    List<WakeWordTemplate> wake,
+    List<double> ref,
+    bool enabled,
+  ) => jsonEncode({
+    'version': 2,
+    'model': 'campplus-cn-v1',
+    'wake': wake.map((t) => t.toJson()).toList(),
+    'reference': ref,
+    'preferSpeaker': enabled,
+  });
+
+  Future<void> setPreferSpeaker(bool enabled) async {
+    if (!hasSpeaker || busy || _continuous || _enabled) return;
+    _editingTemplates = true;
+    _notify();
+    try {
+      await saveTemplates(_profile(_templates, _reference!, enabled));
+      if (!_disposed) _preferSpeaker = enabled;
+    } catch (_) {
+      if (!_disposed) error = '保存说话人偏好失败';
+    } finally {
+      _editingTemplates = false;
+      _notify();
+    }
+  }
+
   List<WakeWordTemplate> get templates => List.unmodifiable(_templates);
   VoiceActivationPhase phase = VoiceActivationPhase.off;
   String? error;
@@ -429,6 +478,7 @@ class VoiceActivationController extends ChangeNotifier {
     VoiceActivationPhase.paused when _continuous => '连续听写已暂停',
     VoiceActivationPhase.off => '唤醒监听已关闭',
     VoiceActivationPhase.starting => '正在打开麦克风…',
+    VoiceActivationPhase.enrolling when naturalSample => '请读一句自然语句，然后停顿',
     VoiceActivationPhase.enrolling => '请只说一遍唤醒词，然后停顿',
     VoiceActivationPhase.listening => '正在监听唤醒词',
     VoiceActivationPhase.recording =>
@@ -454,7 +504,12 @@ class VoiceActivationController extends ChangeNotifier {
       if (_disposed) return;
       if (raw != null && raw.isNotEmpty) {
         if (raw.length > 300000) throw const FormatException();
-        final value = jsonDecode(raw);
+        final decoded = jsonDecode(raw);
+        final profile =
+            decoded is Map &&
+            decoded['version'] == 2 &&
+            decoded['model'] == 'campplus-cn-v1';
+        final value = profile ? decoded['wake'] : decoded;
         if (value is! List || value.length > 5) throw const FormatException();
         final parsed = value
             .map(
@@ -463,6 +518,16 @@ class VoiceActivationController extends ChangeNotifier {
               ),
             )
             .toList();
+        if (profile) {
+          final ref = (decoded['reference'] as List)
+              .map((v) => (v as num).toDouble())
+              .toList();
+          if (parsed.length != 3 || decoded['preferSpeaker'] is! bool) {
+            throw const FormatException();
+          }
+          _reference = unitSpeakerVector(ref);
+          _preferSpeaker = decoded['preferSpeaker'] as bool;
+        }
         _templates.addAll(parsed);
       }
     } catch (_) {
@@ -496,7 +561,7 @@ class VoiceActivationController extends ChangeNotifier {
         busy ||
         _editingTemplates ||
         _manualUsers > 0 ||
-        _templates.length >= 5) {
+        (speakerExtractor == null && _templates.length >= 5)) {
       return;
     }
     await stop();
@@ -662,6 +727,10 @@ class VoiceActivationController extends ChangeNotifier {
       await saveTemplates('[]');
       if (_disposed) return;
       _templates.clear();
+      _reference = null;
+      _preferSpeaker = false;
+      _pendingWake.clear();
+      _pendingVectors.clear();
       error = null;
     } catch (_) {
       // 保留旧模板并在设置页提示失败。
@@ -892,6 +961,7 @@ class VoiceActivationController extends ChangeNotifier {
     if (phase == VoiceActivationPhase.enrolling) {
       if (speech || _enrollment.isNotEmpty) {
         _enrollment.add(_mfcc.extract(pcm));
+        if (speakerExtractor != null) _command.add(raw);
         if (speech) {
           _silence = 0;
           _speechFrames++;
@@ -901,8 +971,15 @@ class VoiceActivationController extends ChangeNotifier {
       }
       if (_silence >= 25 && _enrollment.isNotEmpty) {
         unawaited(_saveEnrollment());
-      } else if (_enrollment.length >= 175 || _frames >= 400) {
-        unawaited(_fail('录制未完成：请在安静环境中说一遍 0.4～3 秒的唤醒词，然后停顿'));
+      } else if (_enrollment.length >= (naturalSample ? 425 : 175) ||
+          _frames >= (naturalSample ? 550 : 400)) {
+        unawaited(
+          _fail(
+            naturalSample
+                ? '请读一句 2～8 秒的自然语句，然后停顿'
+                : '录制未完成：请在安静环境中说一遍 0.4～3 秒的唤醒词，然后停顿',
+          ),
+        );
       }
       return;
     }
@@ -1032,6 +1109,7 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   void _startContinuousUtterance() {
+    speakerNotice = null;
     phase = VoiceActivationPhase.recording;
     _command = BytesBuilder(copy: false);
     for (final chunk in _preRoll) {
@@ -1137,19 +1215,61 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> _saveEnrollment() async {
     final epoch = _epoch;
     final features = _enrollment.take(_enrollment.length - _silence).toList();
-    if (_speechFrames < 15 || features.length < 20 || features.length > 150) {
-      await _fail('唤醒词太短或太长，请录制 0.4～3 秒的短语');
+    if (_speechFrames < (naturalSample ? 65 : 15) ||
+        features.length < 20 ||
+        features.length > (naturalSample ? 400 : 150)) {
+      await _fail(
+        naturalSample ? '请用正常音量读一句完整的话（约 2～8 秒）' : '唤醒词太短或太长，请录制 0.4～3 秒的短语',
+      );
       return;
     }
     _editingTemplates = true;
     phase = VoiceActivationPhase.starting;
     _notify();
-    final next = [..._templates, WakeWordTemplate(features)];
+    final extractor = speakerExtractor;
+    final pcm = extractor == null
+        ? null
+        : Uint8List.sublistView(
+            _command.takeBytes(),
+            0,
+            features.length * WakeWordMfcc.frameSamples * 2,
+          );
+    final next = extractor == null
+        ? [..._templates, WakeWordTemplate(features)]
+        : naturalSample
+        ? [..._pendingWake]
+        : [..._pendingWake, WakeWordTemplate(features)];
     try {
       // 先关闭采集再持久化，录制按钮不会留下后台录音。
       await _closeAudio();
       if (_disposed || epoch != _epoch) return;
-      await saveTemplates(jsonEncode(next.map((t) => t.toJson()).toList()));
+      if (extractor != null) {
+        final vector = unitSpeakerVector(await extractor(pcm!));
+        if (_disposed || epoch != _epoch) return;
+        if (!naturalSample) {
+          _pendingWake.add(next.last);
+          _pendingVectors.add(vector);
+          _resetAudio();
+          phase = VoiceActivationPhase.off;
+          return;
+        }
+        final ref = unitSpeakerVector(
+          List.generate(
+            vector.length,
+            (i) =>
+                vector[i] +
+                _pendingVectors.fold<double>(0, (s, v) => s + v[i]) /
+                    _pendingVectors.length,
+          ),
+        );
+        await saveTemplates(_profile(next, ref, _preferSpeaker));
+        if (_disposed) return;
+        _reference = ref;
+        _pendingWake.clear();
+        _pendingVectors.clear();
+      } else {
+        await saveTemplates(jsonEncode(next.map((t) => t.toJson()).toList()));
+      }
       if (_disposed) return;
       _templates
         ..clear()
@@ -1163,6 +1283,7 @@ class VoiceActivationController extends ChangeNotifier {
       if (epoch == _epoch) await _fail('保存唤醒模板失败，请重试');
     } finally {
       _editingTemplates = false;
+      _command = BytesBuilder(copy: false);
       _notify();
     }
   }
@@ -1201,6 +1322,29 @@ class VoiceActivationController extends ChangeNotifier {
     _diagnosticEvent('开始指令转写');
     _notify();
     try {
+      if (_preferSpeaker && (_continuous || !_commandOnly)) {
+        var verified = false;
+        try {
+          if (_speechFrames >= 25 &&
+              _reference != null &&
+              speakerExtractor != null) {
+            final vector = await speakerExtractor!(
+              Uint8List.sublistView(audio, 44),
+            );
+            verified = speakerSimilarity(_reference!, vector) >= 0.45;
+          }
+        } catch (_) {
+          /* A missing model must never bypass the filter. */
+        }
+        if (_disposed || epoch != _epoch || signal.isCancelled) return;
+        if (!verified) {
+          _transcribeSignal = null;
+          speakerNotice = '未能确认是本人，本句未上传或发送；请再说一次';
+          _returnToListening(speakerNotice);
+          return;
+        }
+      }
+      speakerNotice = null;
       final recording = VoiceRecording(
         bytes: audio,
         filename: 'voice.wav',
@@ -1383,6 +1527,7 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> stop() => _stopCapture();
 
   Future<void> _stopCapture({bool forReply = false}) async {
+    speakerNotice = null;
     _replySuspended = forReply;
     _epoch++;
     _cancelTranscribe('停止采集，取消在途转写');

@@ -1202,6 +1202,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         !voice.canRetry) {
       session.fail(voice.error ?? '转写失败，请重试');
     }
+    if (voice.speakerNotice != null &&
+        voice.phase == VoiceActivationPhase.listening) {
+      final pending = session.pendingToken;
+      if (pending != null) session.discardUtterance(pending);
+      _hint = Hint(voice.speakerNotice!, HintKind.warn);
+    }
     if (voice.continuousIdle && !session.isProcessing) {
       session.pauseForIdle();
     } else if (!_continuousStarting &&

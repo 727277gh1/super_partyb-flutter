@@ -35,6 +35,8 @@ dependencies:
   # 免手页活跃期间保持屏幕常亮（Android/iOS/桌面同一接口）；不申请任何权限，
   # 也不持有 CPU partial wake lock。
   wakelock_plus: ^1.5.2
+  sherpa_onnx: ^2.0.4
+  path_provider: ^2.1.6
 
   # ⚠️ 曾声明 window_manager / tray_manager / hotkey_manager / screen_retriever /
   # launch_at_startup / path_provider，但本包 lib **一个都没 import**——实现全在
@@ -44,6 +46,12 @@ dependencies:
   #
   # 插件的**注册**不依赖本包：桌面端 app 自己声明它们，Flutter 按 app 的依赖树
   # 注册（见 apps/spb_desktop/pubspec.yaml 的「桌面平台能力」段）。
+
+flutter:
+  assets:
+    - assets/speaker/campplus-cn.onnx
+    - assets/speaker/LICENSE.txt
+    - assets/speaker/NOTICE.txt
 
 dev_dependencies:
   flutter_test:

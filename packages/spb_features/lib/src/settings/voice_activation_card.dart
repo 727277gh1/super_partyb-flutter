@@ -20,7 +20,20 @@ class _VoiceActivationSettingsCardState
   @override
   void didUpdateWidget(covariant VoiceActivationSettingsCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.controller != controller) _showEnrollment = false;
+    if (oldWidget.controller != controller) {
+      if (_showEnrollment && oldWidget.controller.speakerExtractor != null) {
+        oldWidget.controller.cancelRegistration();
+      }
+      _showEnrollment = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_showEnrollment && controller.speakerExtractor != null) {
+      controller.cancelRegistration();
+    }
+    super.dispose();
   }
 
   Future<void> _clearTemplates({required bool recordAgain}) async {
@@ -29,7 +42,11 @@ class _VoiceActivationSettingsCardState
       context: context,
       builder: (context) => AlertDialog(
         title: Text(recordAgain ? '重新录制唤醒词？' : '删除唤醒词？'),
-        content: const Text('这会停止监听并删除本机已录制的唤醒词。'),
+        content: Text(
+          recordAgain && activation.speakerExtractor != null
+              ? '重新录制 3 遍唤醒词和一句自然语句。完成前保留原档案。'
+              : '这会停止监听并删除本机唤醒词和关联声纹。',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -43,6 +60,13 @@ class _VoiceActivationSettingsCardState
       ),
     );
     if (confirmed != true || !mounted || controller != activation) return;
+    if (recordAgain && activation.speakerExtractor != null) {
+      await activation.stop();
+      if (mounted && controller == activation) {
+        setState(() => _showEnrollment = true);
+      }
+      return;
+    }
     await activation.clearTemplates();
     if (!mounted || controller != activation) return;
     if (activation.templates.isEmpty) {
@@ -55,6 +79,7 @@ class _VoiceActivationSettingsCardState
     listenable: controller,
     builder: (context, _) {
       final count = controller.templates.length;
+      final unified = controller.speakerExtractor != null;
       return Card(
         key: const ValueKey('voice-activation-settings'),
         margin: EdgeInsets.zero,
@@ -87,17 +112,54 @@ class _VoiceActivationSettingsCardState
                           setState(() => _showEnrollment = true);
                           return;
                         }
+                        if (_showEnrollment && unified) {
+                          controller.cancelRegistration();
+                        }
                         setState(() => _showEnrollment = false);
                         controller.setEnabled(enabled);
                       }
                     : null,
               ),
+              if (unified)
+                SwitchListTile(
+                  title: const Text('优先听本人（实验功能）'),
+                  subtitle: Text(
+                    controller.enabled || controller.continuousMode
+                        ? '请先停止监听，再更改说话人设置。'
+                        : controller.hasSpeaker
+                        ? '按本机声纹筛选连续听写。不确定时不上传、不发送；不能用于身份认证。'
+                        : '需要先在本机注册声纹。不保存原始录音。',
+                  ),
+                  value: controller.preferSpeaker,
+                  onChanged:
+                      controller.busy ||
+                          controller.enabled ||
+                          controller.continuousMode
+                      ? null
+                      : (v) {
+                          if (!controller.hasSpeaker) {
+                            setState(() => _showEnrollment = true);
+                            return;
+                          }
+                          controller.setPreferSpeaker(v);
+                        },
+                ),
               if (_showEnrollment) ...[
-                const Text(
-                  '选一句短语，例如“你好乙方”。每次点录制后说一遍，再停顿。录满 3 遍后即可开启监听；模板只保存在本机。',
+                Text(
+                  unified
+                      ? '分四次录制：同一唤醒词三遍，再读一句不同的话。只在本机保存模板和声纹，完成后可开启“优先听本人”。'
+                      : '选一句短语，例如“你好乙方”。每次点录制后说一遍，再停顿。录满 3 遍后即可开启监听；模板只保存在本机。',
                 ),
                 const SizedBox(height: 8),
-                Text('已录制 $count / 5 个模板（至少需要 3 个）'),
+                Text(
+                  unified
+                      ? '唤醒词：${controller.enrollmentStep} / 3；${controller.naturalSample
+                            ? "请读：今天的天气很好，我准备出门散步。"
+                            : controller.hasSpeaker
+                            ? "已有可用声纹"
+                            : "再采集一句自然语音"}'
+                      : '已录制 $count / 5 个模板（至少需要 3 个）',
+                ),
                 OutlinedButton.icon(
                   key: const ValueKey('voice-enroll'),
                   onPressed:
@@ -105,13 +167,25 @@ class _VoiceActivationSettingsCardState
                           controller.foreground &&
                           !controller.busy &&
                           controller.phase != VoiceActivationPhase.paused &&
-                          count < 5
+                          (unified || count < 5)
                       ? controller.enroll
                       : null,
                   icon: const Icon(Icons.mic_outlined),
-                  label: const Text('录制一遍唤醒词'),
+                  label: Text(
+                    controller.naturalSample ? '录制自然语句并保存' : '录制一遍唤醒词',
+                  ),
                 ),
               ],
+              if (_showEnrollment && unified)
+                TextButton(
+                  onPressed: controller.busy
+                      ? null
+                      : () {
+                          controller.cancelRegistration();
+                          setState(() => _showEnrollment = false);
+                        },
+                  child: const Text('结束注册'),
+                ),
               if (count > 0)
                 Wrap(
                   spacing: 8,

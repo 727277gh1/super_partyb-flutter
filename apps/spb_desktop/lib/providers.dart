@@ -645,6 +645,7 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final key = 'voice.wake_templates.v1.$userId';
   final controller = VoiceActivationController(
     source: sourceFactory(),
+    speakerExtractor: LocalSpeakerExtractor.extract,
     loadTemplates: () => preferences.getString(key),
     saveTemplates: (value) => preferences.setString(key, value),
     transcribe: (recording) async => (await api.transcribe(
