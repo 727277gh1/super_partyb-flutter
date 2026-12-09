@@ -884,11 +884,12 @@ mobile 281 项、desktop 311 项通过，`dart analyze` 与 `tools/check_*.sh` �
 90 秒无回调看门狗，兜底连接挂起、回调链路失效等情况，防止页面长期停留在
 `_voiceReplyLoading`。免手用户可能看不见转圈，也无法点击「停止等待」。
 
-修复：`_armReplyWatchdog` 在等待开始时挂 90 s 定时器，`onReplyText`/`onProgress`
+页面在等待开始时启动 90 秒定时器，`onReplyText`/`onProgress`
 每次都重置它（有进展就不是卡死），结果落地/失败/停止等待/`dispose` 时取消。
 到点后 `_timeoutVoiceReplyWaiting()` 释放在途回复、清掉加载态、按是否已有正文给出
 两种文案（「等待回复超时；消息已发送，可在主窗口查看」/「等不到回复语音；回复正文
-已保留」），再走 `_settleReplyRound` 按原授权决定是否续听。
+已保留」）。本轮关闭自动播报时，正文到达即可按原授权续听。迟到音频可以手动重播，
+音频等待超时也不会打断下一句。
 
 验收要点：`pumpAndSettle` 不能用于这段测试——它会按 100 ms 步进推进假时钟，
 90 s 看门狗会先于断言触发。用例改用有限帧推进，再 `pump(91s)` 断言。
