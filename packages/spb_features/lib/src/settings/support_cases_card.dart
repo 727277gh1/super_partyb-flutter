@@ -201,7 +201,7 @@ class _SupportCasesCardState extends State<SupportCasesCard> {
                   child: const Text('刷新工单'),
                 ),
                 if (_loaded && _cases.isEmpty)
-                  const Text('暂无工单，请通过 Web 用户问题入口提交。'),
+                  const Text('暂无工单。如需帮助，请在对话中描述问题。'),
                 for (final item in _cases)
                   ListTile(
                     title: Text(item.subject),

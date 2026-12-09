@@ -41,30 +41,11 @@ void main() {
     expect(items.single.createdAt.toUtc(), DateTime.utc(2026, 11, 28, 3));
   });
 
-  test('submit accepts HTTP 202 and sends only the contract fields', () async {
-    adapter.onPost(
-      '/me/support/cases',
-      (server) => server.reply(202, supportCase),
-      data: {'subject': '页面无法打开', 'description': '打开工作区时提示超时'},
-    );
-
-    final created = await api.submit(
-      subject: '页面无法打开',
-      description: '打开工作区时提示超时',
-    );
-    expect(created.caseRef, 'case-1');
-    expect(created.status, 'queued');
-  });
-
   test('non-2xx responses remain errors', () async {
-    adapter.onPost(
+    adapter.onGet(
       '/me/support/cases',
       (server) => server.reply(503, {'error': 'support_unavailable'}),
-      data: {'subject': 'x', 'description': 'y'},
     );
-    await expectLater(
-      api.submit(subject: 'x', description: 'y'),
-      throwsA(isA<HttpError>()),
-    );
+    await expectLater(api.list(), throwsA(isA<HttpError>()));
   });
 }

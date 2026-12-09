@@ -358,11 +358,11 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 
 ### 5.2.2 用户问题 / 支持工单
 
-用户问题入口使用用户级路由；客户端不传 user id，Go API 从网关注入的登录身份确定工单归属。PartyB 经独立 source 凭据调用 service-ops HTTP，service-ops 是工单真源，PartyB 不保留本地工单投影。Webapp 提供提交与处理入口；Flutter 设置页的“我的工单”支持查看、补充、确认解决与重开。
+用户问题入口使用用户级路由；客户端不传 user id，Go API 从网关注入的登录身份确定工单归属。PartyB 经独立 source 凭据调用 service-ops HTTP，service-ops 是工单真源，PartyB 不保留本地工单投影。用户在 group 对话中描述问题，由当前 turn 判断是否调用平台技能建单，Webapp 提供对话和已有工单入口；Flutter 设置页的“我的工单”支持查看、补充、确认解决与重开。
 
 | 方法 | 路径 | 请求 | 成功响应 |
 |---|---|---|---|
-| POST | `/me/support/cases` | `{"subject":"...","description":"..."}` | HTTP 202 + 工单对象 |
+| POST | `/me/support/cases` | 已退役的直接提交入口 | HTTP 410，`group_turn_required`；引导用户进入 group 对话 |
 | GET | `/me/support/cases` | 无 | `{"items":[工单对象...]}`，最多 100 条，按创建时间倒序 |
 | GET | `/me/support/cases/:case_ref` | 无 | 本人工单详情及 assistant 摘要 |
 | GET | `/me/support/cases/:case_ref/messages` | `after_id`，默认 0 | `messages/count/next_after_id`，每页最多 50 条公开消息 |
@@ -370,7 +370,7 @@ Go API 有**四套**前缀，**不是** `/api/chat`：
 | POST | `/me/support/cases/:case_ref/reopen` | 同上，body 可空 | 已关闭或解决的工单重新打开；相同幂等约定 |
 | POST | `/me/support/cases/:case_ref/resolution` | `{"verdict":"resolved"}` 或 `not_resolved` | HTTP 200 + `case_ref/status/assistant` |
 
-工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`（`open` / `waiting_user` / `resolved` / `closed`）、`created_at`、`updated_at`，并可带 `incident_status` 和 `assistant`（`state/answer/auto_close_at/closed_at/closed_reason`）。客户端宽容未知状态。标题最多 120 个 Unicode 字符，描述最多 8000 个。HTTP 202 表示 service-ops 已接受提交，不表示问题已解决。
+工单对象使用 snake_case：`case_ref`、`subject`、`description`、`status`（`open` / `waiting_user` / `resolved` / `closed`）、`created_at`、`updated_at`，并可带 `incident_status` 和 `assistant`（`state/answer/auto_close_at/closed_at/closed_reason`）。客户端宽容未知状态。建单回执由发起的 group turn 向用户返回。
 
 消息包含 `id/kind/author_type/body/created_at`，只返回用户可见消息，不含内部记录、审计或应用身份。`after_id` 是非负的排他 ID 游标；`next_after_id=0` 表示本页已到末尾。补充正文必须非空、UTF-8 且不超过 8192 字节；重开可空。`request_id` 最多 128 字符，相同操作失败重试须保持 request_id 和正文不变；同 ID 改正文返回 409。补充、重开及未解决反馈会在事务内撤销旧执行租约并产生新一代调度任务。
 

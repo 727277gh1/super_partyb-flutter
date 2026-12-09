@@ -24,18 +24,6 @@ class SupportApi {
     ];
   }
 
-  /// `POST /me/support/cases` → HTTP 202 + 工单对象。
-  Future<SupportCase> submit({
-    required String subject,
-    required String description,
-  }) async {
-    final response = await _post(
-      '/me/support/cases',
-      body: {'subject': subject, 'description': description},
-    );
-    return SupportCase.fromJson(_asMap(response));
-  }
-
   Future<SupportCase> get(String caseRef) async => SupportCase.fromJson(
     _asMap(await _get('/me/support/cases/${Uri.encodeComponent(caseRef)}')),
   );
