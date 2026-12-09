@@ -367,6 +367,19 @@ void main() {
     expect(source.starts, 1, reason: '连续会话结束后不再自动开麦');
   });
 
+  test('无需录制唤醒词，免手短句失败后仍能直接听写', () async {
+    await controller.startContinuousListening();
+    expect(controller.status, contains('直接说话'));
+    feed(speech(5));
+    expect(controller.phase, VoiceActivationPhase.recording);
+    expect(controller.status, isNot(contains('唤醒')));
+    await controller.finishRecording();
+    expect(controller.error, '语音太短，直接再说一次即可');
+    expect(controller.phase, VoiceActivationPhase.listening);
+    await completeUtterance();
+    expect(source.starts, 1);
+  });
+
   test('一次性命令端点保持不变：8 秒无语音结束，60 秒硬上限', () async {
     await controller.startVoiceCommand();
     expect(controller.continuousMode, isFalse);

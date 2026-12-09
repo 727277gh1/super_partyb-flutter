@@ -67,13 +67,14 @@ class _VoiceActivationSettingsCardState
                 '语音唤醒（实验功能）',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
+              const Text('打开免手页即可直接说话，无需唤醒词。只有想用声音打开输入入口时，才需要开启下面的监听。'),
               SwitchListTile(
                 key: const ValueKey('voice-enable'),
                 contentPadding: EdgeInsets.zero,
                 title: const Text('监听唤醒词'),
                 subtitle: Text(
                   count < 3
-                      ? '首次使用需先录制唤醒词。'
+                      ? '启用唤醒监听前，需先录制唤醒词。'
                       : '开启后持续用麦克风匹配唤醒词。待机音频不上传；唤醒后的语音会上传转写。',
                 ),
                 value: controller.enabled,

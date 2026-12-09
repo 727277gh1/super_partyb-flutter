@@ -315,8 +315,12 @@ class VoiceActivationController extends ChangeNotifier {
   Uint8List? _retryAudio;
   WakeWordMatcher? _matcher;
   bool _commandOnly = false;
-  String _noSpeechHint = '未听到完整指令，请重新说唤醒词';
-  String _tooShortHint = '指令太短，请重新说唤醒词';
+  // 唤醒后的录音可能中途被免手页接管，提示必须取当前模式，而非开麦时的模式。
+  String get _retrySpeechHint => _continuous
+      ? '直接再说一次即可'
+      : _commandOnly
+      ? '请重新开始语音输入'
+      : '请重新说唤醒词';
   int _frames = 0;
   int _silence = 0;
   int _speechFrames = 0;
@@ -408,6 +412,10 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   String get status => switch (phase) {
+    VoiceActivationPhase.listening when _continuous => '正在听写，可以直接说话',
+    VoiceActivationPhase.recording when _continuous => '正在录音；停顿后自动转写',
+    VoiceActivationPhase.transcribing when _continuous => '正在转写语音…',
+    VoiceActivationPhase.paused when _continuous => '连续听写已暂停',
     VoiceActivationPhase.off => '唤醒监听已关闭',
     VoiceActivationPhase.starting => '正在打开麦克风…',
     VoiceActivationPhase.enrolling => '请只说一遍唤醒词，然后停顿',
@@ -672,8 +680,6 @@ class VoiceActivationController extends ChangeNotifier {
       _captureElapsed = Duration.zero;
       _captureTick = _now();
     }
-    _noSpeechHint = command ? '未听到完整指令，请重新开始语音输入' : '未听到完整指令，请重新说唤醒词';
-    _tooShortHint = command ? '指令太短，请重新开始语音输入' : '指令太短，请重新说唤醒词';
     _packets = _emptyPackets = _validFrames = _zeroFrames = _wakes = 0;
     _lastAudio = null;
     _rms = 0;
@@ -687,7 +693,7 @@ class VoiceActivationController extends ChangeNotifier {
           ? '快捷入口开始录制指令'
           : '开始监听',
     );
-    _matcher = WakeWordMatcher(List.of(_templates));
+    _matcher = continuous ? null : WakeWordMatcher(List.of(_templates));
     _notify();
     try {
       await _device(() async {
@@ -853,7 +859,11 @@ class VoiceActivationController extends ChangeNotifier {
       } else if (noSpeechLimit > 0 &&
           _speechFrames < 10 &&
           _frames >= noSpeechLimit) {
-        _returnToListening(_noSpeechHint);
+        _returnToListening(
+          _continuous
+              ? '未听到完整语音，$_retrySpeechHint'
+              : '未听到完整指令，$_retrySpeechHint',
+        );
       }
       return;
     }
@@ -1109,7 +1119,9 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> finishRecording() async {
     if (phase != VoiceActivationPhase.recording) return;
     if (_speechFrames < 5) {
-      _returnToListening(_tooShortHint);
+      _returnToListening(
+        _continuous ? '语音太短，$_retrySpeechHint' : '指令太短，$_retrySpeechHint',
+      );
       return;
     }
     final pcm = _command.takeBytes();
