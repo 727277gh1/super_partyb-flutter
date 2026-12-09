@@ -161,11 +161,12 @@ spb_design / spb_models / spb_core → 无包内依赖
 
 未修问题维护在 issue 跟踪器；长期有效的决策维护在 `docs/design-decisions/` 对应主题，局部实现原因写源码注释。不把已修问题清单或任务验收记录追加到本文件。
 
+TTS 事件由 `spb_domain` 归约为状态，语音文件卡按平台播放能力提供入口。变更播放行为时核对[媒体预览测试](packages/spb_features/test/chat/agent_media_preview_test.dart)。
+
 下面只留**有意不做**的（环境限制见 §8）：
 
 | 不做什么 | 依据 |
 |---|---|
-| TTS 只展示状态、**不播放**（无音频播放插件） | 音频由交付物同步拉到本地（`packages/spb_domain/lib/src/tts_status.dart`） |
 | **不删** `sqlite3_flutter_libs`（零 Dart import） | 原生插件，drift 移动端运行时需要；已在 `tools/check_unused_deps.sh` 豁免 |
 | **不接**四项检索面板（语义 / 图谱 / 两个「演化」） | 数据面为空 / 数据源在 Go 时代已停写，前置是服务端先恢复写入（§6.9.6） |
 | **不上提**两端 `providers.dart` 的百个同名 provider | 独立重构；装配留各 app，一致性由 §6.17 守卫 |

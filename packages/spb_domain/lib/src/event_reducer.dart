@@ -962,10 +962,7 @@ class EventReducer {
           // （由 `event_types_consistency_test.dart` 守卫）。
           //
           // ⚠️ 该分支也**不**包含 `agent.file.*`（已在上方 case 处理）。
-          // 在 agent 文件卡接入前，本分支曾吞掉 2927 条 agent 产物事件——
-          // 原注释声称「如连接指示器、TTS 播放器」会消费，但客户端
-          // **从来没有** TTS 播放器（`grep tts|audioPlayer` 零命中），
-          // 误导性的「托底」比没有注释更糟（会让排障者以为有处理而放过泄漏）。
+          // 文件卡依赖产物事件。将事件移入此分支前，须确认已有对应的归约或消费路径。
           //
           // ⚠️ `group_title_updated` 落在这里是**有意**的，不是遗漏：它是
           // Transient 的「你手上的标题过期了」通知，真源在 `chat_groups.title`，

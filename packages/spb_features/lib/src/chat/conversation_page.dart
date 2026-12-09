@@ -592,7 +592,6 @@ class ConversationPage extends StatefulWidget {
   ///
   /// ## 只做状态展示，不引入播放
   ///
-  /// 客户端既有决策是「TTS 仅下载不播放」（AGENTS.md §11：无音频播放插件）。
   /// 本参数只驱动一条状态文字，**不**持有可播放句柄、**不**触发播放；
   /// 音频文件仍走交付物同步链路。
   ///
@@ -3894,7 +3893,6 @@ class _UnknownEventRow extends StatelessWidget {
 ///
 /// ## 只做状态展示（不播放）
 ///
-/// 客户端既有决策是「TTS 仅下载不播放」（AGENTS.md §11：无音频播放插件）。
 /// 本组件**只**渲染一行状态文字，不提供播放控件，也不持有音频句柄；
 /// 音频文件本身仍走交付物同步（见 `tts_audio_path.dart`）。
 ///
