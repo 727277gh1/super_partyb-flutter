@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -157,6 +158,7 @@ class _Reply extends QuickCaptureVoiceReply {
       );
   final result = Completer<QuickCaptureVoiceReplyResult>();
   int runs = 0;
+  void Function(String)? deliverText;
   @override
   Future<QuickCaptureVoiceReplyResult> run({
     required String input,
@@ -164,6 +166,7 @@ class _Reply extends QuickCaptureVoiceReply {
     void Function(String)? onProgress,
     void Function(String)? onReplyText,
   }) {
+    deliverText = onReplyText;
     runs++;
     return result.future;
   }
@@ -192,12 +195,12 @@ AgentFileItem _audio(int part) => AgentFileItem(
 );
 
 class _Journey {
-  _Journey(this.tester) {
+  _Journey(this.tester, {String transcript = ''}) {
     voice = VoiceActivationController(
       source: source,
       loadTemplates: () async => null,
       saveTemplates: (_) async {},
-      transcribe: (_) async => '',
+      transcribe: (_) async => transcript,
       onWake: () async {},
     );
     media = MediaPlaybackCoordinator(
@@ -370,6 +373,77 @@ void main() {
     expect(j.source.starts, 3);
     expect(j.enqueues, 1);
     expect(j.reply.runs, 1);
+    await j.close();
+  });
+
+  for (final initiallyEnabled in [false, true]) {
+    testWidgets('正文到达后${initiallyEnabled ? "点本次不播报" : "关闭播报的会话"}可在音频返回前追问', (
+      tester,
+    ) async {
+      final j = _Journey(tester, transcript: '请展开第二点')
+        ..autoPlay = initiallyEnabled;
+      await j.mount();
+      await j.send();
+      j.reply.deliverText!('回复正文');
+      await j.pump();
+      if (initiallyEnabled) {
+        expect(j.source.active, isFalse);
+        await tester.tap(
+          find.byKey(const ValueKey('hands-free-skip-tts-once')),
+        );
+        await j.pump();
+      }
+      expect(j.source.active, isTrue);
+      expect(j.source.starts, 2);
+      // 在一句话中间交付旧音频，验证采集、断句和草稿回填都能继续。
+      final frame = ByteData(640);
+      for (var i = 0; i < 320; i++) {
+        frame.setInt16(
+          i * 2,
+          (7000 * math.sin(i * math.pi / 40)).round(),
+          Endian.little,
+        );
+      }
+      final stream = j.source.stream!;
+      for (var i = 0; i < 20; i++) {
+        stream.add(frame.buffer.asUint8List());
+      }
+      await j.pump();
+      expect(j.voice.phase, VoiceActivationPhase.recording);
+      await j.respond();
+      expect(j.players, isEmpty);
+      expect(j.source.stream, same(stream));
+      expect(j.voice.phase, VoiceActivationPhase.recording);
+      for (var i = 0; i < j.voice.continuousConfig.silenceFrames; i++) {
+        stream.add(Uint8List(640));
+      }
+      await j.pump();
+      expect(j.draft, '请展开第二点');
+      expect(j.enqueues, 1);
+      expect(j.source.starts, 2);
+      expect(
+        find.byKey(const ValueKey('hands-free-reply-audio-available')),
+        findsOneWidget,
+      );
+      await j.close();
+    });
+  }
+
+  testWidgets('正文续听后停止等待迟到音频，保留新一轮麦克风', (tester) async {
+    final j = _Journey(tester)..autoPlay = false;
+    await j.mount();
+    await j.send();
+    j.reply.deliverText!('回复正文');
+    await j.pump();
+    expect(j.source.active, isTrue);
+    final stream = j.source.stream;
+    await tester.tap(find.byKey(const ValueKey('hands-free-stop-waiting')));
+    await j.pump();
+    await j.respond();
+    expect(j.players, isEmpty);
+    expect(j.source.stream, same(stream));
+    await j.speak('继续追问');
+    expect(j.draft, '继续追问');
     await j.close();
   });
 

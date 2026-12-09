@@ -409,7 +409,7 @@ class _HandsFreeReplyRecord {
   final String input;
   final String text;
   final List<AgentFileItem> audio;
-  final QuickCaptureTtsStatus ttsStatus;
+  final QuickCaptureTtsStatus? ttsStatus;
 }
 
 class _HandsFreeStatusVisual {
@@ -593,6 +593,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _handsFreeContinue = false;
       _voiceReplyHint = '播放结束后不再自动继续听；点“开始听”可恢复采集';
     });
+  }
+
+  // 正文已到且本轮无需出声时，TTS 只负责补齐可重播的音频。
+  void _settleSilentReplyIfReady() {
+    if (_handsFreeStage == _HandsFreeStage.waiting &&
+        !_voiceReplyAutoPlay &&
+        _voiceReplyText.isNotEmpty) {
+      unawaited(
+        _settleReplyRound(
+          _handsFreeRound,
+          _voiceReplyAccountId!,
+          _pageActivityEpoch,
+        ),
+      );
+    }
   }
 
   Future<void> _settleReplyRound(
@@ -930,7 +945,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (oldWidget.handsFreeTtsEnabled != widget.handsFreeTtsEnabled) {
       _ttsEnabled = widget.handsFreeTtsEnabled;
       if (!_ttsEnabled) {
-        _voiceReplyAutoPlay = false;
+        _revokeAutoplayThisRound();
         if (_voiceReplyTtsStatus != null) {
           _voiceReplyHint = _ttsResultHint(_voiceReplyTtsStatus!);
         }
@@ -2839,6 +2854,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final previous = _voiceReply;
     previous?.dispose();
     final reply = factory();
+
+    void armWatchdog() {
+      _cancelReplyWatchdog();
+      _replyWatchdog = Timer(_replyWaitTimeout, () {
+        // 续听后仍需结束挂起的音频等待；只有原收音轮次可以操作麦克风。
+        if (current(reply) && _voiceReplyLoading) {
+          _timeoutVoiceReplyWaiting(round, account, activityEpoch);
+        }
+      });
+    }
+
     setState(() {
       _voiceReply = reply;
       _voiceReplyAccountId = account;
@@ -2855,25 +2881,34 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     });
     _logHandsFree('等待回复', {'audio': _voiceReplyAudio.length});
     unawaited(() async {
-      _armReplyWatchdog(round, account, activityEpoch);
+      armWatchdog();
       try {
         final result = await reply.run(
           input: input,
           clientRequestId: requestId,
           onReplyText: (text) {
             if (!current(reply)) return;
-            _armReplyWatchdog(round, account, activityEpoch);
+            armWatchdog();
             final first = _voiceReplyText.isEmpty;
             setState(() => _voiceReplyText = text);
             // 回答到达是免手场景最需要知道的时刻，除正文外至少给一记触觉。
             if (first && text.trim().isNotEmpty) {
+              // 用户可能在 TTS 返回前发出追问，先保留本轮正文。
+              _recordReply(
+                accountId: account,
+                requestId: requestId,
+                input: input,
+                text: text,
+                audio: const [],
+              );
               _handsFreeCue(_HandsFreeCue.replyArrived);
               _revealReplyText();
+              _settleSilentReplyIfReady();
             }
           },
           onProgress: (status) {
             if (!current(reply)) return;
-            _armReplyWatchdog(round, account, activityEpoch);
+            armWatchdog();
             setState(() => _voiceReplyHint = status);
           },
         );
@@ -2952,7 +2987,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyManualPlay = false;
       _voiceReplyHint = '已停止本地等待，消息仍在服务端处理；已取得的回复已保留';
     });
-    if (resume) {
+    if (resume && _handsFreeStage == _HandsFreeStage.waiting) {
       unawaited(
         _settleReplyRound(
           _handsFreeRound,
@@ -3041,6 +3076,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           ? '本次不自动播报；正文会显示在这里'
           : '本次不自动播报；可点“重播最近回复”手动听';
     });
+    if (_handsFreeStage == _HandsFreeStage.waiting) {
+      _settleSilentReplyIfReady();
+      return;
+    }
     // 已经开播的要立刻停：用户的意思是「现在别出声」。
     unawaited(
       _voiceReplyPlayerControl.stop().catchError((Object _) {
@@ -3514,23 +3553,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     SpbLog.info('免手 $event', fields);
   }
 
-  void _armReplyWatchdog(int round, String account, int activity) {
-    _replyWatchdog?.cancel();
-    _replyWatchdog = Timer(_replyWaitTimeout, () {
-      _replyWatchdog = null;
-      if (!mounted || !_replyRoundCurrent(round, account, activity)) return;
-      if (!_voiceReplyLoading) return;
-      _timeoutVoiceReplyWaiting();
-    });
-  }
-
   void _cancelReplyWatchdog() {
     _replyWatchdog?.cancel();
     _replyWatchdog = null;
   }
 
   /// 等不到回复正文：停掉本地等待，保留已取得的正文，并恢复采集。
-  void _timeoutVoiceReplyWaiting() {
+  void _timeoutVoiceReplyWaiting(int round, String account, int activity) {
     _cancelReplyWatchdog();
     final hadText = _voiceReplyText.trim().isNotEmpty;
     setState(() {
@@ -3542,13 +3571,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyHint = hadText ? '等不到回复语音；回复正文已保留' : '等待回复超时；消息已发送，可在主窗口查看';
     });
     _logHandsFree('回复等待超时', {'hadText': hadText});
-    unawaited(
-      _settleReplyRound(
-        _handsFreeRound,
-        widget.submissionAccountId?.call() ?? '',
-        _pageActivityEpoch,
-      ),
-    );
+    unawaited(_settleReplyRound(round, account, activity));
   }
 
   /// 存档一轮回复（有界、按请求去重）。
@@ -3558,19 +3581,22 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     required String input,
     required String text,
     required List<AgentFileItem> audio,
-    required QuickCaptureTtsStatus ttsStatus,
+    QuickCaptureTtsStatus? ttsStatus,
   }) {
-    _replyHistory.removeWhere((r) => r.requestId == requestId);
-    _replyHistory.add(
-      _HandsFreeReplyRecord(
-        accountId: accountId,
-        requestId: requestId,
-        input: input,
-        text: text,
-        audio: audio,
-        ttsStatus: ttsStatus,
-      ),
+    final record = _HandsFreeReplyRecord(
+      accountId: accountId,
+      requestId: requestId,
+      input: input,
+      text: text,
+      audio: audio,
+      ttsStatus: ttsStatus,
     );
+    _replyHistory.removeWhere((r) => r.requestId == requestId);
+    _replyHistory.add(record);
+    if (_selectedReply?.requestId == requestId &&
+        _selectedReply?.accountId == accountId) {
+      _selectedReply = record;
+    }
     if (_replyHistory.length > _replyHistoryLimit) {
       _replyHistory.removeRange(0, _replyHistory.length - _replyHistoryLimit);
     }
@@ -3616,6 +3642,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         }
         _historyExpanded = false;
       });
+      _settleSilentReplyIfReady();
     } catch (_) {
       // 停止失败以明确恢复入口反馈，撤销续听，避免误播历史或自动开麦。
       if (mounted && activity == _pageActivityEpoch) {
