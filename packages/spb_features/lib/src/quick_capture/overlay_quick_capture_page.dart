@@ -1169,7 +1169,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           }
           return;
         }
-        // 有决策回调：先暂存本句，明确追加才写草稿。
+        // 有决策回调：先暂存本句，等本轮决策返回后处理。
         //
         // 这里**不** acknowledge：控制器停在复核相位，处理期间不会再收下一句
         // （那会因没有 token 而被丢掉）。决策落地后才消费结果、恢复采集。
@@ -1832,10 +1832,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
   }
 
-  /// 明确的追加才写草稿；其余动作按各自边界执行，都不自动发送。
-  ///
-  /// 否定的/条件句与复合句一律不执行——宁可要求重说，也不把“如果不是雨天就
-  /// 加上”当成追加或改写。重输不要求用户选择意图候选，也不先停下来等点击。
+  /// 免手页默认追加；普通连续听写仍对不明确的意图要求重说。
+  /// 两种模式都只有证据明确才执行控制动作，发送还须满足独立授权。
   Future<void> _applyDecision(
     VoiceDecisionRequest request,
     VoiceDecisionResponse response,
@@ -1858,6 +1856,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         !response.requiresClarification &&
         response.negatedOrConditional == VoiceEvidence.no &&
         response.compoundOrAmbiguous == VoiceEvidence.no;
+    // 免手页默认听写：不确定的是“要不要操作草稿”，不是转写本身。
+    // 含发送字样的正文也不能仅凭分类结果当作独立发送指令。
+    if (widget.handsFree &&
+        (!evidenceClear ||
+            response.topIntent == VoiceIntent.unknown ||
+            (response.topIntent == VoiceIntent.send &&
+                !matchStrictVoiceSend(request.latestText).matched))) {
+      return _applyAppend(request, response);
+    }
     if (evidenceClear) {
       if (response.topIntent == VoiceIntent.append) {
         return _applyAppend(request, response);

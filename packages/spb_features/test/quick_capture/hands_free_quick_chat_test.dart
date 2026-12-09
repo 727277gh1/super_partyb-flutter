@@ -200,6 +200,8 @@ class _NoDrop implements DragDropCapability {
 
 class _FakeDecide {
   VoiceIntent intent = VoiceIntent.append;
+  VoiceEvidence negated = VoiceEvidence.no;
+  bool clarify = false;
   int calls = 0;
 
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
@@ -221,9 +223,9 @@ class _FakeDecide {
       candidates: candidates,
       margin: 0.8 - (0.2 / others.length),
       concentration: 0.8,
-      negatedOrConditional: VoiceEvidence.no,
+      negatedOrConditional: negated,
       compoundOrAmbiguous: VoiceEvidence.no,
-      requiresClarification: false,
+      requiresClarification: clarify,
       modelVersion: 'jev-test',
       policyVersion: 'voice-policy-v0',
     );
@@ -2003,22 +2005,30 @@ void main() {
     expect(calls, contains('SystemSound.play'), reason: '回复到达要有提示音');
   });
 
-  testWidgets('没听清时显示禁用原因与跳过这句，跳过后门控解除', (tester) async {
-    createVoice();
-    decide.intent = VoiceIntent.unknown;
-    await tester.pumpWidget(build(initialText: '草稿', autoStartVoice: true));
-    await pumpFrames(tester);
-    await speak(tester, '随便说一句');
-    expect(
-      find.byKey(const ValueKey('hands-free-submit-gate')),
-      findsOneWidget,
-      reason: '按钮禁用时必须说明为什么不能发送',
-    );
-    expect(find.text('没听懂这句，请重新说一次'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('hands-free-skip-utterance')));
-    await pumpFrames(tester);
-    expect(find.byKey(const ValueKey('hands-free-submit-gate')), findsNothing);
-  });
+  for (final (intent, negated, clarify, text) in [
+    (VoiceIntent.unknown, VoiceEvidence.no, true, '为什么手机连不上网？'),
+    (VoiceIntent.undo, VoiceEvidence.yes, false, '如果撤销会怎样？'),
+    (VoiceIntent.edit, VoiceEvidence.no, true, '这两件事怎么做？'),
+    (VoiceIntent.send, VoiceEvidence.no, false, '为什么发送失败？'),
+  ]) {
+    testWidgets('免手默认听写：$text', (tester) async {
+      createVoice();
+      decide
+        ..intent = intent
+        ..negated = negated
+        ..clarify = clarify;
+      await tester.pumpWidget(build(initialText: '草稿'));
+      await pumpFrames(tester);
+      await speak(tester, text);
+      expect(draftText(tester), startsWith('草稿'));
+      expect(draftText(tester), endsWith(text));
+      expect(
+        find.byKey(const ValueKey('hands-free-submit-gate')),
+        findsNothing,
+      );
+      expect(submit.calls, isEmpty);
+    });
+  }
 
   testWidgets('回看历史先停止当前音频，明确重播播放所选条目', (tester) async {
     createVoice();
