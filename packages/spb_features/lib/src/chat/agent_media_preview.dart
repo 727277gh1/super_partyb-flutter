@@ -101,7 +101,8 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
 
   /// 已追加进原生播放列表的队列前缀末端（不含）。
   int _appended = 0;
-  bool _appending = false;
+  Future<void>? _appendTask;
+  int? _appendEpoch;
   bool _loading = true;
   bool _foreground = true;
   bool _opened = false;
@@ -206,14 +207,21 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       _index = index;
     });
     _prefetch();
-    // 新片段晚于上一段完成时到达：只在用户未暂停且前台时继续。
-    // 列表模式下追加进同一列表并由 [_appendAhead] 跳到新段，不重新打开。
-    if (_player?.completed == true &&
+    if (_playlist && _opened && !_loading && _autoAdvance && _canPlay) {
+      // 当前段仍在播放时就追加晚到分段；已经到列表末尾则等追加结果再判终态。
+      if (_player?.completed == true) {
+        _completionHandled = false;
+        _changed();
+      } else {
+        unawaited(_appendAhead(_epoch));
+      }
+    } else if (!_playlist &&
+        _player?.completed == true &&
         _autoAdvance &&
         _canPlay &&
         !_loading &&
         _index + 1 < _queue.length) {
-      unawaited(_playlist ? _appendAhead(_epoch) : _open(_index + 1));
+      unawaited(_open(_index + 1));
     }
   }
 
@@ -226,6 +234,8 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   Future<void> _open(int index, {bool resetPosition = false}) async {
     if (!mounted || index < 0 || index >= _queue.length) return;
     final epoch = ++_epoch;
+    _autoAdvance = true;
+    _endEpoch = -1;
     _endedCallback = widget.onPlaybackEnded;
     setState(() {
       _index = index;
@@ -239,12 +249,12 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       await _serial(() async {
         await _player?.stop();
       });
-      // 回收上一段后再下载。单段播放只留当前与下一段；列表模式必须保留
-      // 已追加进原生列表的段，否则后续段播放时文件已被删除。
+      // 原生列表的回跳仍依赖已经播过的文件，列表成员保留到关闭预览。
+      // 缓存总量仍受 MediaFileCache 的 512 MiB 上限约束。
       await _cache.retain(_retainedKeys(index));
       final path = await widget.load(file, _cache);
       if (!mounted || epoch != _epoch) return;
-      if (path == null) throw StateError('媒体文件不可用');
+      if (path == null || path.isEmpty) throw StateError('媒体文件不可用');
       if (_canPlay) {
         final ready =
             await (widget.beforePlayback?.call() ?? Future.value(true));
@@ -290,7 +300,9 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   }
 
   void _prefetch() {
-    if (!mounted || !_canPlay || _index + 1 >= _queue.length) return;
+    if (_playlist || !mounted || !_canPlay || _index + 1 >= _queue.length) {
+      return;
+    }
     final next = _queue[_index + 1];
     unawaited(
       widget
@@ -304,80 +316,117 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     );
   }
 
-  /// 列表模式下需要保留的缓存键：从当前段到已追加末端，多留一段预热。
+  /// 单文件模式只留当前与下一段；原生列表保留全部成员以支持上一段/重播。
   Set<String> _retainedKeys(int index) {
-    if (!_playlist) {
-      return {
-        _cacheKey(_queue[index]),
-        if (index + 1 < _queue.length) _cacheKey(_queue[index + 1]),
-      };
-    }
-    final end = _appended > index + 1 ? _appended : index + 2;
+    if (_playlist) return {for (final file in _queue) _cacheKey(file)};
     return {
-      for (var i = index; i < end && i < _queue.length; i++)
-        _cacheKey(_queue[i]),
+      _cacheKey(_queue[index]),
+      if (index + 1 < _queue.length) _cacheKey(_queue[index + 1]),
     };
   }
 
-  /// 顺序把后续分段追加进原生播放列表。段间由解码器直接接续，不重新打开，
-  /// 因此接缝处没有 stop/open 的起播延迟；下载失败就留给下一次更新重试，
-  /// 不打断正在出声的段。
-  Future<void> _appendAhead(int epoch) async {
-    if (_appending) return;
-    _appending = true;
+  /// 同一轮共享追加任务；重播的新轮不会被上一轮悬挂的下载吞掉触发。
+  Future<void> _appendAhead(int epoch) {
+    if (_appendEpoch == epoch && _appendTask != null) return _appendTask!;
+    late final Future<void> task;
+    task = _appendSegments(epoch).whenComplete(() {
+      if (identical(_appendTask, task)) {
+        _appendTask = null;
+        _appendEpoch = null;
+      }
+    });
+    _appendEpoch = epoch;
+    _appendTask = task;
+    return task;
+  }
+
+  Future<void> _appendSegments(int epoch) async {
     try {
       while (mounted &&
           epoch == _epoch &&
           _playlist &&
+          _opened &&
+          _autoAdvance &&
+          _canPlay &&
           _appended < _queue.length) {
         final file = _queue[_appended];
-        String? path;
-        try {
-          path = await widget.load(file, _cache);
-        } catch (_) {
-          // 追加失败不打断正在出声的段：播放到该段前会由 _open 重试并给出提示。
-          return;
-        }
-        if (!mounted || epoch != _epoch || !_playlist) return;
-        final localPath = path;
-        if (localPath == null) return;
-        try {
-          await _serial(() async {
-            await _player?.appendToPlaylist(localPath);
-          });
-        } catch (_) {
-          // 播放器拒绝追加时不在这里报错；真正播到该位置前会退回逐段打开。
-          return;
-        }
+        final path = await widget.load(file, _cache);
+        if (!mounted || epoch != _epoch) return;
+        if (path == null || path.isEmpty) throw StateError('媒体文件不可用');
+        await _serial(() async {
+          // stop/重播可能已排在下载之后；不能把旧段追加进新一轮列表。
+          if (!mounted || epoch != _epoch) return;
+          await _player!.appendToPlaylist(path);
+        });
         if (!mounted || epoch != _epoch) return;
         _appended++;
-        final player = _player;
-        // 追加发生在列表已经播完之后：播放器停在末尾，跳到新段继续出声。
-        if (player != null && player.completed && _autoAdvance && _canPlay) {
+        final player = _player!;
+        if (player.completed && _autoAdvance && _canPlay) {
           await _serial(() async {
+            if (!mounted || epoch != _epoch || !_autoAdvance || !_canPlay) {
+              return;
+            }
             await player.jump(_appended - 1 - _playlistBase);
-            await player.play();
+            if (mounted && epoch == _epoch && _autoAdvance && _canPlay) {
+              await player.play();
+            }
           });
         }
-        _prefetch();
+        if (mounted && epoch == _epoch && _error != null) {
+          setState(() => _error = null);
+        }
       }
-    } finally {
-      _appending = false;
+    } catch (error) {
+      if (!mounted || epoch != _epoch) return;
+      // 当前段可以继续出声；播到列表末尾后由 _finishPlaylist 上报失败，
+      // 不能因未追加的段不存在于原生列表，就误报整轮播放完成。
+      setState(() {
+        _error = error is MediaCacheLimitException
+            ? '媒体缓存超过 512 MiB，请下载后使用系统播放器打开'
+            : '后续语音加载或播放失败，请重试';
+      });
     }
+  }
+
+  Future<void> _finishPlaylist(int epoch) async {
+    await _appendAhead(epoch);
+    if (!mounted || epoch != _epoch || !_autoAdvance || !_canPlay) return;
+    if (_player?.completed != true) {
+      _completionHandled = false;
+      return;
+    }
+    final complete = _appended == _queue.length && _error == null;
+    if (!complete) {
+      setState(() => _error ??= '后续语音加载或播放失败，请重试');
+    }
+    await _end(
+      complete ? AgentMediaPlaybackEnd.completed : AgentMediaPlaybackEnd.failed,
+      epoch,
+    );
   }
 
   /// 队列里已有对应段时直接跳转（列表内跳段不重新下载）；否则交给 [_open]。
   bool _jumpTo(int index) {
     final player = _player;
-    if (!_playlist || player == null || _loading) return false;
+    if (!_playlist || player == null || _loading || !_canPlay) return false;
     if (index < _playlistBase || index >= _appended) return false;
+    final epoch = _epoch;
     _autoAdvance = true;
-    _completionHandled = false;
+    _completionHandled = true;
     setState(() => _index = index);
     unawaited(
       _command(() async {
+        if (!mounted || epoch != _epoch || !_canPlay) return;
+        final ready =
+            await (widget.beforePlayback?.call() ?? Future.value(true));
+        if (!mounted || epoch != _epoch || !ready || !_canPlay) return;
+        _endedCallback = widget.onPlaybackEnded;
+        _endEpoch = -1;
         await player.jump(index - _playlistBase);
-        if (_canPlay && !player.playing) await player.play();
+        if (!mounted || epoch != _epoch || !_canPlay) return;
+        _completionHandled = false;
+        if (!player.playing) await player.play();
+        unawaited(_appendAhead(epoch));
       }),
     );
     return true;
@@ -398,38 +447,12 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       final index = _playlistBase + player.playlistIndex;
       if (index != _index && index >= 0 && index < _queue.length) {
         _index = index;
-        unawaited(_cache.retain(_retainedKeys(index)));
       }
     }
     if (!_loading && player.completed && !_completionHandled) {
-      // 列表模式下队列还有段没追加：先追加并跳过去，不能当作整段播完。
-      if (_playlist && _appended < _queue.length) {
-        _completionHandled = true;
-        unawaited(
-          _appendAhead(_epoch).then((_) {
-            if (!mounted || !_playlist) return;
-            final current = _player;
-            if (current == null) return;
-            if (_appended < _queue.length && _appending) {
-              // 追加仍在进行，等它跳到新段后再判断是否播完。
-              _completionHandled = false;
-              return;
-            }
-            if (current.completed && _autoAdvance && _canPlay) {
-              unawaited(_end(AgentMediaPlaybackEnd.completed, _epoch));
-            } else {
-              _completionHandled = false;
-            }
-          }),
-        );
-        return;
-      }
       _completionHandled = true;
-      // 所有段都已在原生列表里：整个列表播完就是终态，不能再按「下一段」重开。
       if (_playlist) {
-        if (_autoAdvance && _canPlay) {
-          unawaited(_end(AgentMediaPlaybackEnd.completed, _epoch));
-        }
+        unawaited(_finishPlaylist(_epoch));
         setState(() {});
         return;
       }

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_domain/spb_domain.dart';
@@ -11,6 +14,8 @@ class _PlaylistPlayer extends MediaPlayback {
   final appended = <String>[];
   final opened = <String>[];
   int stops = 0;
+  bool failAppend = false;
+  bool failJump = false;
   int _index = 0;
   @override
   bool playing = false;
@@ -45,11 +50,13 @@ class _PlaylistPlayer extends MediaPlayback {
 
   @override
   Future<void> appendToPlaylist(String localPath) async {
+    if (failAppend) throw StateError('simulated append failure');
     appended.add(localPath);
   }
 
   @override
   Future<void> jump(int index) async {
+    if (failJump) throw StateError('simulated jump failure');
     _index = index;
     completed = false;
     notifyListeners();
@@ -171,7 +178,7 @@ void main() {
     expect(ended, AgentMediaPlaybackEnd.completed);
   });
 
-  testWidgets('列表模式跳段不重新下载，晚到分段追加后从末尾继续', (tester) async {
+  testWidgets('列表模式跳段不重新下载，播完后仍能返回上一段', (tester) async {
     final player = _PlaylistPlayer();
     final first = _file('reports/tts/t2/speech_t2_1.mp3');
     final second = _file('reports/tts/t2/speech_t2_2.mp3');
@@ -204,5 +211,236 @@ void main() {
     expect(player.openedPlaylists.length, 1);
     await tester.pumpWidget(const SizedBox());
     await _pump(tester);
+  });
+
+  for (final failure in ['download', 'null', 'empty', 'append']) {
+    testWidgets('后续段$failure失败上报失败，不误报整轮完成，恢复后可重试', (tester) async {
+      final player = _PlaylistPlayer()..failAppend = failure == 'append';
+      final outcomes = <AgentMediaPlaybackEnd>[];
+      final first = _file('reports/tts/failure/speech_failure_1.mp3');
+      final second = _file('reports/tts/failure/speech_failure_2.mp3');
+      var broken = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AgentMediaPreview(
+              file: first,
+              siblings: [first, second],
+              load: (file, _) async {
+                if (file.id == second.id && broken) {
+                  if (failure == 'download') {
+                    throw StateError('simulated download failure');
+                  }
+                  if (failure == 'null') return null;
+                  if (failure == 'empty') return '';
+                }
+                return file.fileName;
+              },
+              createPlayer: () => player,
+              onPlaybackEnded: outcomes.add,
+            ),
+          ),
+        ),
+      );
+      await _pump(tester);
+      expect(player.playing, isTrue, reason: '预取失败不打断正在播放的第一段');
+      player.finish();
+      await _pump(tester);
+      expect(outcomes, [AgentMediaPlaybackEnd.failed]);
+      expect(
+        find.byKey(const ValueKey('media-playback-error')),
+        findsOneWidget,
+      );
+      broken = false;
+      player.failAppend = false;
+      await tester.tap(find.byKey(const ValueKey('media-retry')));
+      await _pump(tester);
+      expect(player.openedPlaylists, hasLength(2));
+      expect(player.appended, [second.fileName]);
+      player.advanceTo(1);
+      player.finish();
+      await _pump(tester);
+      expect(outcomes, [
+        AgentMediaPlaybackEnd.failed,
+        AgentMediaPlaybackEnd.completed,
+      ]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pump(tester);
+    });
+  }
+
+  testWidgets('末段下载迟到后跳转失败，上报失败而非完整播完', (tester) async {
+    final player = _PlaylistPlayer()..failJump = true;
+    final first = _file('reports/tts/jump/speech_jump_1.mp3');
+    final second = _file('reports/tts/jump/speech_jump_2.mp3');
+    final download = Completer<String?>();
+    final outcomes = <AgentMediaPlaybackEnd>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [first, second],
+            load: (file, _) async =>
+                file.id == second.id ? download.future : file.fileName,
+            createPlayer: () => player,
+            onPlaybackEnded: outcomes.add,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    player.finish();
+    await _pump(tester);
+    expect(outcomes, isEmpty, reason: '追加仍在途时不能提前收尾');
+    download.complete(second.fileName);
+    await _pump(tester);
+    expect(player.appended, [second.fileName]);
+    expect(outcomes, [AgentMediaPlaybackEnd.failed], reason: '已追加不代表已成功播放');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pump(tester);
+  });
+
+  testWidgets('当前段播放中收到新段立即追加，列表播完后晚到的新段也可续播', (tester) async {
+    final player = _PlaylistPlayer();
+    final updates = StreamController<List<AgentFileItem>>.broadcast();
+    final first = _file('reports/tts/late/speech_late_1.mp3');
+    final second = _file('reports/tts/late/speech_late_2.mp3');
+    final third = _file('reports/tts/late/speech_late_3.mp3');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [first],
+            siblingUpdates: updates.stream,
+            load: (file, _) async => file.fileName,
+            createPlayer: () => player,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    final stops = player.stops;
+    updates.add([first, second]);
+    await _pump(tester);
+    expect(player.appended, [second.fileName]);
+    expect(player.stops, stops);
+    player.advanceTo(1);
+    player.finish();
+    await _pump(tester);
+    updates.add([first, second, third]);
+    await _pump(tester);
+    expect(player.appended, [second.fileName, third.fileName]);
+    expect(player.playlistIndex, 2);
+    expect(player.playing, isTrue);
+    expect(player.openedPlaylists, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pump(tester);
+    await updates.close();
+  });
+
+  testWidgets('重播的新轮独立追加，旧轮下载迟到不能串进新列表', (tester) async {
+    final player = _PlaylistPlayer();
+    final controller = AgentMediaPreviewController();
+    addTearDown(controller.dispose);
+    final first = _file('reports/tts/replay/speech_replay_1.mp3');
+    final second = _file('reports/tts/replay/speech_replay_2.mp3');
+    final oldLoad = Completer<String?>();
+    var loads = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [first, second],
+            controller: controller,
+            load: (file, _) async {
+              if (file.id == second.id && loads++ == 0) return oldLoad.future;
+              return file.fileName;
+            },
+            createPlayer: () => player,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    controller.replay();
+    await _pump(tester);
+    expect(player.openedPlaylists, hasLength(2));
+    expect(player.appended, [second.fileName]);
+    oldLoad.complete('stale-second.mp3');
+    await _pump(tester);
+    expect(player.appended, [second.fileName]);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await _pump(tester);
+  });
+
+  testWidgets('播过的缓存仍供上一段与重播使用，关闭预览后删除', (tester) async {
+    final player = _PlaylistPlayer();
+    final controller = AgentMediaPreviewController();
+    addTearDown(controller.dispose);
+    final first = _file('reports/tts/cache/speech_cache_1.mp3');
+    final second = _file('reports/tts/cache/speech_cache_2.mp3');
+    MediaFileCache? activeCache;
+    final firstLoad = Completer<String?>();
+    final secondLoad = Completer<String?>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [first, second],
+            controller: controller,
+            createPlayer: () => player,
+            load: (file, cache) {
+              activeCache = cache;
+              return file.id == first.id ? firstLoad.future : secondLoad.future;
+            },
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    late String firstPath;
+    late String secondPath;
+    await tester.runAsync(() async {
+      firstPath = await activeCache!.load(
+        key: '${first.ufsFileId}:${first.contentRevision}',
+        extension: '.mp3',
+        download: () async => Stream.value([1, 2, 3]),
+      );
+      secondPath = await activeCache!.load(
+        key: '${second.ufsFileId}:${second.contentRevision}',
+        extension: '.mp3',
+        download: () async => Stream.value([4, 5, 6]),
+      );
+    });
+    firstLoad.complete(firstPath);
+    secondLoad.complete(secondPath);
+    await _pump(tester);
+    expect(player.appended, [secondPath]);
+    player.advanceTo(1);
+    await _pump(tester);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.tap(find.byKey(const ValueKey('media-previous')));
+    await _pump(tester);
+    expect(player.playlistIndex, 0);
+    expect(await tester.runAsync(() => File(firstPath).exists()), isTrue);
+    expect(player.openedPlaylists, hasLength(1));
+    controller.replay();
+    await _pump(tester);
+    expect(player.openedPlaylists, hasLength(2));
+    expect(await tester.runAsync(() => File(firstPath).exists()), isTrue);
+    await tester.runAsync(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _pump(tester);
+      // 在真实异步区退出：播放器关闭后，缓存还需完成文件系统清理。
+      for (var i = 0; i < 50 && await File(firstPath).exists(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(await File(firstPath).exists(), isFalse);
+      expect(await File(secondPath).exists(), isFalse);
+    });
   });
 }

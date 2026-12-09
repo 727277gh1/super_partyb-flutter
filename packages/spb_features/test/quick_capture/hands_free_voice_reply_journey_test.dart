@@ -90,6 +90,15 @@ class _Player extends MediaPlayback {
   }
 
   @override
+  bool get supportsPlaylist => journey.playlist;
+  @override
+  Future<void> openPlaylist(List<String> paths) => open(paths.first);
+  @override
+  Future<void> appendToPlaylist(String path) async {
+    if (journey.appendFails) throw StateError('append failed');
+  }
+
+  @override
   Future<void> play() => open(opened.last);
   @override
   Future<void> pause() => journey.media.deactivate(this, () async {
@@ -210,6 +219,8 @@ class _Journey {
   int enqueues = 0;
   bool autoPlay = true;
   bool downloadFails = false;
+  bool playlist = false;
+  bool appendFails = false;
   Future<void> pump() async {
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 1));
@@ -474,6 +485,27 @@ void main() {
       isNotNull,
     );
     j.source.failStop = false;
+    await j.close();
+  });
+
+  testWidgets('原生列表后段追加失败不误报完成，不自动恢复麦克风', (tester) async {
+    final j = _Journey(tester)
+      ..playlist = true
+      ..appendFails = true;
+    await j.mount();
+    await j.send();
+    await j.respond();
+    final player = j.players.single;
+    expect(player.playing, isTrue, reason: '仍可听完已打开的第一段');
+    player.finish();
+    await j.pump();
+    expect(j.source.active, isFalse);
+    expect(j.source.starts, 1, reason: '后段缺失不能冒充整轮播完并开麦');
+    expect(find.textContaining('播放失败'), findsOneWidget);
+    expect(find.text('回复正文'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await j.pump();
+    expect(j.source.active, isTrue, reason: '用户仍可明确恢复采集');
     await j.close();
   });
 
