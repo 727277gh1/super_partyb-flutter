@@ -645,7 +645,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         return;
       }
       _continuousStarting = true;
-      final resumed = await voice.resumeAfterReply();
+      final resumed = await voice.resumeAfterReply(
+        onLocalCommand: _consumeLocalCommand,
+      );
       if (!_replyRoundCurrent(round, account, activity)) return;
       if (!resumed) {
         _pauseReplyLoop('无法恢复麦克风，请点“开始听”重试');
@@ -1117,6 +1119,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (text != null && text.isNotEmpty) {
       final token = session.pendingToken;
       if (token != null) {
+        // 本地没听清时，服务端完整转写也能执行同一条短口令。
+        final command = switch (text.trim().replaceFirst(
+          RegExp(r'[。！!.]+$'),
+          '',
+        )) {
+          '暂停听写' => LocalVoiceCommand.pause,
+          '重播回复' => LocalVoiceCommand.replay,
+          '跳过这句' => LocalVoiceCommand.skip,
+          _ => null,
+        };
+        if (command != null && _consumeLocalCommand(command)) return;
         if (widget.handsFree &&
             _rerecordPlan == null &&
             !_reentry.hasUnresolved &&
@@ -1521,6 +1534,52 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     });
   }
 
+  bool _consumeLocalCommand(LocalVoiceCommand command) {
+    if (!mounted ||
+        !widget.handsFree ||
+        !_pageActive ||
+        _handsFreeManaged ||
+        _busy ||
+        _fillBusy ||
+        _editBusy ||
+        _decideBusy ||
+        _accountScope != (widget.submissionAccountId?.call() ?? '')) {
+      return false;
+    }
+    final session = _continuousSession;
+    final token = session.pendingToken;
+    if (token == null || token.baseRevision != session.revision) return false;
+    final allowed = switch (command) {
+      LocalVoiceCommand.skip => _reentry.hasUnresolved,
+      LocalVoiceCommand.pause =>
+        _rerecordPlan == null && !_editSession.hasPending,
+      LocalVoiceCommand.replay =>
+        !_reentry.hasUnresolved &&
+            _rerecordPlan == null &&
+            !_editSession.hasPending &&
+            !_voiceReplyLoading &&
+            !_selectingReply &&
+            _displayedReplyAudio.isNotEmpty &&
+            widget.loadVoiceReplyMedia != null &&
+            widget.createVoiceReplyPlayer != null,
+    };
+    if (!allowed || !session.discardUtterance(token)) return false;
+    final voice = widget.voiceActivation!;
+    if (voice.phase == VoiceActivationPhase.review) {
+      voice.acknowledgeTranscript(voice.transcriptRevision);
+    }
+    switch (command) {
+      case LocalVoiceCommand.replay:
+        _replayVoiceReply();
+      case LocalVoiceCommand.skip:
+        _rerecordPlan = null;
+        _skipUnresolvedUtterance();
+      case LocalVoiceCommand.pause:
+        unawaited(_toggleContinuousPause());
+    }
+    return true;
+  }
+
   /// 显式开启连续听写（默认关闭；不允许唤醒词或听写入口隐式开启）。
   Future<void> _startContinuousMode() async {
     if (!_pageActive) return;
@@ -1572,7 +1631,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           return;
         }
       }
-      await voice.startContinuousListening();
+      await voice.startContinuousListening(
+        onLocalCommand: widget.handsFree ? _consumeLocalCommand : null,
+      );
     } catch (_) {
       // 播放器无法确认停止时不得开麦，保留按钮供设备恢复后重试。
       _pauseReplyLoop('无法停止回复播放，请点“开始听”重试');

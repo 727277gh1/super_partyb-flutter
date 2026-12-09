@@ -76,8 +76,10 @@ void main() {
   late List<VoiceRecording> uploads;
   late List<String> transcripts;
   late DateTime now;
+  Future<LocalVoiceCommand?> Function(Uint8List)? probe;
 
   setUp(() {
+    probe = null;
     source = _FakeSource();
     uploads = [];
     transcripts = ['第一句', '第二句', '第三句'];
@@ -86,6 +88,7 @@ void main() {
       source: source,
       loadTemplates: () async => null,
       saveTemplates: (_) async {},
+      recognizeLocalCommand: (pcm) async => probe?.call(pcm),
       transcribe: (recording) async {
         uploads.add(recording);
         return transcripts.isEmpty ? '' : transcripts.removeAt(0);
@@ -122,6 +125,63 @@ void main() {
     feed(List.generate(15, (_) => _silence()));
     await _flush();
     expect(controller.phase, VoiceActivationPhase.review);
+  }
+
+  for (final scenario in ['命中', '未命中', '场景不适用', '模型错误', '超时', '中途停止', '普通听写']) {
+    test('本地判断与同段录音回退：$scenario', () async {
+      final delayed = Completer<LocalVoiceCommand?>();
+      Uint8List? localPcm;
+      var actions = 0;
+      probe = (pcm) async {
+        localPcm = pcm;
+        return switch (scenario) {
+          '模型错误' => throw StateError('model unavailable'),
+          '未命中' => null,
+          '超时' || '中途停止' => delayed.future,
+          _ => LocalVoiceCommand.replay,
+        };
+      };
+      await controller.startContinuousListening(
+        onLocalCommand: scenario == '普通听写'
+            ? null
+            : (cmd) {
+                expect(cmd, LocalVoiceCommand.replay);
+                if (scenario == '场景不适用') return false;
+                actions++;
+                return true;
+              },
+      );
+      feed(speech(20));
+      feed(List.generate(15, (_) => _silence()));
+      await _flush();
+      if (scenario == '中途停止') {
+        await controller.stopContinuous();
+        delayed.complete(LocalVoiceCommand.replay);
+      } else if (scenario == '超时') {
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        delayed.complete(LocalVoiceCommand.replay);
+      }
+      await _flush();
+      expect(actions, scenario == '命中' ? 1 : 0);
+      if (scenario == '命中' || scenario == '中途停止') {
+        expect(uploads, isEmpty);
+        expect(controller.transcript, isNull);
+        expect(
+          controller.phase,
+          scenario == '命中'
+              ? VoiceActivationPhase.listening
+              : VoiceActivationPhase.off,
+        );
+      } else {
+        expect(uploads, hasLength(1));
+        expect(controller.transcript, '第一句');
+        if (scenario == '普通听写') {
+          expect(localPcm, isNull);
+        } else {
+          expect(uploads.single.bytes.sublist(44), orderedEquals(localPcm!));
+        }
+      }
+    });
   }
 
   test('连续听写忽略宽带噪声和间歇敲击，同一设备随后仍能收句', () async {

@@ -195,12 +195,20 @@ AgentFileItem _audio(int part) => AgentFileItem(
 );
 
 class _Journey {
-  _Journey(this.tester, {String transcript = ''}) {
+  _Journey(
+    this.tester, {
+    String transcript = '',
+    Future<LocalVoiceCommand?> Function(Uint8List)? recognize,
+  }) {
     voice = VoiceActivationController(
       source: source,
       loadTemplates: () async => null,
       saveTemplates: (_) async {},
-      transcribe: (_) async => transcript,
+      recognizeLocalCommand: recognize,
+      transcribe: (_) async {
+        uploads++;
+        return transcript;
+      },
       onWake: () async {},
     );
     media = MediaPlaybackCoordinator(
@@ -220,6 +228,7 @@ class _Journey {
   final nav = GlobalKey<NavigatorState>();
   String account = 'u';
   int enqueues = 0;
+  int uploads = 0;
   bool autoPlay = true;
   bool downloadFails = false;
   bool playlist = false;
@@ -297,6 +306,22 @@ class _Journey {
       ),
     );
     await pump();
+  }
+
+  StreamController<Uint8List> startPhrase() {
+    final frame = ByteData(640);
+    for (var i = 0; i < 320; i++) {
+      frame.setInt16(
+        i * 2,
+        (7000 * math.sin(i * math.pi / 40)).round(),
+        Endian.little,
+      );
+    }
+    final stream = source.stream!;
+    for (var i = 0; i < 20; i++) {
+      stream.add(frame.buffer.asUint8List());
+    }
+    return stream;
   }
 
   Future<void> speak(String text) async {
@@ -396,18 +421,7 @@ void main() {
       expect(j.source.active, isTrue);
       expect(j.source.starts, 2);
       // 在一句话中间交付旧音频，验证采集、断句和草稿回填都能继续。
-      final frame = ByteData(640);
-      for (var i = 0; i < 320; i++) {
-        frame.setInt16(
-          i * 2,
-          (7000 * math.sin(i * math.pi / 40)).round(),
-          Endian.little,
-        );
-      }
-      final stream = j.source.stream!;
-      for (var i = 0; i < 20; i++) {
-        stream.add(frame.buffer.asUint8List());
-      }
+      final stream = j.startPhrase();
       await j.pump();
       expect(j.voice.phase, VoiceActivationPhase.recording);
       await j.respond();
@@ -425,6 +439,42 @@ void main() {
         find.byKey(const ValueKey('hands-free-reply-audio-available')),
         findsOneWidget,
       );
+      await j.close();
+    });
+  }
+
+  for (final command in LocalVoiceCommand.values) {
+    testWidgets('免手页在服务端转写前按页面状态处理 ${command.name}', (tester) async {
+      final j = _Journey(
+        tester,
+        transcript: '普通话语',
+        recognize: (_) async => command,
+      )..autoPlay = false;
+      await j.mount();
+      if (command == LocalVoiceCommand.replay) {
+        await j.send();
+        await j.respond();
+      }
+      final draft = j.draft;
+      final stream = j.startPhrase();
+      await j.pump();
+      for (var i = 0; i < j.voice.continuousConfig.silenceFrames; i++) {
+        stream.add(Uint8List(640));
+      }
+      await j.pump();
+      switch (command) {
+        case LocalVoiceCommand.replay:
+          expect(j.players.single.playing, isTrue);
+          expect(j.source.active, isFalse);
+        case LocalVoiceCommand.pause:
+          expect(j.voice.continuousIdle, isTrue);
+          expect(j.source.active, isFalse);
+        case LocalVoiceCommand.skip:
+          // 没有待重说句子，即使本地返回 skip 也要用原录音取正文。
+          expect(j.draft, contains('普通话语'));
+      }
+      expect(j.uploads, command == LocalVoiceCommand.skip ? 1 : 0);
+      if (command != LocalVoiceCommand.skip) expect(j.draft, draft);
       await j.close();
     });
   }

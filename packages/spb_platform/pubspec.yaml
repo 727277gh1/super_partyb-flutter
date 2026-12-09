@@ -52,6 +52,7 @@ flutter:
     - assets/speaker/campplus-cn.onnx
     - assets/speaker/LICENSE.txt
     - assets/speaker/NOTICE.txt
+    - assets/commands/
 
 dev_dependencies:
   flutter_test:

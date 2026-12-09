@@ -12,6 +12,8 @@ import 'package:spb_domain/spb_domain.dart';
 import 'voice_activation_diagnostics.dart';
 import 'voice_recorder.dart';
 import 'local_speaker.dart';
+import 'local_voice_command.dart';
+export 'local_voice_command.dart';
 export 'local_speaker.dart' show LocalSpeakerExtractor;
 
 export 'voice_activation_diagnostics.dart';
@@ -155,6 +157,7 @@ class VoiceActivationController extends ChangeNotifier {
     required this.transcribe,
     this.transcribeCancellable,
     this.speakerExtractor,
+    this.recognizeLocalCommand,
     required this.onWake,
     this.foregroundOnly = false,
     this.loadAutoResume,
@@ -244,6 +247,9 @@ class VoiceActivationController extends ChangeNotifier {
 
   final _mfcc = WakeWordMfcc();
   final SpeakerExtractor? speakerExtractor;
+  final Future<LocalVoiceCommand?> Function(Uint8List pcm)?
+  recognizeLocalCommand;
+  bool Function(LocalVoiceCommand)? _onLocalCommand;
   final _templates = <WakeWordTemplate>[];
   final _pendingWake = <WakeWordTemplate>[];
   final _pendingVectors = <List<double>>[];
@@ -343,11 +349,13 @@ class VoiceActivationController extends ChangeNotifier {
     return _stopCapture(forReply: true);
   }
 
-  Future<bool> resumeAfterReply() async {
+  Future<bool> resumeAfterReply({
+    bool Function(LocalVoiceCommand)? onLocalCommand,
+  }) async {
     if (!canResumeAfterReply) return false;
     final restoreWake = _replyRestoreWake;
     _replySuspended = false;
-    await startContinuousListening();
+    await startContinuousListening(onLocalCommand: onLocalCommand);
     final resumed = _continuous && phase == VoiceActivationPhase.listening;
     if (resumed) _restoreWakeAfterContinuous = restoreWake;
     return resumed;
@@ -633,13 +641,16 @@ class VoiceActivationController extends ChangeNotifier {
   ///
   /// 与 [startVoiceCommand] 的差别：不需要唤醒词、不要求模板，也不在每句
   /// 结束后关麦；由 [pauseContinuous]/[stopContinuous] 或租约丢失结束会话。
-  Future<void> startContinuousListening() async {
+  Future<void> startContinuousListening({
+    bool Function(LocalVoiceCommand)? onLocalCommand,
+  }) async {
     _replySuspended = false;
     await initialize();
     if (_disposed || !_foreground || _editingTemplates || _manualUsers > 0) {
       return;
     }
     if (_continuous) return;
+    _onLocalCommand = onLocalCommand;
     _restoreWakeAfterContinuous = _enabled;
     // 唤醒词刚把相位切到 recording 时，页面才挂载并请求连续模式。此时关麦重开
     // 会丢掉用户唤醒后已经说的话，也让页面判定「无法开始」。直接把这段录音
@@ -1346,6 +1357,32 @@ class VoiceActivationController extends ChangeNotifier {
         }
       }
       speakerNotice = null;
+      final recognize = recognizeLocalCommand;
+      final consume = _onLocalCommand;
+      // 只在免手页认领的短句上花时间。这里的 WAV 均由本类的 _wav 生成。
+      if (_continuous &&
+          consume != null &&
+          recognize != null &&
+          audio.length <= 44 + 16000 * 2 * 5) {
+        LocalVoiceCommand? command;
+        try {
+          command = await recognize(Uint8List.sublistView(audio, 44))
+              .timeout(const Duration(milliseconds: 650));
+        } catch (_) {
+          // 本地设备或模型不可用时，原录音仍可交给已有 ASR。
+          _diagnosticEvent('本地口令识别不可用');
+        }
+        if (_disposed || epoch != _epoch || signal.isCancelled) return;
+        if (command != null && consume(command)) {
+          if (identical(_transcribeSignal, signal)) _transcribeSignal = null;
+          if (identical(_retryAudio, audio)) _retryAudio = null;
+          // 暂停等动作可能已同步收回采集资格。
+          if (!_disposed && epoch == _epoch && !signal.isCancelled) {
+            _resumeContinuousCapture();
+          }
+          return;
+        }
+      }
       final recording = VoiceRecording(
         bytes: audio,
         filename: 'voice.wav',
@@ -1464,6 +1501,7 @@ class VoiceActivationController extends ChangeNotifier {
     // 本页回复已经显式关麦，允许它暂借设备；其他媒体/录音撤销自动续听资格。
     if (_continuous || (_replySuspended && !forHandsFreeReply)) {
       _replySuspended = false;
+      _onLocalCommand = null;
       _leaseLossReason = '录音或媒体播放占用麦克风，连续听写已结束';
       leaseLossRevision++;
       _continuous = false;
@@ -1529,6 +1567,7 @@ class VoiceActivationController extends ChangeNotifier {
 
   Future<void> _stopCapture({bool forReply = false}) async {
     speakerNotice = null;
+    _onLocalCommand = null;
     _replySuspended = forReply;
     _epoch++;
     _cancelTranscribe('停止采集，取消在途转写');

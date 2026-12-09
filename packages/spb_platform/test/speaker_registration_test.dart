@@ -11,7 +11,7 @@ void main() {
     final device = f.FakePcmSource();
     final old = f.templatesJson();
     String saved = old;
-    int writes = 0, uploads = 0;
+    int writes = 0, uploads = 0, probes = 0;
     bool same = true;
     Completer<List<double>>? pending;
     VoiceActivationController create() => VoiceActivationController(
@@ -26,6 +26,10 @@ void main() {
         return '正文';
       },
       onWake: () async {},
+      recognizeLocalCommand: (_) async {
+        probes++;
+        return null;
+      },
       speakerExtractor: (_) async =>
           pending?.future ??
           List.generate(192, (i) => i == (same ? 0 : 1) ? 1.0 : 0.0),
@@ -68,12 +72,13 @@ void main() {
     c.dispose();
     await f.flush();
     c = create();
-    await c.startContinuousListening();
+    await c.startContinuousListening(onLocalCommand: (_) => true);
     expect(c.preferSpeaker, isTrue);
     same = false;
     device.feed([...f.phrase(), ...f.silence(100)]);
     await f.flush();
     expect(c.speakerNotice, isNotNull);
+    expect(probes, 0);
     expect(uploads, 0);
     expect(c.transcript, isNull);
     same = true;
@@ -81,6 +86,7 @@ void main() {
     await f.flush();
     expect(uploads, 1);
     expect(c.transcript, '正文');
+    expect(probes, 1);
     c.acknowledgeTranscript(c.transcriptRevision);
     pending = Completer<List<double>>();
     device.feed([...f.phrase(), ...f.silence(100)]);

@@ -626,6 +626,7 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final controller = VoiceActivationController(
     source: sourceFactory(),
     speakerExtractor: LocalSpeakerExtractor.extract,
+    recognizeLocalCommand: LocalVoiceCommandRecognizer.recognize,
     loadTemplates: () => preferences.getString(key),
     saveTemplates: (value) => preferences.setString(key, value),
     // 回到前台自动恢复监听：仅移动端前台限制有意义，默认关闭。

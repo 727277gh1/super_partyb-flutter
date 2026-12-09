@@ -250,7 +250,9 @@ void main() {
   late DateTime now;
   var reviewCount = 0;
 
-  void createVoice() {
+  void createVoice({
+    Future<LocalVoiceCommand?> Function(Uint8List)? recognize,
+  }) {
     source = _FakeSource();
     submit = _FakeSubmit();
     store = SubmissionAttemptStore();
@@ -275,6 +277,7 @@ void main() {
     edits = VoiceDraftEditApi(voiceDio);
     voice = VoiceActivationController(
       source: source,
+      recognizeLocalCommand: recognize,
       loadTemplates: () async => null,
       saveTemplates: (_) async {},
       // 真实转写客户端：音频仍然真的经过 SpeechApi 的编码与解析。
@@ -298,20 +301,22 @@ void main() {
     addTearDown(voice.dispose);
   }
 
-  Widget build({String initialText = ''}) => MaterialApp(
-    home: OverlayQuickCapturePage(
-      submit: submit.call,
-      dragDrop: _NoDrop(),
-      voiceActivation: voice,
-      voiceDecide: decisions.decide,
-      voiceEdit: edits.edit,
-      submissionStore: store,
-      submissionAccountId: () => 'user-a',
-      submissionActive: () => true,
-      voiceSendSettings: const VoiceSendSettings(enabled: true),
-      initialText: initialText,
-    ),
-  );
+  Widget build({String initialText = '', bool handsFree = false}) =>
+      MaterialApp(
+        home: OverlayQuickCapturePage(
+          handsFree: handsFree,
+          submit: submit.call,
+          dragDrop: _NoDrop(),
+          voiceActivation: voice,
+          voiceDecide: decisions.decide,
+          voiceEdit: edits.edit,
+          submissionStore: store,
+          submissionAccountId: () => 'user-a',
+          submissionActive: () => true,
+          voiceSendSettings: const VoiceSendSettings(enabled: true),
+          initialText: initialText,
+        ),
+      );
 
   void feed(List<Uint8List> frames) {
     for (final frame in frames) {
@@ -380,6 +385,32 @@ void main() {
       );
     }
   }
+
+  testWidgets('免手页的本地跳过消解待重说句子，草稿保留且不再上传', (tester) async {
+    var skip = false;
+    createVoice(recognize: (_) async => skip ? LocalVoiceCommand.skip : null);
+    await tester.binding.setSurfaceSize(const Size(1000, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(build(handsFree: true));
+    await startContinuous(tester);
+    await speak(tester, '保留草稿');
+    transport.decisions.add(const _DecisionScript(VoiceIntent.rerecord));
+    await speak(tester, '重说上一句');
+    final skipButton = find.byKey(const ValueKey('hands-free-skip-utterance'));
+    expect(skipButton, findsOneWidget);
+    skip = true;
+    asrReplies.add('回退才会消费');
+    feed(List.generate(20, _speechFrame));
+    feed(List.generate(15, (_) => _silence()));
+    await tester.pump();
+    await tester.pump();
+    expect(skipButton, findsNothing);
+    expect(draftText(tester), '保留草稿');
+    expect(asrReplies, ['回退才会消费']);
+    expect(transport.decisionRequests, hasLength(2));
+    expect(voice.phase, VoiceActivationPhase.listening);
+    expect(submit.calls, isEmpty);
+  });
 
   testWidgets('unknown→重说改写→跳过→严格发送→响应丢失同键恢复', (tester) async {
     createVoice();

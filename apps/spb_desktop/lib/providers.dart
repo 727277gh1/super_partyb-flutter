@@ -646,6 +646,7 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final controller = VoiceActivationController(
     source: sourceFactory(),
     speakerExtractor: LocalSpeakerExtractor.extract,
+    recognizeLocalCommand: LocalVoiceCommandRecognizer.recognize,
     loadTemplates: () => preferences.getString(key),
     saveTemplates: (value) => preferences.setString(key, value),
     transcribe: (recording) async => (await api.transcribe(

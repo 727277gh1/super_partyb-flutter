@@ -21,7 +21,9 @@ class LocalSpeakerExtractor {
     final data = await rootBundle.load(
       'packages/spb_platform/assets/speaker/campplus-cn.onnx',
     );
-    final temp = await Directory('${dir.path}/speaker-').createTemp();
+    // 首次启动时在支持目录内建临时目录，模型写完后再原子替换。
+    await dir.create(recursive: true);
+    final temp = await dir.createTemp('speaker-');
     try {
       // Stage on the destination filesystem so rename is atomic.
       final stage = File('${temp.path}/model.onnx');
