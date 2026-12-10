@@ -21,6 +21,7 @@ const Set<String> strictVoiceSendPhrases = {
   '发送吧',
   '发出去',
   '提交',
+  '确认',
   '确认发送',
   '立即发送',
 };

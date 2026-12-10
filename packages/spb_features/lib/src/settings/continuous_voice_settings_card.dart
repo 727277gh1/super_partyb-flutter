@@ -48,7 +48,7 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
                 key: ValueKey('voice-send-mode-strict'),
                 value: VoiceSendMode.strictConfirmation,
                 title: Text('说“发送”确认'),
-                subtitle: Text('在连续听写中单独说一句“发送”，确认通过后才发送。'),
+                subtitle: Text('免手对话中单独说“发送”或“确认”，即可发送当前草稿。'),
               ),
             ],
           ),

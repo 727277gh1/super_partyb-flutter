@@ -288,6 +288,7 @@ void main() {
     bool handsFree = true,
     SubmissionAttemptStore? store,
     bool ttsEnabled = false,
+    bool voiceSendEnabled = false,
     ValueChanged<bool>? onTtsChanged,
     QuickCaptureVoiceReply Function()? replyFactory,
     VoidCallback? onClose,
@@ -311,6 +312,7 @@ void main() {
       submissionStore: store,
       submissionAccountId: account ?? () => 'u',
       handsFreeTtsEnabled: ttsEnabled,
+      voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
       onHandsFreeTtsChanged: onTtsChanged,
       createVoiceReply: replyFactory,
       screenAwake: screenAwake,
@@ -2020,30 +2022,76 @@ void main() {
     expect(calls, contains('SystemSound.play'), reason: '回复到达要有提示音');
   });
 
-  for (final (intent, negated, clarify, text) in [
-    (VoiceIntent.unknown, VoiceEvidence.no, true, '为什么手机连不上网？'),
-    (VoiceIntent.undo, VoiceEvidence.yes, false, '如果撤销会怎样？'),
-    (VoiceIntent.edit, VoiceEvidence.no, true, '这两件事怎么做？'),
-    (VoiceIntent.send, VoiceEvidence.no, false, '为什么发送失败？'),
+  for (final phrase in ['发送。', '确认！', '确认发送']) {
+    for (final enabled in [false, true]) {
+      testWidgets('免手转写「$phrase」在本地消费，语音发送=$enabled', (tester) async {
+        createVoice();
+        await tester.pumpWidget(
+          build(
+            initialText: '原草稿',
+            store: SubmissionAttemptStore(),
+            voiceSendEnabled: enabled,
+          ),
+        );
+        await pumpFrames(tester);
+        await speak(tester, phrase);
+        expect(decide.calls, 0);
+        expect(submit.calls, enabled ? ['原草稿'] : isEmpty);
+        if (!enabled) expect(draftText(tester), '原草稿');
+      });
+    }
+  }
+
+  testWidgets('Jev 识别自然语言发送后等待确认，只提交原草稿', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.send;
+    await tester.pumpWidget(
+      build(
+        initialText: '明天开会',
+        store: SubmissionAttemptStore(),
+        voiceSendEnabled: true,
+      ),
+    );
+    await pumpFrames(tester);
+    await speak(tester, '帮我把这段话发出去');
+    expect(decide.calls, 1);
+    expect(submit.calls, isEmpty);
+    expect(draftText(tester), '明天开会');
+    expect(find.textContaining('请单独说“确认”'), findsWidgets);
+    await speak(tester, '确认');
+    expect(decide.calls, 1);
+    expect(submit.calls, ['明天开会']);
+  });
+
+  for (final (intent, negated, text) in [
+    (VoiceIntent.edit, VoiceEvidence.no, '把刚才那部分改一下然后发'),
+    (VoiceIntent.unknown, VoiceEvidence.no, '刚才那个'),
+    (VoiceIntent.undo, VoiceEvidence.yes, '如果撤销会怎样？'),
   ]) {
-    testWidgets('免手默认听写：$text', (tester) async {
+    testWidgets('免手页收到待澄清结果时保留原稿：$text', (tester) async {
       createVoice();
       decide
         ..intent = intent
         ..negated = negated
-        ..clarify = clarify;
-      await tester.pumpWidget(build(initialText: '草稿'));
+        ..clarify = true;
+      await tester.pumpWidget(build(initialText: '明天开会'));
       await pumpFrames(tester);
       await speak(tester, text);
-      expect(draftText(tester), startsWith('草稿'));
-      expect(draftText(tester), endsWith(text));
-      expect(
-        find.byKey(const ValueKey('hands-free-submit-gate')),
-        findsNothing,
-      );
+      expect(decide.calls, 1);
+      expect(draftText(tester), '明天开会');
       expect(submit.calls, isEmpty);
     });
   }
+
+  testWidgets('Jev 判为正文的问句可以包含发送字样', (tester) async {
+    createVoice();
+    decide.intent = VoiceIntent.append;
+    await tester.pumpWidget(build(initialText: '草稿'));
+    await pumpFrames(tester);
+    await speak(tester, '为什么发送失败？');
+    expect(draftText(tester), '草稿\n为什么发送失败？');
+    expect(submit.calls, isEmpty);
+  });
 
   testWidgets('回看历史先停止当前音频，明确重播播放所选条目', (tester) async {
     createVoice();

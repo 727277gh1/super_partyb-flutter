@@ -247,6 +247,7 @@ class _Journey {
     autofocus: false,
     voiceActivation: voice,
     handsFreeTtsEnabled: autoPlay,
+    voiceSendSettings: const VoiceSendSettings(enabled: true),
     submissionAccountId: () => account,
     submissionStore: SubmissionAttemptStore(
       requestIdFactory: () => 'req-$enqueues',
@@ -463,6 +464,9 @@ void main() {
       }
       await j.pump();
       switch (command) {
+        case LocalVoiceCommand.send:
+          expect(j.enqueues, 1);
+          expect(j.reply.runs, 1);
         case LocalVoiceCommand.replay:
           expect(j.players.single.playing, isTrue);
           expect(j.source.active, isFalse);
@@ -474,7 +478,10 @@ void main() {
           expect(j.draft, contains('普通话语'));
       }
       expect(j.uploads, command == LocalVoiceCommand.skip ? 1 : 0);
-      if (command != LocalVoiceCommand.skip) expect(j.draft, draft);
+      if (command == LocalVoiceCommand.replay ||
+          command == LocalVoiceCommand.pause) {
+        expect(j.draft, draft);
+      }
       await j.close();
     });
   }

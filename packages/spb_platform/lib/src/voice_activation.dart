@@ -1483,11 +1483,12 @@ class VoiceActivationController extends ChangeNotifier {
       speakerNotice = null;
       final recognize = recognizeLocalCommand;
       final consume = _onLocalCommand;
-      // 只在免手页认领的短句上花时间。这里的 WAV 均由本类的 _wav 生成。
+      // 三秒预算包含起声前的缓冲和收句静音；长录音直接交给完整转写。
+      const maxCommandPcmBytes = 3 * WakeWordMfcc.sampleRate * 2;
       if (_continuous &&
           consume != null &&
           recognize != null &&
-          audio.length <= 44 + 16000 * 2 * 5) {
+          audio.length - 44 <= maxCommandPcmBytes) {
         LocalVoiceCommand? command;
         try {
           command = await recognize(Uint8List.sublistView(audio, 44))

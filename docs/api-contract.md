@@ -92,7 +92,7 @@
 - 发送偏好按账号保存：`off`（默认）/ `strictConfirmation` /
   `naturalLanguageShadow`，并含声纹过滤开关。保存模式只代表偏好，不恢复已授权
   发送；切账号读取各自默认值。`strictConfirmation` 只在用户显式说闭集确认短语时
-  经过领域资格后自动提交；自然语言发送只有 shadow，永不执行。
+  经过领域资格后自动提交；自然语言发送只有 shadow，永不执行。免手页先在设备上匹配整句「发送」「确认」「确认发送」。回退 ASR 后也在客户端消费严格确认短语，跳过意图接口；手动发送模式保留原草稿。
 - 声纹过滤未接真实模型：证据 `unknown/notRequested/mismatched` 一律拒绝自动发送，
   不能伪造匹配。Jev 未配置（`TYPESAFE_DISABLED`/空凭证）返回 503
   `not_configured`；`voice_edit` 未绑定返回 503。客户端保留草稿与待解决候选，

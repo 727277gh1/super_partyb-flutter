@@ -5,10 +5,10 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import 'local_command_model.dart';
 
-enum LocalVoiceCommand { replay, skip, pause }
+enum LocalVoiceCommand { replay, skip, pause, send }
 
 /// 仅接受整句的音节序列。开放解码保留前后词，避免把「不要暂停听写」
-/// 或「他说跳过这句」里的关键词当成命令。发送不属于这个集合。
+/// 或「他说跳过这句」里的关键词当成命令。发送还需页面复核本轮草稿和语音发送资格。
 class LocalVoiceCommandRecognizer {
   static bool _busy = false;
 
@@ -51,27 +51,39 @@ class LocalVoiceCommandRecognizer {
         while (recognizer.isReady(stream)) {
           recognizer.decode(stream);
         }
-        // 轻重音会改变单字声调的解码结果。仍要求整句的每个声母、韵母一致。
-        final phones = recognizer
-            .getResult(stream)
-            .tokens
-            .join(' ')
-            .replaceAll(RegExp('[āáǎà]'), 'a')
-            .replaceAll(RegExp('[ēéěè]'), 'e')
-            .replaceAll(RegExp('[īíǐì]'), 'i')
-            .replaceAll(RegExp('[ōóǒò]'), 'o')
-            .replaceAll(RegExp('[ūúǔù]'), 'u');
-        return switch (phones) {
-          'ch ong b o h ui f u' => LocalVoiceCommand.replay,
-          't iao g uo zh e j u' => LocalVoiceCommand.skip,
-          'z an t ing t ing x ie' => LocalVoiceCommand.pause,
-          _ => null,
-        };
+        return matchTokens(recognizer.getResult(stream).tokens);
       } finally {
         stream.free();
       }
     } finally {
       recognizer.free();
     }
+  }
+
+  static LocalVoiceCommand? matchTokens(List<String> tokens) {
+    final sequence = tokens.join(' ');
+    // 短发送口令保留声调并匹配整段录音，未命中时仍可回退完整转写。
+    if (const {
+      'f ā s òng',
+      'q uè r èn',
+      'q üè r èn',
+      'q uè r èn f ā s òng',
+      'q üè r èn f ā s òng',
+    }.contains(sequence)) {
+      return LocalVoiceCommand.send;
+    }
+    // 播放和听写控制容许轻重音变化，仍要求整句的声母、韵母一致。
+    final phones = sequence
+        .replaceAll(RegExp('[āáǎà]'), 'a')
+        .replaceAll(RegExp('[ēéěè]'), 'e')
+        .replaceAll(RegExp('[īíǐì]'), 'i')
+        .replaceAll(RegExp('[ōóǒò]'), 'o')
+        .replaceAll(RegExp('[ūúǔù]'), 'u');
+    return switch (phones) {
+      'ch ong b o h ui f u' => LocalVoiceCommand.replay,
+      't iao g uo zh e j u' => LocalVoiceCommand.skip,
+      'z an t ing t ing x ie' => LocalVoiceCommand.pause,
+      _ => null,
+    };
   }
 }

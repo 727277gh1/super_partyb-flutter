@@ -1044,6 +1044,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           _replayVoiceReply();
           return;
         }
+        if (widget.handsFree && matchStrictVoiceSend(text).matched) {
+          voice!.acknowledgeTranscript(voice.transcriptRevision);
+          setState(
+            () => _hint = const Hint('请在连续听写中确认发送，或点发送按钮', HintKind.info),
+          );
+          return;
+        }
         _appendVoiceText(text);
         voice!.acknowledgeTranscript(voice.transcriptRevision);
       }
@@ -1119,6 +1126,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (text != null && text.isNotEmpty) {
       final token = session.pendingToken;
       if (token != null) {
+        if (widget.handsFree && matchStrictVoiceSend(text).matched) {
+          if (!_consumeLocalCommand(LocalVoiceCommand.send, sendPhrase: text)) {
+            session.discardUtterance(token);
+            voice.acknowledgeTranscript(voice.transcriptRevision);
+            setState(
+              () => _hint = const Hint('输入状态已变化，请重新确认发送', HintKind.warn),
+            );
+          }
+          return;
+        }
         // 本地没听清时，服务端完整转写也能执行同一条短口令。
         final command = switch (text.trim().replaceFirst(
           RegExp(r'[。！!.]+$'),
@@ -1534,7 +1551,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     });
   }
 
-  bool _consumeLocalCommand(LocalVoiceCommand command) {
+  bool _consumeLocalCommand(
+    LocalVoiceCommand command, {
+    String sendPhrase = '发送',
+  }) {
     if (!mounted ||
         !widget.handsFree ||
         !_pageActive ||
@@ -1549,35 +1569,47 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final session = _continuousSession;
     final token = session.pendingToken;
     if (token == null || token.baseRevision != session.revision) return false;
-    final allowed = switch (command) {
-      LocalVoiceCommand.skip => _reentry.hasUnresolved,
-      LocalVoiceCommand.pause =>
-        _rerecordPlan == null && !_editSession.hasPending,
-      LocalVoiceCommand.replay =>
-        !_reentry.hasUnresolved &&
-            _rerecordPlan == null &&
-            !_editSession.hasPending &&
-            !_voiceReplyLoading &&
-            !_selectingReply &&
-            _displayedReplyAudio.isNotEmpty &&
-            widget.loadVoiceReplyMedia != null &&
-            widget.createVoiceReplyPlayer != null,
-    };
-    if (!allowed || !session.discardUtterance(token)) return false;
-    final voice = widget.voiceActivation!;
-    if (voice.phase == VoiceActivationPhase.review) {
-      voice.acknowledgeTranscript(voice.transcriptRevision);
+    bool consume(VoidCallback action) {
+      if (!session.discardUtterance(token)) return false;
+      final voice = widget.voiceActivation!;
+      if (voice.phase == VoiceActivationPhase.review) {
+        voice.acknowledgeTranscript(voice.transcriptRevision);
+      }
+      action();
+      return true;
     }
+
     switch (command) {
-      case LocalVoiceCommand.replay:
-        _replayVoiceReply();
+      case LocalVoiceCommand.send:
+        if (_fillMode ||
+            session.stageTranscript(token, sendPhrase) !=
+                VoiceStageOutcome.staged) {
+          return false;
+        }
+        unawaited(_applySend(session.staged!));
+        return true;
       case LocalVoiceCommand.skip:
-        _rerecordPlan = null;
-        _skipUnresolvedUtterance();
+        if (!_reentry.hasUnresolved) return false;
+        return consume(() {
+          _rerecordPlan = null;
+          _skipUnresolvedUtterance();
+        });
       case LocalVoiceCommand.pause:
-        unawaited(_toggleContinuousPause());
+        if (_rerecordPlan != null || _editSession.hasPending) return false;
+        return consume(() => unawaited(_toggleContinuousPause()));
+      case LocalVoiceCommand.replay:
+        if (_reentry.hasUnresolved ||
+            _rerecordPlan != null ||
+            _editSession.hasPending ||
+            _voiceReplyLoading ||
+            _selectingReply ||
+            _displayedReplyAudio.isEmpty ||
+            widget.loadVoiceReplyMedia == null ||
+            widget.createVoiceReplyPlayer == null) {
+          return false;
+        }
+        return consume(_replayVoiceReply);
     }
-    return true;
   }
 
   /// 显式开启连续听写（默认关闭；不允许唤醒词或听写入口隐式开启）。
@@ -1914,8 +1946,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
   }
 
-  /// 免手页默认追加；普通连续听写仍对不明确的意图要求重说。
-  /// 两种模式都只有证据明确才执行控制动作，发送还须满足独立授权。
+  /// 意图或证据不明确时保留草稿等待重说；明确的发送意图还需独立授权。
   Future<void> _applyDecision(
     VoiceDecisionRequest request,
     VoiceDecisionResponse response,
@@ -1938,15 +1969,6 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         !response.requiresClarification &&
         response.negatedOrConditional == VoiceEvidence.no &&
         response.compoundOrAmbiguous == VoiceEvidence.no;
-    // 免手页默认听写：不确定的是“要不要操作草稿”，不是转写本身。
-    // 含发送字样的正文也不能仅凭分类结果当作独立发送指令。
-    if (widget.handsFree &&
-        (!evidenceClear ||
-            response.topIntent == VoiceIntent.unknown ||
-            (response.topIntent == VoiceIntent.send &&
-                !matchStrictVoiceSend(request.latestText).matched))) {
-      return _applyAppend(request, response);
-    }
     if (evidenceClear) {
       if (response.topIntent == VoiceIntent.append) {
         return _applyAppend(request, response);
@@ -1961,7 +1983,18 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         return _applyRerecord(request);
       }
       if (response.topIntent == VoiceIntent.send) {
-        return _applySend(request);
+        if (widget.handsFree &&
+            !matchStrictVoiceSend(request.latestText).matched) {
+          _continuousSession.releaseStaged();
+          final voice = widget.voiceActivation;
+          voice?.acknowledgeTranscript(voice.transcriptRevision);
+          final hint = widget.voiceSendSettings?.enabled == true
+              ? '要发送当前草稿，请单独说“确认”或点发送按钮'
+              : '要发送当前草稿，请点发送按钮';
+          setState(() => _hint = Hint(hint, HintKind.info));
+          return;
+        }
+        return _applySend(_continuousSession.staged!);
       }
       // 用户明确要求取消：结束本次语音交互并保留草稿，不落回重说。
       if (response.topIntent == VoiceIntent.cancel) {
@@ -1971,17 +2004,23 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     await _enterReentry(request, response);
   }
 
-  /// 严格发送：模型判为 send **只是必要条件**，必须整句闭集确认 + 领域资格。
+  /// 严格发送：本地识别和远端意图共用整句匹配及领域资格。
   ///
   /// 确认句已暂存而从未进入正文；授权后在同一同步流程里释放暂存、消费控制器
   /// 结果、认领事务并提交。未授权时不追加、不发送，把本句留给重说/跳过。
-  Future<void> _applySend(VoiceDecisionRequest request) async {
+  Future<void> _applySend(VoiceStagedUtterance utterance) async {
     final session = _continuousSession;
     final voice = widget.voiceActivation;
     final settings = widget.voiceSendSettings;
     if (settings == null || !settings.enabled) {
+      if (widget.handsFree) {
+        session.releaseStaged();
+        voice?.acknowledgeTranscript(voice.transcriptRevision);
+        setState(() => _hint = const Hint('当前为手动发送，请点发送按钮', HintKind.info));
+        return;
+      }
       // 未启用时「发送」没有特殊含义：与 V1 一致按普通听写保留为正文。
-      session.commitStaged(expectedUtteranceId: request.utteranceId);
+      session.commitStaged(expectedUtteranceId: utterance.utteranceId);
       voice?.acknowledgeTranscript(voice.transcriptRevision);
       _syncDraftFromSession();
       setState(() => _hint = const Hint('语音发送未启用，「发送」只作为正文保留', HintKind.warn));
@@ -1994,7 +2033,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       return;
     }
     final authorization = _authorizeStrictSend(
-      rawTranscript: request.latestText,
+      rawTranscript: utterance.text,
       draftText: session.text,
     );
     // 无论拒绝与否，确认短语都不能进入草稿。
@@ -2004,9 +2043,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       if (authorization.rejection == VoiceSendRejection.notStrictMatch) {
         // 模型说是发送、但整句不是纯确认：不轻信分数，要求用户重说或跳过。
         _beginReentry(
-          utteranceId: request.utteranceId,
-          baseRevision: request.baseRevision,
-          originalText: request.latestText,
+          utteranceId: utterance.utteranceId,
+          baseRevision: utterance.baseRevision,
+          originalText: utterance.text,
           reason: VoiceReentryReason.unsupported,
           intent: VoiceIntent.send,
         );

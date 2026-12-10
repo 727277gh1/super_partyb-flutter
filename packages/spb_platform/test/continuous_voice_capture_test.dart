@@ -184,6 +184,42 @@ void main() {
     });
   }
 
+  for (final totalFrames in [150, 151]) {
+    test('整段录音 ${totalFrames * 20}ms 按长度选择本地口令或完整转写', () async {
+      var probes = 0;
+      var actions = 0;
+      probe = (_) async {
+        probes++;
+        return LocalVoiceCommand.send;
+      };
+      await controller.startContinuousListening(
+        onLocalCommand: (_) {
+          actions++;
+          return true;
+        },
+      );
+      const tailFrames = 15;
+      final frames = [
+        ...speech(totalFrames - tailFrames),
+        ...List.generate(tailFrames, (_) => _silence()),
+      ];
+      feed(frames);
+      await _flush();
+      if (totalFrames == 150) {
+        expect(probes, 1);
+        expect(actions, 1);
+        expect(uploads, isEmpty);
+      } else {
+        expect(probes, 0);
+        expect(actions, 0);
+        expect(
+          uploads.single.bytes.sublist(44),
+          orderedEquals(frames.expand((frame) => frame)),
+        );
+      }
+    });
+  }
+
   test('连续听写忽略宽带噪声和间歇敲击，同一设备随后仍能收句', () async {
     await controller.startContinuousListening();
     final random = math.Random(2026);
