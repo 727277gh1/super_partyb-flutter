@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:spb_core/spb_core.dart';
 import 'package:test/test.dart';
 
@@ -245,6 +248,28 @@ void main() {
         returnsNormally,
       );
     });
+  });
+
+  test('结构化 Console 输出一行 JSON 并保护凭据与公共字段', () {
+    final lines = <String>[];
+    runZoned(
+      () => const ConsoleLogSink(structured: true).write(LogLevel.warn, '重试', {
+        'api_key': 'private-value',
+        'level': 'debug',
+        'request_id': 'r1',
+        'count': 2,
+        'object': Object(),
+      }),
+      zoneSpecification: ZoneSpecification(
+        print: (_, _, _, line) => lines.add(line),
+      ),
+    );
+    final record = jsonDecode(lines.single) as Map<String, dynamic>;
+    expect(record['api_key'], '***');
+    expect(record['request_id'], 'r1');
+    expect(record['level'], 'warn');
+    expect(record['count'], 2);
+    expect(record.containsKey('object'), isFalse);
   });
 
   _recentLogsTests();

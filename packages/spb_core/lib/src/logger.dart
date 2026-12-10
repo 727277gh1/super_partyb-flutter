@@ -13,6 +13,8 @@
 /// 见 [buildDiagnosticsReport] / [redactSecrets]。
 library;
 
+import 'dart:convert';
+
 enum LogLevel {
   debug(10, 'DEBUG'),
   info(20, 'INFO'),
@@ -32,10 +34,39 @@ abstract interface class LogSink {
 
 /// 控制台 sink（默认）。
 class ConsoleLogSink implements LogSink {
-  const ConsoleLogSink();
+  const ConsoleLogSink({
+    this.structured = const bool.fromEnvironment('LC_JSON_LOGS'),
+  });
+
+  final bool structured;
 
   @override
   void write(LogLevel level, String message, Map<String, Object?> fields) {
+    if (structured) {
+      // 仅输出可安全序列化的标量，诊断字段不能覆盖公共字段。
+      final entry = <String, Object?>{};
+      for (final item in fields.entries) {
+        final value = item.value;
+        if (_sensitiveField.hasMatch(item.key)) {
+          entry[item.key] = '***';
+        } else if (value is String) {
+          entry[item.key] = redactSecrets(value);
+        } else if (value == null ||
+            value is bool ||
+            (value is num && value.isFinite)) {
+          entry[item.key] = value;
+        }
+      }
+      entry.addAll({
+        'timestamp': DateTime.now().toUtc().toIso8601String(),
+        'service': 'super-partyb-flutter',
+        'level': level.name,
+        'message': redactSecrets(message),
+      });
+      // ignore: avoid_print
+      print(jsonEncode(entry));
+      return;
+    }
     final buf = StringBuffer()
       ..write('[')
       ..write(level.label)
@@ -49,6 +80,11 @@ class ConsoleLogSink implements LogSink {
     print(buf.toString());
   }
 }
+
+final _sensitiveField = RegExp(
+  r'token|cookie|passw(or)?d|secret|authorization|api[_-]?key',
+  caseSensitive: false,
+);
 
 /// 丢弃所有日志（测试用）。
 class NullLogSink implements LogSink {
