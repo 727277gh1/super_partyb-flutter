@@ -1,5 +1,11 @@
 # 与 Go API 的契约
 
+### 上一发行版 SSE 回归
+
+候选工作树对上一已发布客户端 v0.1.1（公开镜像提交 `d972c8b79428788270daabacf49a928229429e37`）运行 `timeout -k 15s 1200s python3 scripts/foundation/check.py sse`（协作根目录）。由新端真实 stream handler 输出游标后的 message/done 帧，把这些字节送入旧版 SseClient 和 ChatEvent；不以当前客户端替代发行版，不构建或发布安装包。
+
+后端回退对照为 `7232cad8b72f3d9779e2c22cc2df949b58021d7b`（代码基线，不代表线上运行版本）。在同一临时 SQLite 上分别运行旧、新、旧版入队与查询逻辑，重放同一 request_id 只保留原 queued turn。若 schema 或迁移不一致，门禁阻断；必须另行验证迁移或恢复后再放行。
+
 > 本文件由 `AGENTS.md` 拆出（内容等价，仅按主题重排）。认证模型、路由前缀、响应格式、SSE 事件契约、无归属入口、落点存储、分页、
 超时兜底、双栈端点选择。**这是客户端与 `super_partyb/apps/go-api` 之间唯一
 的书面契约**——改任何一处都要先确认服务端侧的真源。
