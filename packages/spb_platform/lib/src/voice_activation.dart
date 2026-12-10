@@ -433,9 +433,14 @@ class VoiceActivationController extends ChangeNotifier {
   int _cooldown = 0;
   double _noiseFloor = 0.002;
 
-  // 噪声估计不能把轻声反复吞入并无限抬高门槛；最终仍须通过 DTW。
+  // 输入增益因设备而异，不能用固定 0.008 RMS 挡住已能匹配模板的正常语音。
+  // 保留 [_voicedFloorRms] 下限和噪声比值，同时限制估计上浮；
+  // 最终唤醒仍需 DTW/KWS 命中。
   double get _energyThreshold =>
-      math.max(0.008, math.min(0.012, _noiseFloor * 3));
+      math.max(_voicedFloorRms, math.min(0.002, _noiseFloor * 3));
+
+  /// 低于此 RMS 视为数字静音/量化噪声：既不参与有声判定，也不做周期性匹配。
+  static const double _voicedFloorRms = 0.0005;
 
   final ValueNotifier<VoiceActivationDiagnostics> diagnostics = ValueNotifier(
     const VoiceActivationDiagnostics(),
@@ -998,17 +1003,16 @@ class VoiceActivationController extends ChangeNotifier {
     }
     final rms = math.sqrt(energy / pcm.length);
     final aboveNoise = rms > _energyThreshold;
-    // 只在等待开口时增加有声特征门控；录音一旦开始，不裁掉清辅音。
-    final speech =
-        aboveNoise &&
-        (!_continuous ||
-            phase != VoiceActivationPhase.listening ||
-            _hasVoicedOnset(pcm));
+    final voiced = rms > _voicedFloorRms && _hasVoicedOnset(pcm);
+    // 连续模式用有声周期性而非单纯 RMS 推进 VAD；否则持续环境噪声会不断
+    // 清零静音计数，让录音只能等到硬时长上限。PCM 始终原样入缓冲，不丢辅音。
+    final speech = aboveNoise && (!_continuous || voiced);
     _rms = rms;
     _speech = speech;
     if (energy == 0) _zeroFrames++;
-    if (!aboveNoise) {
-      _noiseFloor = 0.98 * _noiseFloor + 0.02 * math.min(rms, 0.012);
+    // 门槛以下的周期性轻声不应反过来抬高背景估计。
+    if (!aboveNoise && !voiced) {
+      _noiseFloor = 0.98 * _noiseFloor + 0.02 * rms;
     }
     _frames++;
     if (phase == VoiceActivationPhase.recording) {
@@ -1194,7 +1198,8 @@ class VoiceActivationController extends ChangeNotifier {
 
   /// 轻量起声筛选，不是声纹验证。16 kHz / 20 ms 帧经四点平均降采样，
   /// 在 80–500 Hz 基频范围查找周期性；白噪声和孤立脉冲通常无稳定周期。
-  /// 去均值避免直流偏置被误认作周期。仅判定何时起录，保留原始 pre-roll。
+  /// 去均值避免直流偏置被误认作周期。连续模式用它判断起录与收句静音，
+  /// 原始帧仍完整保留，不会裁掉清辅音。
   static bool _hasVoicedOnset(List<double> pcm) {
     final frame = Float64List(pcm.length ~/ 4);
     var sum = 0.0;

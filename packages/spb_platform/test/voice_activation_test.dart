@@ -201,6 +201,37 @@ void main() {
     expect(uploads, isEmpty);
   });
 
+  for (final calibrated in [false, true]) {
+    test('低增益麦克风${calibrated ? '背景估计后' : '刚开启时'}仍能唤醒', () async {
+      await controller.setEnabled(true);
+      if (calibrated) source.feed(silence(100));
+      // 正常语句经低增益采集后，RMS 只有约 0.003 / 0.0015，均低于旧 0.008。
+      final frames = gain(phrase(), calibrated ? .01 : .02);
+      source.feed(frames, oddChunks: true);
+      expect(wakes, 1, reason: controller.diagnosticSnapshot().report);
+      expect(controller.phase, VoiceActivationPhase.recording);
+      expect(uploads, isEmpty);
+    });
+  }
+
+  test('放低能量门槛后，宽带噪声仍不会唤醒（DTW 仍是判据）', () async {
+    await controller.setEnabled(true);
+    // 先让背景估计收敛到下限，再用与轻声同量级的随机噪声考验门槛。
+    source.feed(silence(120));
+    final random = math.Random(77);
+    source.feed(
+      List.generate(
+        200,
+        (_) => encode(
+          List.generate(320, (_) => (random.nextDouble() - .5) * .005),
+        ),
+      ),
+    );
+    expect(wakes, 0, reason: controller.diagnosticSnapshot().report);
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(uploads, isEmpty);
+  });
+
   test('低噪声不会把轻声永久吞入噪声估计，默认阈值即可唤醒', () async {
     for (final threshold in [.06, .14]) {
       await controller.setEnabled(true);
@@ -309,8 +340,16 @@ void main() {
 
   test('重置噪声只在监听时生效，不清除模板或影响指令录音', () async {
     await controller.setEnabled(true);
-    source.feed(List.filled(250, gain([phrase().first], .045).first));
-    expect(controller.diagnosticSnapshot().noiseFloor, greaterThan(.002));
+    final random = math.Random(29);
+    source.feed(
+      List.generate(
+        250,
+        (_) => encode(
+          List.generate(320, (_) => (random.nextDouble() - .5) * .002),
+        ),
+      ),
+    );
+    expect(controller.diagnosticSnapshot().noiseFloor, lessThan(.002));
     controller.resetNoiseEstimate();
     expect(controller.diagnosticSnapshot().noiseFloor, .002);
     expect(source.starts, 1);

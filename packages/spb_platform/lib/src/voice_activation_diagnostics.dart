@@ -13,7 +13,7 @@ class VoiceActivationDiagnostics {
     this.zeroFrames = 0,
     this.rms = 0,
     this.noiseFloor = 0.002,
-    this.energyThreshold = 0.008,
+    this.energyThreshold = 0.002,
     this.speech = false,
     this.distance,
     this.bestDistance,

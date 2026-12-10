@@ -220,6 +220,30 @@ void main() {
     });
   }
 
+  test('连续录音以有声周期判停：持续宽带噪声不能续命', () async {
+    await controller.startContinuousListening();
+    feed(speech(20));
+    expect(controller.phase, VoiceActivationPhase.recording);
+
+    // 噪声 RMS 明显高于静态能量门槛；若只看 RMS，每帧都会重置静音计数。
+    final random = math.Random(4281);
+    feed(
+      List.generate(
+        15,
+        (_) => _encode(
+          List.generate(320, (_) => (random.nextDouble() - 0.5) * 0.5),
+        ),
+      ),
+    );
+    await _flush();
+
+    expect(controller.phase, VoiceActivationPhase.review);
+    expect(uploads, hasLength(1));
+    expect(controller.transcript, '第一句');
+    // VAD 仅影响端点计数，噪声帧仍完整保留在交给 ASR 的音频中。
+    expect((uploads.single.bytes.length - 44) ~/ 640, 35);
+  });
+
   test('连续听写忽略宽带噪声和间歇敲击，同一设备随后仍能收句', () async {
     await controller.startContinuousListening();
     final random = math.Random(2026);
