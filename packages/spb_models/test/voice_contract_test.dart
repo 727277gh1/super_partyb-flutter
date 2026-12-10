@@ -73,6 +73,16 @@ void main() {
     expect(response.policyVersion, 'voice-demo-v0');
   });
 
+  test('保留 Jev 候选并单独解析最终动作，拒绝 unknown 动作', () {
+    final raw = _decisionJson(fixture);
+    raw['action'] = 'clarify';
+    final response = VoiceDecisionResponse.fromJson(raw);
+    expect(response.action, VoiceDecisionAction.clarify);
+    expect(response.topIntent, VoiceIntent.edit);
+    raw['action'] = 'unknown';
+    expect(() => VoiceDecisionResponse.fromJson(raw), throwsFormatException);
+  });
+
   test('未知意图抛固定错误，不降级为 append', () {
     final raw = _decisionJson(fixture);
     raw['candidates'] = [

@@ -199,6 +199,7 @@ class _NoDrop implements DragDropCapability {
 }
 
 class _FakeDecide {
+  VoiceDecisionAction? action;
   VoiceIntent intent = VoiceIntent.append;
   VoiceEvidence negated = VoiceEvidence.no;
   bool clarify = false;
@@ -219,6 +220,7 @@ class _FakeDecide {
       sessionId: request.sessionId,
       utteranceId: request.utteranceId,
       baseRevision: request.baseRevision,
+      action: action,
       decisionId: 'vd-hands-free',
       candidates: candidates,
       margin: 0.8 - (0.2 / others.length),
@@ -2041,6 +2043,29 @@ void main() {
       });
     }
   }
+
+  testWidgets('Jev 未命中后按 LLM 返回的发送动作提示确认', (tester) async {
+    createVoice();
+    decide
+      ..intent = VoiceIntent.unknown
+      ..clarify = true
+      ..action = VoiceDecisionAction.send;
+    await tester.pumpWidget(
+      build(
+        initialText: '周五见',
+        voiceSendEnabled: true,
+        store: SubmissionAttemptStore(),
+      ),
+    );
+    await pumpFrames(tester);
+    await speak(tester, '帮我把这段话发出去');
+    expect(decide.calls, 1);
+    expect(draftText(tester), '周五见');
+    expect(submit.calls, isEmpty);
+    await speak(tester, '确认');
+    expect(decide.calls, 1);
+    expect(submit.calls, ['周五见']);
+  });
 
   testWidgets('Jev 识别自然语言发送后等待确认，只提交原草稿', (tester) async {
     createVoice();

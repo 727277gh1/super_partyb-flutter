@@ -17,6 +17,9 @@ library;
 /// 语音意图闭集（服务端候选契约的镜像，顺序固定为分布校验顺序）。
 enum VoiceIntent { append, edit, send, rerecord, cancel, undo, unknown }
 
+/// 服务端两阶段决策的最终动作。clarify 交给客户端的重说流程。
+enum VoiceDecisionAction { append, edit, send, rerecord, cancel, undo, clarify }
+
 /// 辅助证据三值。`unknown` 与 `no` 不等价。
 enum VoiceEvidence { yes, no, unknown }
 
@@ -58,6 +61,7 @@ class VoiceDecisionRequest {
     required this.latestText,
     required this.allowedIntents,
     this.clarification,
+    this.resolveAction = false,
   });
 
   final String sessionId;
@@ -67,6 +71,7 @@ class VoiceDecisionRequest {
   final String latestText;
   final List<VoiceIntent> allowedIntents;
   final VoiceClarificationTarget? clarification;
+  final bool resolveAction;
 
   Map<String, dynamic> toJson() => {
     'session_id': sessionId,
@@ -74,6 +79,7 @@ class VoiceDecisionRequest {
     'base_revision': baseRevision,
     'draft_text': draftText,
     'latest_text': latestText,
+    if (resolveAction) 'resolve_action': true,
     'allowed_intents': [
       for (final intent in allowedIntents) voiceIntentWireName(intent),
     ],
@@ -101,6 +107,7 @@ class VoiceDecisionResponse {
     required this.baseRevision,
     required this.decisionId,
     required this.candidates,
+    this.action,
     required this.margin,
     required this.concentration,
     required this.negatedOrConditional,
@@ -171,7 +178,15 @@ class VoiceDecisionResponse {
         'requires_clarification 应为布尔：${clarification.runtimeType}',
       );
     }
+    VoiceDecisionAction? action;
+    if (json.containsKey('action')) {
+      action = VoiceDecisionAction.values
+          .where((v) => v.name == json['action'])
+          .firstOrNull;
+      if (action == null) throw const FormatException('action 不合法');
+    }
     return VoiceDecisionResponse(
+      action: action,
       sessionId: _requiredString(json, 'session_id'),
       utteranceId: _requiredString(json, 'utterance_id'),
       baseRevision: _requiredVersion(json, 'base_revision'),
@@ -192,6 +207,7 @@ class VoiceDecisionResponse {
   final int baseRevision;
   final String decisionId;
   final List<VoiceIntentCandidate> candidates;
+  final VoiceDecisionAction? action;
   final double margin;
   final double concentration;
   final VoiceEvidence negatedOrConditional;

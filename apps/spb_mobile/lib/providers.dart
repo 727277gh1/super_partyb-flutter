@@ -505,7 +505,9 @@ VoiceDecideCancellable cancellableVoiceDecide(VoiceDecisionApi api) =>
     (request, signal) => api.decide(
       request,
       cancelToken: cancelTokenFor(signal),
-      totalBudget: VoiceDecisionApi.defaultBudget,
+      totalBudget: request.resolveAction
+          ? VoiceDecisionApi.actionBudget
+          : VoiceDecisionApi.defaultBudget,
     );
 
 /// 改写注入（可取消）：与决策同样的取消/预算语义。

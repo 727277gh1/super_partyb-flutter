@@ -43,6 +43,12 @@
 `latest_text`、`allowed_intents`（七类闭集、去重）；可选 `clarification` 携带
 `candidate_id/source_utterance_id/base_revision/allowed_replies`。
 
+免手页传 `resolve_action: true` 请求最终动作，`allowed_intents` 排除 `unknown`。
+Jev 明确识别单一控制指令时直接返回；听写、低分差、否定、复合或未知意图交由
+`voice_edit` 线路的无工具 LLM 判定。最终 `action` 取允许动作或 `clarify`；
+`send` 沿用客户端发送确认。Jev 最多 5 秒，进入 LLM 后另有 15 秒。
+旧请求只接收候选；新版客户端遇到旧服务端省略 `action` 时仍按候选处理。
+
 响应回传三个关联字段，并含 `decision_id`、完整七类 `candidates`、`margin`、
 `concentration`、`negated_or_conditional`、`compound_or_ambiguous`、
 `requires_clarification`、`model_version`、`policy_version`。`send` 只是候选，
@@ -56,7 +62,7 @@
 （固定错误映射与关联字段校验）与 `packages/spb_features` 的连续输入页；领域候选/
 发送资格在 `packages/spb_domain/lib/src/voice_decision.dart`。
 
-**客户端行为（2026-12，服务端字段未变）**：页面不再逐句展示可点选的意图候选。
+**客户端候选处理（未返回最终动作时）**：页面不再逐句展示可点选的意图候选。
 下一句转写先暂存在 `ContinuousVoiceSession`，只有明确动作才写草稿：
 
 - 明确 `append/edit/undo` → 按各自边界执行/拒绝，`edit` 走 `/api/voice/draft-edits`，

@@ -67,6 +67,8 @@ class VoiceDecisionApi {
   /// 单次决策的总预算（含重试/退避）。契约初始值 5 秒。
   static const Duration defaultBudget = Duration(seconds: 5);
 
+  static const Duration actionBudget = Duration(seconds: 21);
+
   /// 发起一次决策。
   ///
   /// [cancelToken] 用于用户取消（离页、切账号、开始下一句）；[totalBudget]

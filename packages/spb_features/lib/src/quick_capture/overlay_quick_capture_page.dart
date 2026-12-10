@@ -1906,7 +1906,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       baseRevision: _continuousSession.revision,
       draftText: _continuousSession.text,
       latestText: latestText,
-      allowedIntents: VoiceIntent.values,
+      resolveAction: widget.handsFree,
+      allowedIntents: [
+        for (final intent in VoiceIntent.values)
+          if (!widget.handsFree || intent != VoiceIntent.unknown) intent,
+      ],
     );
     final scope = _captureVoiceAction();
     final staged = scope.staged;
@@ -1961,6 +1965,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
     _logHandsFree('决策', {
       'intent': response.topIntent.name,
+      if (response.action != null) 'action': response.action!.name,
       'clarify': response.requiresClarification,
       'negated': response.negatedOrConditional.name,
       'compound': response.compoundOrAmbiguous.name,
@@ -1969,20 +1974,33 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         !response.requiresClarification &&
         response.negatedOrConditional == VoiceEvidence.no &&
         response.compoundOrAmbiguous == VoiceEvidence.no;
-    if (evidenceClear) {
-      if (response.topIntent == VoiceIntent.append) {
+    final action = response.action;
+    if (action != null && !request.resolveAction) {
+      throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+    }
+    if (action == VoiceDecisionAction.clarify) {
+      return _enterReentry(request, response);
+    }
+    final intent = action == null
+        ? response.topIntent
+        : parseVoiceIntent(action.name);
+    if (action != null && !request.allowedIntents.contains(intent)) {
+      throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+    }
+    if (action != null || evidenceClear) {
+      if (intent == VoiceIntent.append) {
         return _applyAppend(request, response);
       }
-      if (response.topIntent == VoiceIntent.edit && widget.voiceEdit != null) {
+      if (intent == VoiceIntent.edit && widget.voiceEdit != null) {
         return _applyEdit(request);
       }
-      if (response.topIntent == VoiceIntent.undo) {
+      if (intent == VoiceIntent.undo) {
         return _applyUndo(request);
       }
-      if (response.topIntent == VoiceIntent.rerecord) {
+      if (intent == VoiceIntent.rerecord) {
         return _applyRerecord(request);
       }
-      if (response.topIntent == VoiceIntent.send) {
+      if (intent == VoiceIntent.send) {
         if (widget.handsFree &&
             !matchStrictVoiceSend(request.latestText).matched) {
           _continuousSession.releaseStaged();
@@ -1997,7 +2015,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         return _applySend(_continuousSession.staged!);
       }
       // 用户明确要求取消：结束本次语音交互并保留草稿，不落回重说。
-      if (response.topIntent == VoiceIntent.cancel) {
+      if (intent == VoiceIntent.cancel) {
         return _applyCancel(request);
       }
     }
@@ -2266,6 +2284,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   };
 
   VoiceReentryReason _reentryReasonFor(VoiceDecisionResponse response) {
+    if (response.action == VoiceDecisionAction.clarify) {
+      return VoiceReentryReason.clarification;
+    }
     if (response.topIntent == VoiceIntent.unknown) {
       return VoiceReentryReason.unknown;
     }
