@@ -260,7 +260,7 @@ class SettingsPage extends StatefulWidget {
     this.noticeCenter,
     this.supportApi,
     this.supportCaseRef,
-    this.onOpenNotice,
+    this.onOpenNoticeCenter,
     this.loadBackgroundCheck,
     this.onOpenAccountSecurity,
     this.onScanQr,
@@ -501,7 +501,7 @@ class SettingsPage extends StatefulWidget {
   final NoticeCenter? noticeCenter;
   final SupportApi? supportApi;
   final String? supportCaseRef;
-  final void Function(String route)? onOpenNotice;
+  final VoidCallback? onOpenNoticeCenter;
 
   /// 读取「上一次后台检查成功」的时刻（null = 从未成功过）。
   ///
@@ -2166,12 +2166,13 @@ class _SettingsPageState extends State<SettingsPage>
                   initialCaseRef: widget.supportCaseRef,
                 ),
               ],
-              if (widget.noticeCenter != null) ...[
+              if (widget.noticeCenter != null &&
+                  widget.onOpenNoticeCenter != null) ...[
                 const SizedBox(height: SpbSpacing.lg),
                 NoticeCenterCard(
                   key: ObjectKey(widget.noticeCenter),
                   center: widget.noticeCenter!,
-                  onOpen: widget.onOpenNotice,
+                  onTap: widget.onOpenNoticeCenter!,
                 ),
               ],
               if (widget.onRunNotificationSelfTest != null) ...[

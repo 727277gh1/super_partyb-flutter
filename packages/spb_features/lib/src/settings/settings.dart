@@ -26,5 +26,6 @@ library;
 export 'notification_subscriptions_card.dart';
 export 'downloaded_files_card.dart';
 export 'local_capability_widgets.dart';
+export 'notice_center_page.dart';
 export 'settings_page.dart';
 export 'user_preferences_card.dart';

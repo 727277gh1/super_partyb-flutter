@@ -45,6 +45,7 @@ class SpbRoutes {
     },
   ).toString();
   static const settings = '/settings';
+  static const notices = '$settings/notices';
 
   /// 全局悬浮输入窗（带附件）。
   ///
@@ -407,6 +408,22 @@ List<RouteBase> buildDesktopRoutes() {
             ),
           ),
           routes: [
+            GoRoute(
+              path: 'notices',
+              pageBuilder: (context, state) => desktopPage(
+                state,
+                Consumer(
+                  builder: (context, ref, _) {
+                    final center = ref.watch(noticeCenterProvider);
+                    return NoticeCenterPage(
+                      key: ObjectKey(center),
+                      center: center,
+                      onOpen: context.go,
+                    );
+                  },
+                ),
+              ),
+            ),
             // 旧「交付物同步页」的兼容重定向：跑同步的区块已并入设置页的
             // 「交付物同步」标签（历史与理由见 [SettingsTab] 文档）。
             GoRoute(
@@ -3330,7 +3347,7 @@ class _SettingsPage extends ConsumerWidget {
       supportApi: SupportApi(ref.watch(dioProvider)),
       supportCaseRef: caseRef,
       noticeCenter: ref.watch(noticeCenterProvider),
-      onOpenNotice: (route) => context.go(route),
+      onOpenNoticeCenter: () => context.push(SpbRoutes.notices),
       // 自动同步：**仅桌面端**渲染（移动端没有可靠的后台排程，见
       // `SettingsPage.showAutoSync` 的说明）。
       showAutoSync: true,

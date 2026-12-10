@@ -5,6 +5,7 @@ import 'package:http_mock_adapter/http_mock_adapter.dart';
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/src/settings/notice_center_card.dart';
+import 'package:spb_features/src/settings/notice_center_page.dart';
 
 class _Store implements ConfirmationReceiptStore {
   Map<String, ConfirmationReceipt> rows = {};
@@ -84,14 +85,26 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: NoticeCenterCard(
-            center: center,
-            onOpen: (route) => opened = route,
+          body: Builder(
+            builder: (context) => NoticeCenterCard(
+              center: center,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => NoticeCenterPage(
+                    center: center,
+                    onOpen: (route) => opened = route,
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
       ),
     );
-    expect(find.text('通知中心 · 1 条未读'), findsOneWidget);
+    expect(find.text('1 条未读'), findsOneWidget);
+    expect(find.text('确认内容（已失效，仅作记录）'), findsNothing);
+    await tester.tap(find.text('通知中心'));
+    await tester.pumpAndSettle();
     expect(find.text('确认内容（已失效，仅作记录）'), findsOneWidget);
     expect(writes, 0);
     await tester.tap(find.text('查看对话'));
@@ -105,5 +118,9 @@ void main() {
     await tester.runAsync(center.refresh);
     await tester.pump();
     expect(find.text('通知暂时无法加载，请重试'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.byType(NoticeCenterCard), findsOneWidget);
+    expect(find.text('1 条未读'), findsNothing);
   });
 }

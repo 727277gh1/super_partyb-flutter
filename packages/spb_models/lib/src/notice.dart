@@ -85,7 +85,7 @@ class Notice {
       return '/settings?case_ref=${Uri.encodeComponent(caseRef)}';
     }
     return deepLinkGroupId == null
-        ? '/settings'
+        ? '/settings/notices'
         : '/chat/${Uri.encodeComponent(deepLinkGroupId!)}';
   }
 

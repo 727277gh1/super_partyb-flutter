@@ -42,6 +42,7 @@ class SpbRoutes {
     },
   ).toString();
   static const settings = '/settings';
+  static const notices = '$settings/notices';
 
   /// 无归属输入窗（带附件，走 `/me/quick-capture/enqueue`）。
   ///
@@ -453,6 +454,19 @@ List<RouteBase> buildMobileRoutes() {
         caseRef: state.uri.queryParameters['case_ref'],
       ),
       routes: [
+        GoRoute(
+          path: 'notices',
+          builder: (context, state) => Consumer(
+            builder: (context, ref, _) {
+              final center = ref.watch(noticeCenterProvider);
+              return NoticeCenterPage(
+                key: ObjectKey(center),
+                center: center,
+                onOpen: context.go,
+              );
+            },
+          ),
+        ),
         // 旧「交付物同步页」的兼容重定向（见桌面端同名注释）。
         GoRoute(
           path: 'sync',
@@ -1119,7 +1133,7 @@ class _SettingsTab extends ConsumerWidget {
       supportApi: SupportApi(ref.watch(dioProvider)),
       supportCaseRef: caseRef,
       noticeCenter: ref.watch(noticeCenterProvider),
-      onOpenNotice: (route) => context.go(route),
+      onOpenNoticeCenter: () => context.push(SpbRoutes.notices),
       // 后台检查（仅 Android）：没有远程推送，这条链路是尽力而为的，
       // 设置页据此展示「上次成功」时刻（§6.110）。桌面端不注入 → 不展示。
       loadBackgroundCheck: ref.watch(backgroundCheckReportProvider),
