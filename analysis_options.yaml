@@ -39,6 +39,13 @@ analyzer:
     - "**/*.freezed.dart"
     - "**/build/**"
     - "**/flutter/ephemeral/**"
+    # 上一发行版 SSE 回归夹具（`scripts/foundation/sse.py` 把它复制到
+    # v0.1.1 的 `packages/spb_api/test/` 后才可解析）：它 import 的是那份
+    # 发行版里的 `sse_end_to_end_test.dart`，本仓 `tools/` 下没有同名文件，
+    # 留下必然报 `uri_does_not_exist`。**只排除这一个文件**，不排除整个
+    # `tools/contracts/`——新夹具仍要照常过分析，别把这里当挡箭牌。
+    # 它仍受 `dart format` 约束（复制过去的只是格式差异，不影响门禁）。
+    - "tools/contracts/released_sse_test.dart"
 
 linter:
   rules:
