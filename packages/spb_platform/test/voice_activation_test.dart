@@ -349,9 +349,9 @@ void main() {
         ),
       ),
     );
-    expect(controller.diagnosticSnapshot().noiseFloor, lessThan(.002));
+    expect(controller.diagnosticSnapshot().noiseFloor, lessThan(.0006));
     controller.resetNoiseEstimate();
-    expect(controller.diagnosticSnapshot().noiseFloor, .002);
+    expect(controller.diagnosticSnapshot().noiseFloor, .0006);
     expect(source.starts, 1);
     expect(controller.templates, hasLength(3));
     source.feed(phrase());

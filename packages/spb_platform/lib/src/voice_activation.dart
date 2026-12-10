@@ -431,13 +431,22 @@ class VoiceActivationController extends ChangeNotifier {
   int _speechFrames = 0;
   int _candidateHits = 0;
   int _cooldown = 0;
-  double _noiseFloor = 0.002;
+  double _noiseFloor = _initialNoiseFloor;
 
   // 输入增益因设备而异，不能用固定 0.008 RMS 挡住已能匹配模板的正常语音。
   // 保留 [_voicedFloorRms] 下限和噪声比值，同时限制估计上浮；
   // 最终唤醒仍需 DTW/KWS 命中。
+  // 上限放宽到 [_maxEnergyThreshold]：旧的 0.002 封顶会让环境噪声 RMS 一旦
+  // 超过 0.002，每帧都「高于门槛」，底噪不再更新，录音只能等硬上限。
   double get _energyThreshold =>
-      math.max(_voicedFloorRms, math.min(0.002, _noiseFloor * 3));
+      math.max(_voicedFloorRms, math.min(_maxEnergyThreshold, _noiseFloor * 3));
+
+  /// 能量门槛的安全上限，防止异常值把门槛推到正常语音之上。
+  static const double _maxEnergyThreshold = 0.05;
+
+  /// 启动/重置时的底噪估计：门槛约 0.0018，与旧封顶相当，低增益语音也能过；
+  /// 实际环境噪声更高时由非周期帧缓慢抬升。
+  static const double _initialNoiseFloor = 0.0006;
 
   /// 低于此 RMS 视为数字静音/量化噪声：既不参与有声判定，也不做周期性匹配。
   static const double _voicedFloorRms = 0.0005;
@@ -513,7 +522,7 @@ class VoiceActivationController extends ChangeNotifier {
   /// 只在待机时重置，不改变指令录音的终点判断或打开新的麦克风。
   void resetNoiseEstimate() {
     if (phase != VoiceActivationPhase.listening) return;
-    _noiseFloor = 0.002;
+    _noiseFloor = _initialNoiseFloor;
     _candidateHits = _speechFrames = _silence = 0;
     _matcher?.reset();
     _distance = _bestDistance = null;
@@ -943,7 +952,7 @@ class VoiceActivationController extends ChangeNotifier {
     _enrollment.clear();
     _command = BytesBuilder(copy: false);
     _frames = _silence = _speechFrames = _candidateHits = _cooldown = 0;
-    _noiseFloor = 0.002;
+    _noiseFloor = _initialNoiseFloor;
     _distance = null;
   }
 
@@ -1010,9 +1019,14 @@ class VoiceActivationController extends ChangeNotifier {
     _rms = rms;
     _speech = speech;
     if (energy == 0) _zeroFrames++;
-    // 门槛以下的周期性轻声不应反过来抬高背景估计。
-    if (!aboveNoise && !voiced) {
-      _noiseFloor = 0.98 * _noiseFloor + 0.02 * rms;
+    // 非对称跟踪：低于底噪时快速下降；高于底噪时仅用无周期性（非语音）帧
+    // 缓慢上浮，让持续环境噪声能抬高底噪而不被语音拉高。
+    if (rms < _noiseFloor) {
+      _noiseFloor = 0.9 * _noiseFloor + 0.1 * rms;
+    } else if (!voiced) {
+      _noiseFloor =
+          (aboveNoise ? 0.995 : 0.98) * _noiseFloor +
+          (aboveNoise ? 0.005 : 0.02) * rms;
     }
     _frames++;
     if (phase == VoiceActivationPhase.recording) {
