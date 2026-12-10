@@ -240,6 +240,31 @@ void main() {
     expect(result.audio.map((f) => f.ufsFileId), ['f1', 'f2']);
   });
 
+  test('onAudio 只在从第 1 段起无缺口的前缀变长时通知，缺口后的段不提前交付', () async {
+    api.readPage = (_) async {
+      final read = api.reads;
+      return CursorPage(
+        items: [
+          if (read >= 4) _complete(3, 9),
+          if (read >= 2) _speech(3, 6),
+          if (read >= 3) _speech(2, 4),
+          _speech(1, 2),
+        ],
+      );
+    };
+    final prefixes = <List<String?>>[];
+    final result = await task(timeout: const Duration(seconds: 2)).runResult(
+      onAudio: (prefix) =>
+          prefixes.add(prefix.map((f) => f.ufsFileId).toList()),
+    );
+    expect(prefixes, [
+      ['f1'],
+      ['f1', 'f2', 'f3'],
+    ]);
+    expect(result.status, QuickCaptureTtsStatus.completed);
+    expect(result.audio.map((f) => f.ufsFileId), ['f1', 'f2', 'f3']);
+  });
+
   test('只有尾段直到超时：标记部分结果，不能冒充完整回答', () async {
     api.events = [_complete(2, 5), _speech(2, 4)];
     final result = await task().runResult();

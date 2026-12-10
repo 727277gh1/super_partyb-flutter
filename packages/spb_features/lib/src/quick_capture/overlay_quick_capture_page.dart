@@ -692,6 +692,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   final _voiceReplyPlayerControl = AgentMediaPreviewController();
   int _voiceReplyPlaybackEpoch = 0;
   List<AgentFileItem> _voiceReplyAudio = const [];
+
+  /// 本轮 TTS 分段增量：首段挂载播放器后，晚到分段经此追加进播放队列。
+  /// 播放器按 turnId 过滤，跨轮旧列表不会混入。
+  final _voiceReplyAudioUpdates =
+      StreamController<List<AgentFileItem>>.broadcast();
   bool _voiceReplyLoading = false;
   String? _voiceReplyHint;
 
@@ -2574,6 +2579,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   @override
   void dispose() {
     _cancelReplyWatchdog();
+    unawaited(_voiceReplyAudioUpdates.close());
     WidgetsBinding.instance.removeObserver(this);
     // 先排队关闭常亮，再走原有清理；异步平台调用不阻塞 dispose。
     _pageActivityEpoch++;
@@ -2981,7 +2987,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _cancelReplyWatchdog();
       _replyWatchdog = Timer(_replyWaitTimeout, () {
         // 续听后仍需结束挂起的音频等待；只有原收音轮次可以操作麦克风。
-        if (current(reply) && _voiceReplyLoading) {
+        // 首段已开播时不打断播放；TTS 任务自带总超时，结果终会回来。
+        if (current(reply) && _voiceReplyLoading && _voiceReplyAudio.isEmpty) {
           _timeoutVoiceReplyWaiting(round, account, activityEpoch);
         }
       });
@@ -3028,6 +3035,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               _settleSilentReplyIfReady();
             }
           },
+          onAudio: (prefix) {
+            if (!current(reply) || prefix.isEmpty) return;
+            _cancelReplyWatchdog();
+            final first = _voiceReplyAudio.isEmpty;
+            setState(() => _voiceReplyAudio = prefix);
+            _logHandsFree('首段语音', {'audio': prefix.length});
+            // 首段靠 setState 挂载播放器；之后的前缀经增量流追加，不重建播放器。
+            if (!first) _voiceReplyAudioUpdates.add(prefix);
+          },
           onProgress: (status) {
             if (!current(reply)) return;
             armWatchdog();
@@ -3037,13 +3053,18 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         if (!current(reply)) return;
         _cancelReplyWatchdog();
         final firstText = _voiceReplyText.isEmpty;
+        // 超时/部分结果可能不带音频；已开播的前缀不能被清空。
+        final keepPrefix = result.audio.length < _voiceReplyAudio.length;
         setState(() {
           _voiceReplyLoading = false;
           _voiceReplyText = result.text;
-          _voiceReplyAudio = result.audio;
+          if (!keepPrefix) _voiceReplyAudio = result.audio;
           _voiceReplyTtsStatus = result.ttsStatus;
           _voiceReplyHint = _ttsResultHint(result.ttsStatus);
         });
+        if (!keepPrefix && result.audio.isNotEmpty) {
+          _voiceReplyAudioUpdates.add(result.audio);
+        }
         _logHandsFree('回复完成', {
           'tts': result.ttsStatus.name,
           'audio': result.audio.length,
@@ -3064,7 +3085,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           _revealReplyText();
         }
         if (!_voiceReplyAutoPlay ||
-            result.audio.isEmpty ||
+            _voiceReplyAudio.isEmpty ||
             widget.loadVoiceReplyMedia == null ||
             widget.createVoiceReplyPlayer == null) {
           unawaited(_settleReplyRound(round, account, activityEpoch));
@@ -3091,6 +3112,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           : _voiceReplyAutoPlay
           ? '语音回复已就绪，正在自动播报'
           : '语音回复已保留，本次不会自动播报',
+    // 超时但前缀已开播时，不能说成「等待语音超时」与播放矛盾。
+    QuickCaptureTtsStatus.timedOut when _voiceReplyAudio.isNotEmpty =>
+      '已取得部分语音，后续分段可能缺失；回复正文已保留',
     QuickCaptureTtsStatus.partial => '仅部分语音可用，可能缺少分段；回复正文已保留',
     QuickCaptureTtsStatus.disabled => '该群未开启语音回复，可在此阅读正文',
     QuickCaptureTtsStatus.failed => '语音合成失败，可在此阅读正文',
@@ -3250,6 +3274,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         key: const ValueKey('hands-free-voice-reply-player'),
         file: audio.first,
         siblings: audio,
+        siblingUpdates: _selectedReply == null
+            ? _voiceReplyAudioUpdates.stream
+            : null,
         load: load,
         createPlayer: createPlayer,
         controller: _voiceReplyPlayerControl,

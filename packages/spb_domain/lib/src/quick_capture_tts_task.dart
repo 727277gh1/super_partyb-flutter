@@ -68,7 +68,11 @@ class QuickCaptureTtsTask {
   /// 兼容原列表调用；需要区分完整/部分及降级原因的调用方使用 [runResult]。
   Future<List<AgentFileItem>> run() async => (await runResult()).audio;
 
-  Future<QuickCaptureTtsResult> runResult() async {
+  /// [onAudio] 在可连续播放的前缀（从第 1 段起无缺口的 stream 分段）变长时调用，
+  /// 便于页面先播首段；最终完整性仍以返回值为准。
+  Future<QuickCaptureTtsResult> runResult({
+    void Function(List<AgentFileItem> prefix)? onAudio,
+  }) async {
     if (running) {
       return const QuickCaptureTtsResult(
         status: QuickCaptureTtsStatus.unavailable,
@@ -76,6 +80,7 @@ class QuickCaptureTtsTask {
     }
     final wait = _wait = _TtsWait(timeout);
     _TtsSnapshot? snapshot;
+    var notified = 0;
     try {
       // 总预算包含群配置、每页读取和轮询等待；取消不必等网络返回。
       final group = await wait.read(() => api.getGroup(groupId));
@@ -103,6 +108,14 @@ class QuickCaptureTtsTask {
         snapshot = _snapshot(events);
         final ready = snapshot.ready;
         if (ready != null) return ready;
+        if (onAudio != null) {
+          final prefix = _playablePrefix(snapshot.audio);
+          if (prefix.length > notified) {
+            notified = prefix.length;
+            onAudio(List.unmodifiable(prefix));
+            wait.check();
+          }
+        }
         await wait.poll(pollInterval);
       }
     } on _TtsStopped catch (stop) {
@@ -142,6 +155,25 @@ class QuickCaptureTtsTask {
   }
 
   void cancel() => _wait?.stop(QuickCaptureTtsStatus.cancelled);
+
+  /// 已按段号排序的本轮 reply 文件中，从第 1 段起连续的 stream 分段。
+  List<AgentFileItem> _playablePrefix(List<AgentFileItem> files) {
+    final prefix = <AgentFileItem>[];
+    for (final file in files) {
+      final meta = parseTTSAudioPath(file.relativePath)!;
+      final dot = file.fileName.lastIndexOf('.');
+      if (dot < 0) break;
+      final stem = file.fileName.substring(0, dot);
+      if (stem != 'speech_${turnId}_${meta.part}') continue;
+      if (meta.part != prefix.length + 1) {
+        // 同段重复文件跳过；出现缺口则停止，不越段交付。
+        if (meta.part <= prefix.length) continue;
+        break;
+      }
+      prefix.add(file);
+    }
+    return prefix;
+  }
 
   Future<List<ChatEvent>?> _turnEvents(_TtsWait wait) async {
     final unique = <String, ChatEvent>{};

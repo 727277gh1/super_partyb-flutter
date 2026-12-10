@@ -67,6 +67,9 @@ class QuickCaptureVoiceReply {
     required String clientRequestId,
     void Function(String)? onProgress,
     void Function(String)? onReplyText,
+
+    /// 可连续播放的 TTS 前缀变长时调用（从第 1 段起无缺口）；最终结果仍以返回值为准。
+    void Function(List<AgentFileItem> prefix)? onAudio,
   }) async {
     if (_disposed || _running) {
       throw const ValidationError('已有语音回复任务，请等待或关闭页面');
@@ -115,7 +118,14 @@ class QuickCaptureVoiceReply {
         pollInterval: ttsPollInterval,
         timeout: ttsTimeout,
       );
-      final result = await tts.runResult();
+      final result = await tts.runResult(
+        onAudio: onAudio == null
+            ? null
+            : (prefix) {
+                if (_disposed || _cancelled) return;
+                onAudio(prefix);
+              },
+      );
       if (_disposed || _cancelled) {
         return QuickCaptureVoiceReplyResult(
           text: text,
