@@ -26,6 +26,7 @@
 - [x] 语音意图与改写：复用后端 Jev 和统一 LLM 配置接入客户端，含严格语音发送的独立门控与去重。**本地实现与无头验证完成，真实模型线路与真机待验**；见[§6.123](design-decisions/voice-interaction-decision.md)。
 - [x] 无法识别后的语音重输：取消逐句候选选择，本句先暂存、`unknown` 后客户端反馈并恢复听写、明确跳过、未解决时统一提交门控；客户端闭环已实现（六次独立提交 + 页面级旅程测试），**真实 Jev/改写线路、真实音频与真机行为待验**，见[§6.124 §7](design-decisions/voice-agent-tools.md#7-无法识别后的语音重输已实现待真实验收)。
 - [ ] 音频与说话人优化：对照现有 Whisper `vad_filter=true`，评估独立 VAD 和服务端声纹 shadow 模式；A1/A2 未实施，不阻塞连续草稿交互，见[语音实施计划](voice-interaction-implementation-plan.md)。
+- [x] 免手回复首段语音到达即开播：无缺口前缀增量追加，看门狗/超时不打断已播前缀；本地实现与无头验证完成（`9236ea6`），**真实 TTS 首段时延与音序待真机验**，见 [§6.125 §11.22](design-decisions/hands-free-quick-chat.md#1122-首段语音到达即开播超时不打断已播前缀)。
 - [ ] 免手语音真机验收：真实音频意图准确率/否定词漏识别、后台/锁屏/耳机/来电/麦克风抢占、免手完成率与操作次数；简短听觉播报未实现，不把无头测试或调试构建当作通过。
 
 - [x] 工作概览首页：桌面和移动端按[低保真交互原型](prototypes/work-overview/README.md)接入待确认、任务与交付物的实际接口，见 [§6.120](design-decisions/architecture.md)。
