@@ -9,6 +9,68 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 typedef SpeakerExtractor = Future<List<double>> Function(Uint8List pcm);
 
+/// The PCM and duration used for speaker verification after removing only
+/// clear leading and trailing silence. The original recording is unchanged.
+class SpeakerPcmSegment {
+  const SpeakerPcmSegment(this.pcm, this.duration);
+
+  final Uint8List pcm;
+  final Duration duration;
+}
+
+/// Removes clear edge silence while retaining one frame of context on either
+/// side. This is only for embedding extraction; the original recording still
+/// goes to ASR unchanged.
+SpeakerPcmSegment prepareSpeakerPcm(Uint8List pcm) {
+  const frameBytes = 640; // 16 kHz, 20 ms, mono PCM16.
+  final frameCount = pcm.length ~/ frameBytes;
+  if (frameCount == 0) {
+    return SpeakerPcmSegment(Uint8List(0), Duration.zero);
+  }
+
+  final data = ByteData.sublistView(pcm);
+  final rms = List<double>.generate(frameCount, (frame) {
+    var energy = 0.0;
+    for (var i = 0; i < frameBytes ~/ 2; i++) {
+      final sample = data.getInt16(frame * frameBytes + i * 2, Endian.little);
+      final normalized = sample / 32768.0;
+      energy += normalized * normalized;
+    }
+    return math.sqrt(energy / (frameBytes ~/ 2));
+  });
+  final peak = rms.reduce((a, b) => math.max(a, b));
+  final edgeFloor = math.max(0.0005, peak * 0.05);
+  final active = <int>[
+    for (var i = 0; i < rms.length; i++)
+      if (rms[i] > edgeFloor) i,
+  ];
+  if (active.isEmpty) {
+    return SpeakerPcmSegment(Uint8List(0), Duration.zero);
+  }
+
+  final first = math.max(0, active.first - 1);
+  final last = math.min(frameCount - 1, active.last + 1);
+  final end = (last + 1) * frameBytes;
+  final segment = Uint8List.sublistView(pcm, first * frameBytes, end);
+  return SpeakerPcmSegment(
+    segment,
+    Duration(microseconds: (last - first + 1) * 20000),
+  );
+}
+
+/// Initial duration-binned operating points for the CAM++ profile.
+///
+/// These are calibration starting points, not probabilities or an identity
+/// guarantee. Short audio has too little speaker evidence; longer audio can
+/// use a stricter threshold to reduce false acceptance. Recalibrate with
+/// target-device recordings before treating the filter as security-sensitive.
+double speakerVerificationThresholdForDuration(Duration duration) {
+  final seconds = duration.inMicroseconds / Duration.microsecondsPerSecond;
+  if (seconds < 1.0) return 0.45;
+  if (seconds < 3.0) return 0.60;
+  return 0.72;
+}
+
 /// Only the public, bundled model goes into the cache. PCM never touches disk.
 class LocalSpeakerExtractor {
   static Future<String>? _copy;

@@ -16,7 +16,12 @@ import 'local_voice_command.dart';
 import 'fixed_wake_word.dart';
 export 'fixed_wake_word.dart';
 export 'local_voice_command.dart';
-export 'local_speaker.dart' show LocalSpeakerExtractor;
+export 'local_speaker.dart'
+    show
+        LocalSpeakerExtractor,
+        SpeakerPcmSegment,
+        prepareSpeakerPcm,
+        speakerVerificationThresholdForDuration;
 
 export 'voice_activation_diagnostics.dart';
 
@@ -1483,10 +1488,15 @@ class VoiceActivationController extends ChangeNotifier {
           if (_speechFrames >= 25 &&
               _reference != null &&
               speakerExtractor != null) {
-            final vector = await speakerExtractor!(
-              Uint8List.sublistView(audio, 44),
-            );
-            verified = speakerSimilarity(_reference!, vector) >= 0.45;
+            final pcm = Uint8List.sublistView(audio, 44);
+            final segment = prepareSpeakerPcm(pcm);
+            if (segment.pcm.isNotEmpty) {
+              final vector = await speakerExtractor!(segment.pcm);
+              final threshold = speakerVerificationThresholdForDuration(
+                segment.duration,
+              );
+              verified = speakerSimilarity(_reference!, vector) >= threshold;
+            }
           }
         } catch (_) {
           /* A missing model must never bypass the filter. */
