@@ -21,6 +21,7 @@ class _FakeEnqueueApi extends ChatApi {
     String input = '',
     List<String> attachments = const [],
     String? clientRequestId,
+    bool enableGroupTts = false,
   }) async {
     calls.add((
       input: input,

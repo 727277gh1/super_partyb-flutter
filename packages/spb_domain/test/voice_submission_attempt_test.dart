@@ -5,11 +5,17 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:test/test.dart';
 
 class _EnqueueCall {
-  const _EnqueueCall(this.input, this.attachments, this.requestId);
+  const _EnqueueCall(
+    this.input,
+    this.attachments,
+    this.requestId,
+    this.enableGroupTts,
+  );
 
   final String input;
   final List<String> attachments;
   final String? requestId;
+  final bool enableGroupTts;
 }
 
 /// 只实现本测试关心的两个端点；不碰真实 Dio 适配器。
@@ -43,8 +49,11 @@ class _FakeChatApi extends ChatApi {
     String input = '',
     List<String> attachments = const [],
     String? clientRequestId,
+    bool enableGroupTts = false,
   }) async {
-    enqueues.add(_EnqueueCall(input, attachments, clientRequestId));
+    enqueues.add(
+      _EnqueueCall(input, attachments, clientRequestId, enableGroupTts),
+    );
     final failure = enqueueError;
     if (failure != null) throw failure;
   }
@@ -104,6 +113,7 @@ void main() {
       sessionId: 's1',
       revision: 5,
       input: '看这张图',
+      enableGroupTts: true,
       attachments: [_attachment('a.png')],
     );
     api.enqueueError = const NetworkError('连接中断');
@@ -128,6 +138,7 @@ void main() {
     expect(api.uploads, ['a.png'], reason: '发出过 enqueue 后不再重传');
     expect(api.enqueues, hasLength(2));
     expect(api.enqueues.last.requestId, attempt.requestId);
+    expect(api.enqueues.map((call) => call.enableGroupTts), [true, true]);
     expect(api.enqueues.last.input, '看这张图');
     expect(api.enqueues.last.attachments, ['file_0']);
   });

@@ -30,7 +30,7 @@
 仅附件、没有文字的历史消息同样显示；不读取服务器内部的 path/text 字段。
 
 全局快速对话仍走 `/me/quick-capture/attachments` → `/me/quick-capture/enqueue`，
-不携带 group_id。Android 外部分享要求全部附件上传成功才投递，失败保留临时页。
+不携带 group_id。免手页开启自动播报时随提交发送 `enable_group_tts: true`，PartyB 在受理到实际目标群时持久开启该群语音回复。省略或传 false 均保留群设置，重试沿用原请求值。Android 外部分享要求全部附件上传成功才投递，失败保留临时页。
 
 ### 连续语音决策（V2，仅登录态）
 

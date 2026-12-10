@@ -146,7 +146,9 @@ class _Api extends ChatApi {
     String input = '',
     List<String> attachments = const [],
     String? clientRequestId,
+    bool enableGroupTts = false,
   }) async {
+    expect(enableGroupTts, isTrue);
     request = clientRequestId!;
     enqueues++;
     submissions.add((text: input, attachments: List.of(attachments)));
@@ -157,6 +159,7 @@ class _Api extends ChatApi {
       input: input,
       attachments: attachments,
       clientRequestId: clientRequestId,
+      enableGroupTts: enableGroupTts,
     );
   }
 

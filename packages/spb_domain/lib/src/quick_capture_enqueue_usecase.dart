@@ -338,6 +338,7 @@ class QuickCaptureEnqueueUseCase {
             ? uploaded.map((u) => u.fileId).toList()
             : attempt.uploadedFileIds,
         clientRequestId: attempt?.requestId ?? clientRequestId,
+        enableGroupTts: attempt?.enableGroupTts ?? false,
       );
     } on SpbError catch (e) {
       // ⚠️ 投递失败时**不能**把 uploaded 当作「已发送」——附件确实落在服务端
@@ -376,6 +377,7 @@ class QuickCaptureEnqueueUseCase {
         input: attempt.input,
         attachments: attempt.uploadedFileIds,
         clientRequestId: attempt.requestId,
+        enableGroupTts: attempt.enableGroupTts,
       );
     } on SpbError catch (e) {
       attempt.markUnknown();

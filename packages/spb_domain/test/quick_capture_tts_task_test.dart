@@ -99,6 +99,7 @@ class _ReplyApi extends _Api {
     String input = '',
     List<String> attachments = const [],
     String? clientRequestId,
+    bool enableGroupTts = false,
   }) async {
     enqueues++;
   }

@@ -14,6 +14,15 @@ void main() {
     await api.enqueueQuickCapture(input: '写一条通知', clientRequestId: 'client-1');
   });
 
+  test('免手朗读随本次投递申请开启目标群 TTS', () async {
+    adapter.onPost(
+      '/me/quick-capture/enqueue',
+      (server) => server.reply(202, {'accepted': true}),
+      data: {'input': '读给我听', 'enable_group_tts': true},
+    );
+    await api.enqueueQuickCapture(input: '读给我听', enableGroupTts: true);
+  });
+
   test('既有无幂等键调用保持兼容', () async {
     adapter.onPost(
       '/me/quick-capture/enqueue',

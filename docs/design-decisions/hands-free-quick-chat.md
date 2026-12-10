@@ -37,7 +37,7 @@ Agent 工具线路与 SSE 动作通知仍是提案。
 | 意图判断 | `POST /api/voice/decisions`（Jev 七类意图 + 否定/条件、组合/歧义证据） | 承担「指令 vs 对话内容」的路由判断 |
 | 草稿改写 | `POST /api/voice/draft-edits` + `VoiceDraftEditApi`，diff/撤销/重录 | 继续作为自由表达修改的执行线路 |
 | 严格发送 | `matchStrictVoiceSend` + `authorizeVoiceSend` + `SubmissionAttempt` | 发送仍须通过资格检查与一次性事务 |
-| 群回复 TTS | 群 `metadata.tts.enabled` + 服务端合成 + 交付物同步 + `AgentMediaPreview` | 发送后等待同一 turn 的 TTS 产物并自动播放；**不新增合成** |
+| 群回复 TTS | 群 `metadata.tts.enabled` + 服务端合成 + 交付物同步 + `AgentMediaPreview` | 勾选自动播报后，投递时请求开启实际目标群 TTS，等待同一 turn 的语音并播放 |
 | SSE 通知与领取 | 本地能力的 `local_capability_available` + 持久调用 + claim/lease/回执（§6.122） | 作为「动作通知 → 客户端领取」的参考实现，不复用其 turn 绑定 |
 
 免手页已在首次进入时自动开启连续听写，能并入唤醒录音或先到的结果，Jev 的 `cancel`
@@ -107,7 +107,7 @@ Agent 工具线路与 SSE 动作通知仍是提案。
 
 设置中的「发送方式」仅提供「手动发送（默认）」与「说‘发送’确认」，两者都可听写。
 原「自然语言（仅统计）」和曾开启声纹过滤的账号按手动发送处理，后者须在新版明确
-重选语音确认才可启用。设置不改现有发送检查；自动朗读也仍取决于群是否已生成语音回复。
+重选语音确认才可启用。勾选自动朗读后，发送时开启目标群的语音回复。
 
 ## 3. 「指令」与「对话内容」的区分
 

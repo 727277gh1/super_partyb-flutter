@@ -755,12 +755,14 @@ class ChatApi {
     String input = '',
     List<String> attachments = const [],
     String? clientRequestId,
+    bool enableGroupTts = false,
   }) async {
     await _post(
       '/me/quick-capture/enqueue',
       body: {
         'input': input,
         if (attachments.isNotEmpty) 'attachments': attachments,
+        if (enableGroupTts) 'enable_group_tts': true,
         if (clientRequestId != null) 'client_request_id': clientRequestId,
       },
     );

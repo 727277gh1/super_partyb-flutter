@@ -68,7 +68,8 @@ class SubmissionAttempt {
     required this.input,
     required this.attachments,
     required this.requiresAllAttachments,
-  });
+    bool enableGroupTts = false,
+  }) : _enableGroupTts = enableGroupTts;
 
   final String accountId;
 
@@ -84,6 +85,9 @@ class SubmissionAttempt {
   final String input;
   final List<SubmissionAttachment> attachments;
   final bool requiresAllAttachments;
+
+  bool _enableGroupTts;
+  bool get enableGroupTts => _enableGroupTts;
 
   SubmissionAcceptance acceptance = SubmissionAcceptance.notSubmitted;
 
@@ -176,6 +180,7 @@ class SubmissionAttemptStore {
     required String input,
     required List<SubmissionAttachment> attachments,
     bool requiresAllAttachments = false,
+    bool enableGroupTts = false,
   }) {
     final existing = _byAccount[accountId];
     if (existing != null && existing.isUnknown) return existing;
@@ -189,6 +194,7 @@ class SubmissionAttemptStore {
             for (final attachment in attachments) attachment.filename,
           ],
         )) {
+      if (!existing.payloadFrozen) existing._enableGroupTts = enableGroupTts;
       return existing;
     }
     final attempt = SubmissionAttempt(
@@ -199,6 +205,7 @@ class SubmissionAttemptStore {
       input: input,
       attachments: attachments,
       requiresAllAttachments: requiresAllAttachments,
+      enableGroupTts: enableGroupTts,
     );
     _byAccount[accountId] = attempt;
     return attempt;

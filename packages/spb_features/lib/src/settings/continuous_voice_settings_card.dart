@@ -84,7 +84,7 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
           value: preferences.handsFreeTtsEnabled,
           onChanged: onHandsFreeTtsEnabledChanged,
           title: const Text('免手对话中自动朗读回复'),
-          subtitle: const Text('仅播放群里已生成的语音回复；没有语音时显示文字。'),
+          subtitle: const Text('开启后，发送时会为目标群开启语音回复，并自动朗读。'),
         ),
         const SizedBox(height: SpbSpacing.sm),
       ],

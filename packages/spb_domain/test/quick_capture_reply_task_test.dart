@@ -77,6 +77,7 @@ class _Api extends ChatApi {
     String input = '',
     List<String> attachments = const [],
     String? clientRequestId,
+    bool enableGroupTts = false,
   }) async {
     requests.add(clientRequestId);
     await enqueue?.call();

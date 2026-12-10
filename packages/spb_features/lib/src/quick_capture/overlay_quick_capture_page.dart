@@ -2701,6 +2701,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             SubmissionAttachment(filename: f.name, path: f.path),
         ],
         requiresAllAttachments: automatic,
+        enableGroupTts: widget.handsFree && _ttsEnabled,
       );
     }
     final requestId = attempt?.requestId;
@@ -3339,7 +3340,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           ],
         ),
         Text(
-          '群未开启语音回复时只显示文字；上面的开关会保存为默认，下次也生效',
+          '开启后，发送时会为目标群开启语音回复。关闭自动播报会保留群设置。',
           style: textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
         ),
         // 只想安静这一轮：不碰保存的偏好，避免一次性需求改写长期配置。

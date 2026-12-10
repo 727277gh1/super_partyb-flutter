@@ -3556,7 +3556,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       onHandsFreeTtsChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeTtsEnabled(enabled),
-      // 免手页始终观察已受理请求的正文；播报偏好只控制页面的出声资格。
+      // 免手页始终观察已受理请求的正文；开启播报时随提交请求启用目标群 TTS。
       createVoiceReply: !handsFree || userId == null || userId.isEmpty
           ? null
           : () {
