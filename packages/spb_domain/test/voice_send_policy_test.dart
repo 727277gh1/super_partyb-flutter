@@ -71,6 +71,61 @@ void main() {
       expect(match.matched, isFalse);
       expect(match.violations, contains(VoiceSendTextViolation.empty));
     });
+
+    test('句首句尾的标点与孤立语气词不影响确认', () {
+      for (final raw in [
+        '嗯发送',
+        '啊，发送',
+        '发送，',
+        '发送啊',
+        '额、确认发送。',
+        '诶 发送 ！',
+        '，发送，',
+        '嗯，啊，发送……',
+        '呃确认',
+        '哦发出去',
+      ]) {
+        final match = matchStrictVoiceSend(raw);
+        expect(match.matched, isTrue, reason: raw);
+      }
+    });
+
+    test('清理只在句首句尾，不放松否定/条件/问句/正文判定', () {
+      final cases = {
+        '嗯不发送': VoiceSendTextViolation.negated,
+        '啊，先别发送': VoiceSendTextViolation.negated,
+        '嗯发送吗': VoiceSendTextViolation.question,
+        '发送啊？': VoiceSendTextViolation.question,
+        '嗯如果我说发送就发送': VoiceSendTextViolation.conditional,
+        '嗯请帮我发送': VoiceSendTextViolation.extraBody,
+        '发送然后关闭窗口': VoiceSendTextViolation.extraBody,
+        '发送啊发送': VoiceSendTextViolation.extraBody,
+      };
+      for (final entry in cases.entries) {
+        final match = matchStrictVoiceSend(entry.key);
+        expect(match.matched, isFalse, reason: entry.key);
+        expect(match.violations, contains(entry.value), reason: entry.key);
+      }
+    });
+
+    test('只有语气词或只有标点不算确认', () {
+      for (final raw in ['嗯', '啊，', '。', '……', '嗯，啊']) {
+        final match = matchStrictVoiceSend(raw);
+        expect(match.matched, isFalse, reason: raw);
+      }
+    });
+
+    test('句中的语气词仍算额外正文（只剥句首句尾）', () {
+      for (final raw in ['发嗯送', '发啊送', '确嗯认']) {
+        final match = matchStrictVoiceSend(raw);
+        expect(match.matched, isFalse, reason: raw);
+        expect(
+          match.violations,
+          contains(VoiceSendTextViolation.extraBody),
+          reason: raw,
+        );
+      }
+    });
   });
 
   group('授权绑定', () {

@@ -69,6 +69,59 @@ const List<String> _questionTokens = ['?', '？', '吗', '呢'];
 
 const String _quoteChars = '"\'“”‘’「」『』';
 
+/// ASR 在嘈杂环境里容易在句首句尾粘上标点或孤立语气词（「嗯发送」「发送，啊」），
+/// 整句闭集比较会因此全部落空。这里只清理**句首句尾**的标点与纯语气词，
+/// 中间正文一个字符都不动，所以「请帮我发送」「发送然后关闭」仍被判额外正文。
+///
+/// 否定/条件/问句/引用仍按**原始整句**判定（见 [matchStrictVoiceSend]），
+/// 不在这条路径上被清理，因此「啊不发送」「嗯发送吗」照旧拒绝。
+const String _boundaryPunctuation = '，、,;；:：~～…·　 ';
+
+/// 纯语气词：本身不承载语义，贴在句首句尾只可能是识别噪声。
+/// **不含「吧」**——它在闭集短语里参与语义（`发送吧`），剥掉会让「发送吧啊」
+/// 退化成另一个合法短语；宁可多拒，不可扩大闭集。也不含「呀/呢」，「呢」是问句标记。
+const List<String> _boundaryFillers = [
+  '嗯',
+  '啊',
+  '呃',
+  '哦',
+  '喔',
+  '噢',
+  '唉',
+  '诶',
+  '欸',
+  '额',
+];
+
+/// 反复剥句首句尾的标点与孤立语气词，直到稳定。
+String _stripBoundaryNoise(String raw) {
+  var text = raw.trim();
+  var changed = true;
+  while (changed) {
+    changed = false;
+    while (text.isNotEmpty && _boundaryPunctuation.contains(text[0])) {
+      text = text.substring(1).trimLeft();
+      changed = true;
+    }
+    while (text.isNotEmpty &&
+        _boundaryPunctuation.contains(text[text.length - 1])) {
+      text = text.substring(0, text.length - 1).trimRight();
+      changed = true;
+    }
+    for (final filler in _boundaryFillers) {
+      if (text.startsWith(filler)) {
+        text = text.substring(filler.length).trimLeft();
+        changed = true;
+      }
+      if (text.endsWith(filler) && text.length > filler.length) {
+        text = text.substring(0, text.length - filler.length).trimRight();
+        changed = true;
+      }
+    }
+  }
+  return text;
+}
+
 /// 只裁剪句末空白与句号/感叹号；**不**裁剪问号（问句不是确认）。
 String _trimSentenceEnd(String raw) {
   var text = raw.trim();
@@ -85,8 +138,9 @@ String _trimSentenceEnd(String raw) {
 
 /// 对 ASR 原始整句做严格发送确认匹配。
 ///
-/// 顺序固定：先整句证据，再句末标点，最后闭集精确比较。任一步失败都返回
-/// [StrictVoiceSendMatch.matched] 为 false，并带上可展示的拒绝类别（不展示正文）。
+/// 顺序固定：先整句证据，再句首句尾噪声与句末标点，最后闭集精确比较。
+/// 任一步失败都返回 [StrictVoiceSendMatch.matched] 为 false，并带上可展示的
+/// 拒绝类别（不展示正文）。
 StrictVoiceSendMatch matchStrictVoiceSend(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) {
@@ -109,7 +163,7 @@ StrictVoiceSendMatch matchStrictVoiceSend(String raw) {
     violations.add(VoiceSendTextViolation.question);
   }
 
-  final candidate = _trimSentenceEnd(trimmed);
+  final candidate = _trimSentenceEnd(_stripBoundaryNoise(trimmed));
   // 「发送发送」「请帮我发送」这类多出正文的输入不属于闭集确认。
   if (!strictVoiceSendPhrases.contains(candidate)) {
     violations.add(VoiceSendTextViolation.extraBody);
