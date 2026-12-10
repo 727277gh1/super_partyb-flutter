@@ -184,8 +184,8 @@ void main() {
     });
   }
 
-  for (final totalFrames in [150, 151]) {
-    test('整段录音 ${totalFrames * 20}ms 按长度选择本地口令或完整转写', () async {
+  for (final totalFrames in [155, 156]) {
+    test('整段录音裁掉尾部静音后按长度选择本地口令或完整转写', () async {
       var probes = 0;
       var actions = 0;
       probe = (_) async {
@@ -205,7 +205,7 @@ void main() {
       ];
       feed(frames);
       await _flush();
-      if (totalFrames == 150) {
+      if (totalFrames == 155) {
         expect(probes, 1);
         expect(actions, 1);
         expect(uploads, isEmpty);
@@ -214,11 +214,33 @@ void main() {
         expect(actions, 0);
         expect(
           uploads.single.bytes.sublist(44),
-          orderedEquals(frames.expand((frame) => frame)),
+          orderedEquals(frames.take(totalFrames - 5).expand((frame) => frame)),
         );
       }
     });
   }
+
+  test('短句有声帧不足 10 帧也会静音收句，且只保留 200ms 尾部上下文', () async {
+    await controller.startContinuousListening();
+    final utterance = speech(10);
+    feed(utterance);
+    expect(controller.phase, VoiceActivationPhase.recording);
+
+    // 首 5 帧在起句检测期间进入 pre-roll，第 6～10 帧在 recording 阶段；
+    // recording 阶段只有 5 帧，仍不足旧的 10 帧收句门槛，但不能等到硬上限才结束。
+    feed(List.generate(15, (_) => _silence()));
+    await _flush();
+
+    expect(controller.phase, VoiceActivationPhase.review);
+    expect(uploads, hasLength(1));
+    expect(
+      uploads.single.bytes.sublist(44),
+      orderedEquals([
+        ...utterance.expand((frame) => frame),
+        ...List.generate(10 * 640, (_) => 0),
+      ]),
+    );
+  });
 
   test('连续录音以有声周期判停：持续宽带噪声不能续命', () async {
     await controller.startContinuousListening();
@@ -240,8 +262,8 @@ void main() {
     expect(controller.phase, VoiceActivationPhase.review);
     expect(uploads, hasLength(1));
     expect(controller.transcript, '第一句');
-    // VAD 仅影响端点计数，噪声帧仍完整保留在交给 ASR 的音频中。
-    expect((uploads.single.bytes.length - 44) ~/ 640, 35);
+    // 上传前裁掉末尾非语音帧，只保留 200 ms 上下文。
+    expect((uploads.single.bytes.length - 44) ~/ 640, 30);
   });
 
   test('连续听写忽略宽带噪声和间歇敲击，同一设备随后仍能收句', () async {

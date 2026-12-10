@@ -1126,8 +1126,10 @@ class VoiceActivationController extends ChangeNotifier {
     final silenceLimit = _continuous ? continuousConfig.silenceFrames : 60;
     final maxLimit = _continuous ? continuousConfig.maxFrames : 3000;
     final noSpeechLimit = _continuous ? continuousConfig.noSpeechFrames : 400;
-    if ((_speechFrames >= 10 && _silence >= silenceLimit) ||
-        _frames >= maxLimit) {
+    // 连续模式进入录音前已检测到起句；不要求收句阶段再额外凑满 200 ms，
+    // 短口令后静音满阈值就应结束。finishRecording 仍保留最短语音保护。
+    final hasSpeech = _continuous || _speechFrames >= 10;
+    if ((hasSpeech && _silence >= silenceLimit) || _frames >= maxLimit) {
       unawaited(finishRecording());
     } else if (noSpeechLimit > 0 &&
         _speechFrames < 10 &&
@@ -1456,7 +1458,17 @@ class VoiceActivationController extends ChangeNotifier {
       );
       return;
     }
-    final pcm = _command.takeBytes();
+    var pcm = _command.takeBytes();
+    // 保留 200 ms 尾部上下文，移除长静音/非语音尾巴，减少 ASR 杂字并让短口令
+    // 尽量留在本地识别的 3 秒预算内。_silence 是连续末尾非语音帧数。
+    const tailContextFrames = 10;
+    const frameBytes = WakeWordMfcc.frameSamples * 2;
+    final trimFrames = _silence > tailContextFrames
+        ? _silence - tailContextFrames
+        : 0;
+    if (trimFrames > 0) {
+      pcm = Uint8List.sublistView(pcm, 0, pcm.length - trimFrames * frameBytes);
+    }
     _lastQuality = _measureQuality(pcm);
     // 收句后立即丢弃缓冲：转写期间的插件音频不能成为下一句的 pre-roll。
     _preRoll.clear();
