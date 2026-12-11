@@ -92,15 +92,32 @@ class _Player extends MediaPlayback {
 
   @override
   bool get supportsPlaylist => journey.playlist;
+  final _paths = <String>[];
   @override
-  Future<void> openPlaylist(List<String> paths) => open(paths.first);
+  int playlistIndex = 0;
   @override
-  Future<void> appendToPlaylist(String path) async {
-    if (journey.appendFails) throw StateError('append failed');
+  Future<void> openPlaylist(List<String> paths) {
+    _paths
+      ..clear()
+      ..addAll(paths);
+    playlistIndex = 0;
+    return open(paths.first);
   }
 
   @override
-  Future<void> play() => open(opened.last);
+  Future<void> appendToPlaylist(String path) async {
+    if (journey.appendFails) throw StateError('append failed');
+    _paths.add(path);
+  }
+
+  @override
+  Future<void> jump(int index) async {
+    playlistIndex = index;
+  }
+
+  @override
+  Future<void> play() =>
+      open(_paths.isEmpty ? opened.last : _paths[playlistIndex]);
   @override
   Future<void> pause() => journey.media.deactivate(this, () async {
     playing = false;
@@ -159,15 +176,23 @@ class _Reply extends QuickCaptureVoiceReply {
   final result = Completer<QuickCaptureVoiceReplyResult>();
   int runs = 0;
   void Function(String)? deliverText;
+  void Function(String)? deliverDelta;
+  void Function(List<AgentFileItem>)? deliverAudio;
+  void Function(List<AgentFileItem>)? deliverNarration;
   @override
   Future<QuickCaptureVoiceReplyResult> run({
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
     void Function(String)? onReplyText,
+    void Function(String)? onReplyDelta,
+    void Function(List<AgentFileItem> prefix)? onNarration,
     void Function(List<AgentFileItem> prefix)? onAudio,
   }) {
     deliverText = onReplyText;
+    deliverDelta = onReplyDelta;
+    deliverAudio = onAudio;
+    deliverNarration = onNarration;
     runs++;
     return result.future;
   }
@@ -355,6 +380,76 @@ class _Journey {
 }
 
 void main() {
+  for (final playlist in [false, true]) {
+    testWidgets('正文与思考/回复音频逐步到达，段间等待不恢复麦克风（playlist=$playlist）', (
+      tester,
+    ) async {
+      final j = _Journey(tester)..playlist = playlist;
+      await j.mount();
+      await j.send();
+      final narration = AgentFileItem(
+        id: 'n1',
+        createdAt: DateTime.utc(2026),
+        relativePath: 'reports/tts/t/narration_t_1.mp3',
+        fileName: 'narration_t_1.mp3',
+        displayName: '思考填充语',
+        action: 'created',
+        ufsFileId: 'n1',
+        ttsKind: TtsStreamKind.narration,
+      );
+      j.reply.deliverNarration!([narration]);
+      await j.pump();
+      final p = j.players.single;
+      expect(p.opened, ['narration_t_1.mp3'], reason: '正文尚未到达也能播放思考播报');
+      j.reply.deliverDelta!('先到的正文');
+      await j.pump();
+      expect(find.text('先到的正文'), findsOneWidget);
+      p.finish();
+      await j.pump();
+      expect(j.source.active, isFalse, reason: '思考语音结束仍在生成，不能开麦');
+      expect(j.source.starts, 1);
+      j.reply.deliverAudio!([_audio(1)]);
+      j.reply.deliverDelta!('先到的正文，继续生成');
+      await j.pump();
+      expect(p.opened, ['narration_t_1.mp3', 'speech_t_1.mp3']);
+      expect(p.playing, isTrue);
+      p.finish();
+      await j.pump();
+      expect(j.source.active, isFalse, reason: '首段回复播完，继续等后续分段');
+      j.reply.deliverAudio!([_audio(1), _audio(2)]);
+      await j.pump();
+      expect(p.opened.last, 'speech_t_2.mp3');
+      p.finish();
+      await j.pump();
+      expect(j.source.active, isFalse);
+      await j.respond();
+      expect(j.source.active, isTrue, reason: '最终结果已到、队列已播完才续听');
+      expect(j.source.starts, 2);
+      expect(j.enqueues, 1);
+      // 重播只读正式回复，不把思考填充语再次播给用户。
+      await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
+      await j.pump();
+      expect(j.players.last.opened, ['speech_t_1.mp3']);
+      await j.close();
+    });
+  }
+
+  testWidgets('静音回复增量可阅读，完整正文到达后才恢复收音', (tester) async {
+    final j = _Journey(tester)..autoPlay = false;
+    await j.mount();
+    await j.send();
+    j.reply.deliverDelta!('生成中的正文');
+    await j.pump();
+    expect(find.text('生成中的正文'), findsOneWidget);
+    expect(j.source.active, isFalse);
+    j.reply.deliverText!('完整正文');
+    await j.pump();
+    expect(j.source.active, isTrue);
+    expect(j.players, isEmpty);
+    await j.respond(audio: false);
+    await j.close();
+  });
+
   testWidgets('发送→等待→两段播放→仅续听一次→语音重播→再次续听，草稿不变', (tester) async {
     final j = _Journey(tester);
     await j.mount();

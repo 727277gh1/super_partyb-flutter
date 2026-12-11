@@ -57,12 +57,20 @@ class AgentMediaPreview extends StatefulWidget {
     this.beforePlayback,
     this.onPlaybackEnded,
     this.compactAudio = false,
+    this.awaitingAudio = false,
+    this.orderedTts = false,
   });
   final AgentFileItem file;
   final LoadAgentMedia load;
   final MediaPlaybackFactory createPlayer;
   final List<AgentFileItem> siblings;
   final Stream<List<AgentFileItem>>? siblingUpdates;
+
+  /// 服务端仍可能追加音频，当前队列耗尽时等待，不通知整轮完成。
+  final bool awaitingAudio;
+
+  /// 免手页串联思考播报与正文，按宿主给定的顺序播放。
+  final bool orderedTts;
 
   /// 可选宿主的明确重播入口，普通预览不注入。
   final AgentMediaPreviewController? controller;
@@ -132,7 +140,11 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
         : lifecycle != AppLifecycleState.hidden &&
               lifecycle != AppLifecycleState.paused &&
               lifecycle != AppLifecycleState.detached;
-    _queue = mediaPlaybackQueue(widget.file, widget.siblings);
+    _queue = mediaPlaybackQueue(
+      widget.file,
+      widget.siblings,
+      orderedTts: widget.orderedTts,
+    );
     try {
       _player = widget.createPlayer()..addListener(_changed);
       // 只有 TTS 分段队列值得用播放列表：单段预览与视频保持原有单文件打开。
@@ -153,6 +165,13 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   @override
   void didUpdateWidget(covariant AgentMediaPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.awaitingAudio &&
+        !widget.awaitingAudio &&
+        _player?.completed == true &&
+        _autoAdvance) {
+      _completionHandled = false;
+      scheduleMicrotask(_changed);
+    }
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.removeListener(_replay);
       oldWidget.controller?._stop = null;
@@ -199,7 +218,11 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   void _updateQueue(List<AgentFileItem> files) {
     if (!mounted) return;
     final current = _file;
-    final updated = mediaPlaybackQueue(widget.file, files);
+    final updated = mediaPlaybackQueue(
+      widget.file,
+      files,
+      orderedTts: widget.orderedTts,
+    );
     final index = updated.indexWhere((f) => f.id == current.id);
     if (index < 0) return;
     setState(() {
@@ -396,6 +419,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       return;
     }
     final complete = _appended == _queue.length && _error == null;
+    if (complete && widget.awaitingAudio) return;
     if (!complete) {
       setState(() => _error ??= '后续语音加载或播放失败，请重试');
     }
@@ -460,7 +484,10 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
         unawaited(_open(_index + 1));
         return;
       }
-      if (_index + 1 == _queue.length && _autoAdvance && _canPlay) {
+      if (_index + 1 == _queue.length &&
+          _autoAdvance &&
+          _canPlay &&
+          !widget.awaitingAudio) {
         unawaited(_end(AgentMediaPlaybackEnd.completed, _epoch));
       }
     }

@@ -675,7 +675,7 @@ void main() {
     });
   }
 
-  test('组合回复在正文到 TTS 边界被取消，不启动新的 TTS 读取', () async {
+  test('组合回复正文完成时取消，停止已经并行启动的 TTS', () async {
     final api = _ReplyApi()..replyEvents();
     final reply = QuickCaptureVoiceReply(
       api: api,
@@ -694,7 +694,7 @@ void main() {
     expect(result.text, '回答正文');
     expect(result.audio, isEmpty);
     expect(result.ttsStatus, QuickCaptureTtsStatus.cancelled);
-    expect(api.groupReads, 0);
+    expect(api.groupReads, 1);
     expect(api.enqueues, 0);
   });
 
@@ -713,8 +713,14 @@ void main() {
       ensureConnected: () async {},
     );
     addTearDown(reply.dispose);
-    final pending = reply.run(input: '问题', clientRequestId: 'client');
+    final textReady = Completer<void>();
+    final pending = reply.run(
+      input: '问题',
+      clientRequestId: 'client',
+      onReplyText: (_) => textReady.complete(),
+    );
     await entered.future;
+    await textReady.future;
     reply.cancel();
     final result = await pending.timeout(const Duration(seconds: 1));
     expect(result.text, '回答正文');

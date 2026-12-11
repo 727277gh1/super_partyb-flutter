@@ -104,6 +104,8 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
     required String clientRequestId,
     void Function(String)? onProgress,
     void Function(String)? onReplyText,
+    void Function(String)? onReplyDelta,
+    void Function(List<AgentFileItem> prefix)? onNarration,
     void Function(List<AgentFileItem> prefix)? onAudio,
   }) async {
     runs++;

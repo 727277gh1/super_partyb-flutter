@@ -599,6 +599,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void _settleSilentReplyIfReady() {
     if (_handsFreeStage == _HandsFreeStage.waiting &&
         !_voiceReplyAutoPlay &&
+        _voiceReplyTextComplete &&
         _voiceReplyText.isNotEmpty) {
       unawaited(
         _settleReplyRound(
@@ -677,6 +678,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   ) {
     if (!_replyRoundCurrent(round, account, activity)) return;
     if (end == AgentMediaPlaybackEnd.completed) {
+      if (_selectedReply == null && _voiceReplyLoading) return;
       unawaited(
         _settleReplyRound(round, account, activity, playbackCompleted: true),
       );
@@ -692,6 +694,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   final _voiceReplyPlayerControl = AgentMediaPreviewController();
   int _voiceReplyPlaybackEpoch = 0;
   List<AgentFileItem> _voiceReplyAudio = const [];
+  List<AgentFileItem> _voiceReplyPlaybackAudio = const [];
+  bool _voiceReplyTextComplete = false;
 
   /// 本轮 TTS 分段增量：首段挂载播放器后，晚到分段经此追加进播放队列。
   /// 播放器按 turnId 过滤，跨轮旧列表不会混入。
@@ -919,6 +923,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _voiceReplyManualPlay = false;
     _voiceReplyPlaybackEpoch++;
     _voiceReplyAudio = const [];
+    _voiceReplyPlaybackAudio = const [];
+    _voiceReplyTextComplete = false;
     _voiceReplyHint = null;
   }
 
@@ -2998,6 +3004,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReply = reply;
       _voiceReplyAccountId = account;
       _voiceReplyText = '';
+      _voiceReplyTextComplete = false;
+      _voiceReplyPlaybackAudio = const [];
       _voiceReplyTtsStatus = null;
       _voiceReplyAutoPlay = _ttsEnabled;
       _voiceReplyManualPlay = false;
@@ -3008,6 +3016,43 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyLoading = true;
       _voiceReplyHint = '已发送，等待回复正文…';
     });
+    void updateText(String text, {required bool complete}) {
+      if (!current(reply)) return;
+      armWatchdog();
+      final first = _voiceReplyText.isEmpty;
+      setState(() {
+        _voiceReplyText = text;
+        _voiceReplyTextComplete = complete;
+      });
+      if (text.trim().isEmpty) return;
+      _recordReply(
+        accountId: account,
+        requestId: requestId,
+        input: input,
+        text: text,
+        audio: _voiceReplyAudio,
+      );
+      if (first) {
+        _handsFreeCue(_HandsFreeCue.replyArrived);
+        _revealReplyText();
+      }
+      if (complete) _settleSilentReplyIfReady();
+    }
+
+    void appendAudio(List<AgentFileItem> prefix, {bool narration = false}) {
+      if (!current(reply) || prefix.isEmpty) return;
+      // 正文语音已开始后，不再插入迟到的思考填充语。
+      if (narration && _voiceReplyAudio.isNotEmpty) return;
+      armWatchdog();
+      final known = _voiceReplyPlaybackAudio.map((file) => file.id).toSet();
+      final fresh = prefix.where((file) => known.add(file.id)).toList();
+      setState(() {
+        if (!narration) _voiceReplyAudio = prefix;
+        _voiceReplyPlaybackAudio = [..._voiceReplyPlaybackAudio, ...fresh];
+      });
+      _voiceReplyAudioUpdates.add(_voiceReplyPlaybackAudio);
+    }
+
     _logHandsFree('等待回复', {'audio': _voiceReplyAudio.length});
     unawaited(() async {
       armWatchdog();
@@ -3015,35 +3060,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         final result = await reply.run(
           input: input,
           clientRequestId: requestId,
-          onReplyText: (text) {
-            if (!current(reply)) return;
-            armWatchdog();
-            final first = _voiceReplyText.isEmpty;
-            setState(() => _voiceReplyText = text);
-            // 回答到达是免手场景最需要知道的时刻，除正文外至少给一记触觉。
-            if (first && text.trim().isNotEmpty) {
-              // 用户可能在 TTS 返回前发出追问，先保留本轮正文。
-              _recordReply(
-                accountId: account,
-                requestId: requestId,
-                input: input,
-                text: text,
-                audio: const [],
-              );
-              _handsFreeCue(_HandsFreeCue.replyArrived);
-              _revealReplyText();
-              _settleSilentReplyIfReady();
-            }
-          },
-          onAudio: (prefix) {
-            if (!current(reply) || prefix.isEmpty) return;
-            _cancelReplyWatchdog();
-            final first = _voiceReplyAudio.isEmpty;
-            setState(() => _voiceReplyAudio = prefix);
-            _logHandsFree('首段语音', {'audio': prefix.length});
-            // 首段靠 setState 挂载播放器；之后的前缀经增量流追加，不重建播放器。
-            if (!first) _voiceReplyAudioUpdates.add(prefix);
-          },
+          onReplyDelta: (text) => updateText(text, complete: false),
+          onReplyText: (text) => updateText(text, complete: true),
+          onNarration: (prefix) => appendAudio(prefix, narration: true),
+          onAudio: appendAudio,
           onProgress: (status) {
             if (!current(reply)) return;
             armWatchdog();
@@ -3055,16 +3075,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         final firstText = _voiceReplyText.isEmpty;
         // 超时/部分结果可能不带音频；已开播的前缀不能被清空。
         final keepPrefix = result.audio.length < _voiceReplyAudio.length;
+        if (!keepPrefix && result.audio.isNotEmpty) appendAudio(result.audio);
         setState(() {
           _voiceReplyLoading = false;
+          _voiceReplyTextComplete = true;
           _voiceReplyText = result.text;
           if (!keepPrefix) _voiceReplyAudio = result.audio;
           _voiceReplyTtsStatus = result.ttsStatus;
           _voiceReplyHint = _ttsResultHint(result.ttsStatus);
         });
-        if (!keepPrefix && result.audio.isNotEmpty) {
-          _voiceReplyAudioUpdates.add(result.audio);
-        }
+        _voiceReplyAudioUpdates.add(_voiceReplyPlaybackAudio);
         _logHandsFree('回复完成', {
           'tts': result.ttsStatus.name,
           'audio': result.audio.length,
@@ -3085,7 +3105,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           _revealReplyText();
         }
         if (!_voiceReplyAutoPlay ||
-            _voiceReplyAudio.isEmpty ||
+            _voiceReplyPlaybackAudio.isEmpty ||
             widget.loadVoiceReplyMedia == null ||
             widget.createVoiceReplyPlayer == null) {
           unawaited(_settleReplyRound(round, account, activityEpoch));
@@ -3165,6 +3185,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       return;
     }
     final alreadyPlaying = _voiceReplyAutoPlay || _voiceReplyManualPlay;
+    final replaceNarration =
+        _selectedReply == null &&
+        _voiceReplyPlaybackAudio.any(
+          (file) => file.ttsKind == TtsStreamKind.narration,
+        );
     final round = ++_handsFreeRound;
     final activity = _pageActivityEpoch;
     _handsFreeLeaseRevision = widget.voiceActivation?.leaseLossRevision ?? 0;
@@ -3186,11 +3211,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     }
     if (!await _prepareReplyPlayback(round, account, activity)) return;
     setState(() {
+      if (replaceNarration) {
+        _voiceReplyPlaybackAudio = _voiceReplyAudio;
+        _voiceReplyPlaybackEpoch++;
+      }
       _voiceReplyManualPlay = true;
       _voiceReplyHint = '从第一段重播最近回复；不会重新发送或合成';
     });
     // 首次挂载本来就从第 1 段打开；已有队列则显式回首段并 seek(0)。
-    if (alreadyPlaying) {
+    if (alreadyPlaying && !replaceNarration) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_replyRoundCurrent(round, account, activity)) {
           _voiceReplyPlayerControl.replay();
@@ -3252,7 +3281,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 播放器，最后才是自动播报偏好。不要把设置项放在回答前面：它属于设置页，
   /// 也可以在这里临时调，但不应占据首个视觉位置（§6.125 §11.14）。
   Widget _buildReplyPlayer() {
-    final audio = _displayedReplyAudio;
+    final audio = _selectedReply?.audio ?? _voiceReplyPlaybackAudio;
     final load = widget.loadVoiceReplyMedia;
     final createPlayer = widget.createVoiceReplyPlayer;
     final activityEpoch = _pageActivityEpoch;
@@ -3274,6 +3303,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         key: const ValueKey('hands-free-voice-reply-player'),
         file: audio.first,
         siblings: audio,
+        awaitingAudio: _selectedReply == null && _voiceReplyLoading,
+        orderedTts: _selectedReply == null,
         siblingUpdates: _selectedReply == null
             ? _voiceReplyAudioUpdates.stream
             : null,
@@ -3314,19 +3345,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               ),
               if (playing) const Text('当前播报的回复'),
               _buildReplyPlayer(),
-              const SizedBox(height: SpbSpacing.sm),
-              SelectableText(
-                _displayedReplyText,
-                key: const ValueKey('hands-free-reply-text'),
-                style: theme.textTheme.headlineSmall?.copyWith(height: 1.5),
-              ),
-              Semantics(
-                key: const ValueKey('hands-free-reply-announce'),
-                container: true,
-                liveRegion: true,
-                label: '回复已到达，正文可点选阅读',
-                child: const SizedBox.shrink(),
-              ),
+              if (_displayedReplyText.isNotEmpty) ...[
+                const SizedBox(height: SpbSpacing.sm),
+                SelectableText(
+                  _displayedReplyText,
+                  key: const ValueKey('hands-free-reply-text'),
+                  style: theme.textTheme.headlineSmall?.copyWith(height: 1.5),
+                ),
+                Semantics(
+                  key: const ValueKey('hands-free-reply-announce'),
+                  container: true,
+                  liveRegion: true,
+                  label: '回复已到达，正文可点选阅读',
+                  child: const SizedBox.shrink(),
+                ),
+              ],
             ],
           ),
         ),
@@ -4310,7 +4343,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                     ],
                   ),
                   const SizedBox(height: SpbSpacing.md),
-                  if (_displayedReplyText.isNotEmpty) ...[
+                  if (_displayedReplyText.isNotEmpty ||
+                      (_selectedReply == null &&
+                          _voiceReplyPlaybackAudio.isNotEmpty)) ...[
                     _buildReplyDocument(),
                     const SizedBox(height: SpbSpacing.md),
                   ],

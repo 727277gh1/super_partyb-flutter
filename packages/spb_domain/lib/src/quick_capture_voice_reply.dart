@@ -25,7 +25,7 @@ class QuickCaptureVoiceReplyResult {
   final QuickCaptureTtsStatus ttsStatus;
 }
 
-/// 先等回复正文落库，再等同一轮的 TTS 语音产物。
+/// 同一请求的正文、思考播报和回复音频并行等待。
 ///
 /// ## 为什么复用 [QuickCaptureReplyTask]
 ///
@@ -68,6 +68,10 @@ class QuickCaptureVoiceReply {
     void Function(String)? onProgress,
     void Function(String)? onReplyText,
 
+    /// 生成过程中的累计正文；最终正文仍由 onReplyText 交付。
+    void Function(String)? onReplyDelta,
+    void Function(List<AgentFileItem> prefix)? onNarration,
+
     /// 可连续播放的 TTS 前缀变长时调用（从第 1 段起无缺口）；最终结果仍以返回值为准。
     void Function(List<AgentFileItem> prefix)? onAudio,
   }) async {
@@ -84,11 +88,39 @@ class QuickCaptureVoiceReply {
       pollInterval: replyPollInterval,
       timeout: replyTimeout,
     );
+    final textCompleted = Completer<void>();
+    Future<QuickCaptureTtsResult>? audioResult;
+    void startAudio(String groupId, String turnId) {
+      if (_disposed || _cancelled || audioResult != null) return;
+      final tts = _tts = QuickCaptureTtsTask(
+        api: api,
+        userId: userId,
+        groupId: groupId,
+        turnId: turnId,
+        frames: frames,
+        pollInterval: ttsPollInterval,
+        timeout: ttsTimeout,
+      );
+      audioResult = tts.runResult(
+        replyCompleted: textCompleted.future,
+        onAudio: (prefix) {
+          if (!_disposed && !_cancelled) onAudio?.call(prefix);
+        },
+        onNarration: (prefix) {
+          if (!_disposed && !_cancelled) onNarration?.call(prefix);
+        },
+      );
+    }
+
     try {
       final text = await reply.watch(
         input: input,
         clientRequestId: clientRequestId,
         onProgress: onProgress,
+        onReplyText: (text) {
+          if (!_disposed && !_cancelled) onReplyDelta?.call(text);
+        },
+        onTurn: startAudio,
       );
       // 正文一旦完整落库就交付，不能等 TTS 超时才允许阅读。
       if (!_disposed && !_cancelled) onReplyText?.call(text);
@@ -101,6 +133,7 @@ class QuickCaptureVoiceReply {
           ttsStatus: QuickCaptureTtsStatus.cancelled,
         );
       }
+      textCompleted.complete();
       onProgress?.call('正在等待语音回复…');
       // 进度回调也可能同步取消，不能在取消后才创建新的等待器。
       if (_disposed || _cancelled) {
@@ -110,22 +143,7 @@ class QuickCaptureVoiceReply {
           ttsStatus: QuickCaptureTtsStatus.cancelled,
         );
       }
-      final tts = _tts = QuickCaptureTtsTask(
-        api: api,
-        userId: userId,
-        groupId: groupId,
-        turnId: turnId,
-        pollInterval: ttsPollInterval,
-        timeout: ttsTimeout,
-      );
-      final result = await tts.runResult(
-        onAudio: onAudio == null
-            ? null
-            : (prefix) {
-                if (_disposed || _cancelled) return;
-                onAudio(prefix);
-              },
-      );
+      final result = await audioResult!;
       if (_disposed || _cancelled) {
         return QuickCaptureVoiceReplyResult(
           text: text,
@@ -141,6 +159,8 @@ class QuickCaptureVoiceReply {
     } on SpbError {
       rethrow;
     } finally {
+      if (!textCompleted.isCompleted) textCompleted.complete();
+      _tts?.cancel();
       _running = false;
     }
   }

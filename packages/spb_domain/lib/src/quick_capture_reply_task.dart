@@ -10,7 +10,7 @@ import 'conversation_item.dart';
 import 'event_reducer.dart';
 
 /// 无归属投递后只等待本次请求的回答，不改变主对话控制器的聚焦目标。
-/// SSE 负责加速发现，持久化轮次和完整分页负责断线补齐及最终正文。
+/// SSE 实时交付正文预览，持久化轮次和完整分页负责断线补齐及最终正文。
 class QuickCaptureReplyTask {
   QuickCaptureReplyTask({
     required this.api,
@@ -46,6 +46,12 @@ class QuickCaptureReplyTask {
   static const executingStatus = '正在执行工具…';
   String? _activity;
   void Function(String)? _onProgress;
+  void Function(String)? _onReplyText;
+  void Function(String groupId, String turnId)? _onTurn;
+  final _liveEvents = <ChatEvent>[];
+  final _liveIds = <String>{};
+  String _lastPreview = '';
+  Timer? _previewTimer;
 
   bool get busy => _result != null;
   String get _expectedRequestId => 'mq-$userId:$_clientRequestId';
@@ -75,6 +81,10 @@ class QuickCaptureReplyTask {
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
+
+    /// 累计正文预览；最终完成仍以返回的 Future 为准。
+    void Function(String)? onReplyText,
+    void Function(String groupId, String turnId)? onTurn,
   }) {
     if (_disposed || busy) {
       return Future.error(const ValidationError('已有生成任务，请等待或停止等待'));
@@ -86,6 +96,9 @@ class QuickCaptureReplyTask {
       return Future.error(const ValidationError('缺少已投递请求的幂等键'));
     }
     final result = _begin(text, id, onProgress);
+    _onReplyText = onReplyText;
+    _onTurn = onTurn;
+    unawaited(ensureConnected().catchError((Object _) {}));
     _accepted = true;
     _onProgress?.call('已提交，正在等待回复…');
     _scheduleCheck(_epoch, immediate: true);
@@ -108,6 +121,11 @@ class QuickCaptureReplyTask {
     _checking = false;
     _accepted = false;
     _activity = null;
+    _onReplyText = null;
+    _onTurn = null;
+    _liveEvents.clear();
+    _liveIds.clear();
+    _lastPreview = '';
     _onProgress = onProgress;
     final result = _result = Completer<String>();
     final epoch = ++_epoch;
@@ -152,17 +170,25 @@ class QuickCaptureReplyTask {
           event.payload?['request_id'] == _expectedRequestId &&
           event.turnId.isNotEmpty &&
           event.groupId.isNotEmpty) {
-        _turnId = event.turnId;
-        _groupId = event.groupId;
+        _bindTurn(event.groupId, event.turnId);
       }
+      if (!_active(epoch)) return;
       if (event.turnId == _turnId && event.groupId == _groupId) {
+        if (event.transient || _liveIds.add(event.eventId)) {
+          _appendLive(event);
+          // 与 group 页共用归约器；节流避免每个 token 都重建页面。
+          _previewTimer ??= Timer(const Duration(milliseconds: 50), () {
+            _previewTimer = null;
+            if (_active(epoch)) _publishPreview(_liveEvents);
+          });
+        }
         final activity = switch (event.eventType) {
           EventTypes.toolCall => executingStatus,
           EventTypes.toolResult || EventTypes.thought => thinkingStatus,
           EventTypes.message => '正在生成回复…',
           _ => null,
         };
-        // 不向页面转发思考、工具参数或结果；流式增量只在阶段切换时通知。
+        // 思考、工具参数和结果只更新状态；正文由共用归约器处理增量与快照。
         if (activity != null && activity != _activity) {
           _activity = activity;
           _onProgress?.call(activity);
@@ -183,6 +209,55 @@ class QuickCaptureReplyTask {
     } on TypeError {
       // 不猜测未知载荷的归属。
     }
+  }
+
+  void _appendLive(ChatEvent event) {
+    final last = _liveEvents.lastOrNull;
+    final payload = event.payload;
+    final previous = last?.payload;
+    if (event.isIncremental &&
+        last != null &&
+        last.isIncremental &&
+        last.eventType == event.eventType &&
+        last.sessionId == event.sessionId &&
+        last.agentId == event.agentId &&
+        payload?.length == 1 &&
+        previous?.length == 1 &&
+        payload!.keys.single == previous!.keys.single &&
+        const {'text', 'content', 'message'}.contains(payload.keys.single) &&
+        payload.values.single is String &&
+        previous.values.single is String) {
+      final key = payload.keys.single;
+      _liveEvents[_liveEvents.length - 1] = ChatEvent.fromJson({
+        ...last.toJson(),
+        'payload': {key: '${previous[key]}${payload[key]}'},
+      });
+    } else {
+      _liveEvents.add(event);
+    }
+  }
+
+  void _bindTurn(String groupId, String turnId) {
+    if (_turnId == turnId && _groupId == groupId) return;
+    // 只允许原请求认领一次，迟到帧不能重新绑定。
+    if (_turnId != null) return;
+    _turnId = turnId;
+    _groupId = groupId;
+    _onTurn?.call(groupId, turnId);
+  }
+
+  String _replyText(Iterable<ChatEvent> events) =>
+      EventReducer.reduce(events).items
+          .whereType<AssistantMessageItem>()
+          .map((item) => item.text)
+          .where((text) => text.trim().isNotEmpty)
+          .join('\n\n');
+
+  void _publishPreview(Iterable<ChatEvent> events) {
+    final text = _replyText(events);
+    if (text.trim().isEmpty || text == _lastPreview) return;
+    _lastPreview = text;
+    _onReplyText?.call(text);
   }
 
   void _scheduleCheck(int epoch, {bool immediate = false}) {
@@ -207,8 +282,7 @@ class QuickCaptureReplyTask {
           final turn = await api.getTurn(candidate.turnId);
           if (!_active(epoch)) return;
           if (turn.userId == userId && turn.requestId == _expectedRequestId) {
-            _turnId = turn.id;
-            _groupId = turn.groupId;
+            _bindTurn(turn.groupId, turn.id);
             break;
           }
           _checkedTurns.add(candidate.turnId);
@@ -239,7 +313,6 @@ class QuickCaptureReplyTask {
       }
       if (!turn.isCompleted) {
         _onProgress?.call(_activity ?? '正在生成回复…');
-        return;
       }
       final events = <ChatEvent>[];
       final seenCursors = <String>{};
@@ -277,6 +350,7 @@ class QuickCaptureReplyTask {
         }
       }
       if (!complete) {
+        if (!turn.isCompleted) return;
         _fail('无法读取完整回复，请在主窗口查看');
         return;
       }
@@ -285,16 +359,18 @@ class QuickCaptureReplyTask {
         _fail('任务产生错误，请在主窗口查看');
         return;
       }
-      // completed 元数据可能先于末尾事件可见；等 done 落库后再交付。
-      if (!events.any((event) => event.eventType == EventTypes.done)) return;
       final unique = {
         for (final event in events) event.eventId: event,
       }.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
-      final text = EventReducer.reduce(unique).items
-          .whereType<AssistantMessageItem>()
-          .map((item) => item.text)
-          .where((text) => text.trim().isNotEmpty)
-          .join('\n\n');
+      // 无实时正文时也显示落库的中间段；有增量时不让较旧的轮询覆盖它。
+      if (!_liveEvents.any((event) => event.eventType == EventTypes.message) &&
+          !turn.isCompleted) {
+        _publishPreview(unique);
+      }
+      if (!_active(epoch) || !turn.isCompleted) return;
+      // completed 元数据可能先于末尾事件可见；等 done 落库后再最终交付。
+      if (!events.any((event) => event.eventType == EventTypes.done)) return;
+      final text = _replyText(unique);
       if (text.trim().isEmpty) {
         _fail('任务已完成，但没有可填入的回答正文');
       } else {
@@ -325,6 +401,12 @@ class QuickCaptureReplyTask {
     unawaited(_subscription?.cancel());
     _subscription = null;
     _onProgress = null;
+    _onReplyText = null;
+    _onTurn = null;
+    _previewTimer?.cancel();
+    _previewTimer = null;
+    _liveEvents.clear();
+    _liveIds.clear();
     if (result == null) return;
     if (error != null) {
       result.completeError(error);

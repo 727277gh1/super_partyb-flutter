@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_core/spb_core.dart';
@@ -44,6 +45,7 @@ class QuickCaptureTtsTask {
     required this.userId,
     required this.groupId,
     required this.turnId,
+    this.frames = const Stream.empty(),
     this.pollInterval = const Duration(seconds: 2),
     this.timeout = const Duration(seconds: 60),
   }) {
@@ -59,6 +61,7 @@ class QuickCaptureTtsTask {
   final String userId;
   final String groupId;
   final String turnId;
+  final Stream<SseFrame> frames;
   final Duration pollInterval;
   final Duration timeout;
   _TtsWait? _wait;
@@ -72,15 +75,53 @@ class QuickCaptureTtsTask {
   /// 便于页面先播首段；最终完整性仍以返回值为准。
   Future<QuickCaptureTtsResult> runResult({
     void Function(List<AgentFileItem> prefix)? onAudio,
+    void Function(List<AgentFileItem> prefix)? onNarration,
+    Future<void>? replyCompleted,
   }) async {
     if (running) {
       return const QuickCaptureTtsResult(
         status: QuickCaptureTtsStatus.unavailable,
       );
     }
-    final wait = _wait = _TtsWait(timeout);
+    final wait = _wait = _TtsWait(replyCompleted == null ? timeout : null);
+    var textComplete = replyCompleted == null;
+    // 正文生成受 replyTimeout 约束；TTS 尾部等待预算从正文完成时才开始。
+    unawaited(
+      replyCompleted?.then((_) {
+        textComplete = true;
+        wait.arm(timeout);
+        wait.wake();
+      }),
+    );
+    final live = <String, ChatEvent>{};
+    void Function()? publishLive;
+    final subscription = frames.listen((frame) {
+      if (frame.isComment || frame.data.isEmpty) return;
+      try {
+        final json = jsonDecode(frame.data);
+        if (json is! Map<String, dynamic>) return;
+        final event = ChatEvent.fromJson(json);
+        if (event.userId != userId ||
+            event.groupId != groupId ||
+            event.transient ||
+            event.eventId.isEmpty) {
+          return;
+        }
+        if (event.agentFileAction != null ||
+            (event.turnId == turnId && event.isTtsEvent)) {
+          live[event.eventId] = event;
+          publishLive?.call();
+          wait.wake();
+        }
+      } on FormatException {
+        // SSE 控制帧不属于 ChatEvent。
+      } on TypeError {
+        // 未知载荷不参与播放。
+      }
+    });
     _TtsSnapshot? snapshot;
-    var notified = 0;
+    var notified = '';
+    var narrated = '';
     try {
       // 总预算包含群配置、每页读取和轮询等待；取消不必等网络返回。
       final group = await wait.read(() => api.getGroup(groupId));
@@ -94,6 +135,45 @@ class QuickCaptureTtsTask {
           status: QuickCaptureTtsStatus.disabled,
         );
       }
+      var persisted = <ChatEvent>[];
+      List<ChatEvent> mergedEvents() =>
+          ({
+            for (final event in persisted) event.eventId: event,
+            ...live,
+          }.values.toList()..sort(
+            (a, b) => (a.globalSeq ?? a.seq).compareTo(b.globalSeq ?? b.seq),
+          ));
+      void publish(List<ChatEvent> events) {
+        wait.check();
+        if (onNarration != null) {
+          final narration = _narration(events);
+          final signature = _signature(narration);
+          if (signature != narrated && narration.isNotEmpty) {
+            narrated = signature;
+            onNarration(narration);
+            wait.check();
+          }
+        }
+        if (onAudio != null) {
+          final prefix = _playablePrefix(_snapshot(events).audio);
+          final signature = _signature(prefix);
+          if (signature != notified && prefix.isNotEmpty) {
+            notified = signature;
+            onAudio(List.unmodifiable(prefix));
+            wait.check();
+          }
+        }
+      }
+
+      // 文件帧到达后直接交付已确认归属的音频，不等下一次 HTTP 轮询。
+      publishLive = () {
+        try {
+          publish(mergedEvents());
+        } on _TtsStopped {
+          // 回调同步取消后不再交付后续音频。
+        }
+      };
+      if (live.isNotEmpty) publishLive();
       while (true) {
         // 新一轮读取若中断，不交付上一快照：新页可能已经包含删除/修改。
         snapshot = null;
@@ -105,17 +185,12 @@ class QuickCaptureTtsTask {
             status: QuickCaptureTtsStatus.unavailable,
           );
         }
-        snapshot = _snapshot(events);
+        persisted = events;
+        final merged = mergedEvents();
+        snapshot = _snapshot(merged);
         final ready = snapshot.ready;
-        if (ready != null) return ready;
-        if (onAudio != null) {
-          final prefix = _playablePrefix(snapshot.audio);
-          if (prefix.length > notified) {
-            notified = prefix.length;
-            onAudio(List.unmodifiable(prefix));
-            wait.check();
-          }
-        }
+        if (ready != null && textComplete) return ready;
+        publish(merged);
         await wait.poll(pollInterval);
       }
     } on _TtsStopped catch (stop) {
@@ -131,9 +206,43 @@ class QuickCaptureTtsTask {
       // 只交付已核对的快照，不透传服务端或网络异常中的内容。
       return _unfinished(snapshot, QuickCaptureTtsStatus.unavailable);
     } finally {
+      publishLive = null;
+      await subscription.cancel();
       wait.dispose();
       if (identical(_wait, wait)) _wait = null;
     }
+  }
+
+  String _signature(List<AgentFileItem> files) => files
+      .map((file) => '${file.id}:${file.ufsFileId}:${file.contentRevision}')
+      .join('|');
+
+  List<AgentFileItem> _narration(List<ChatEvent> events) {
+    final files =
+        EventReducer.reduce(
+            events.where((e) => e.agentFileAction != null),
+          ).items.whereType<AgentFileItem>().where((file) {
+            final meta = parseTTSAudioPath(file.relativePath);
+            return !file.isDeleted &&
+                file.turnId == turnId &&
+                (file.ufsFileId ?? '').isNotEmpty &&
+                meta?.turnId == turnId &&
+                file.ttsKind == TtsStreamKind.narration &&
+                (file.mimeType == null || file.mimeType!.startsWith('audio/'));
+          }).toList()
+          ..sort(
+            (a, b) =>
+                parseTTSAudioPath(a.relativePath)!.part
+                    .compareTo(parseTTSAudioPath(b.relativePath)!.part),
+          );
+    final prefix = <AgentFileItem>[];
+    for (final file in files) {
+      if (parseTTSAudioPath(file.relativePath)!.part != prefix.length + 1) {
+        break;
+      }
+      prefix.add(file);
+    }
+    return List.unmodifiable(prefix);
   }
 
   QuickCaptureTtsResult _unfinished(
@@ -164,6 +273,11 @@ class QuickCaptureTtsTask {
       final dot = file.fileName.lastIndexOf('.');
       if (dot < 0) break;
       final stem = file.fileName.substring(0, dot);
+      if (stem.startsWith('message_')) {
+        // 整段模式的文件本身即可播放；终态中的 parts 不能当作拆块总数。
+        prefix.add(file);
+        continue;
+      }
       if (stem != 'speech_${turnId}_${meta.part}') continue;
       if (meta.part != prefix.length + 1) {
         // 同段重复文件跳过；出现缺口则停止，不越段交付。
@@ -298,12 +412,26 @@ class _TtsSnapshot {
 
 /// ChatApi 的读取接口没有取消参数；竞争结束信号，迟到读取不再参与本轮归约。
 class _TtsWait {
-  _TtsWait(Duration timeout) {
-    _deadline = Timer(timeout, () => stop(QuickCaptureTtsStatus.timedOut));
+  _TtsWait(Duration? timeout) {
+    if (timeout != null) arm(timeout);
   }
   final _stopped = Completer<void>();
-  late final Timer _deadline;
+  Timer? _deadline;
+  Completer<void>? _wake;
+  bool _disposed = false;
   QuickCaptureTtsStatus? _status;
+
+  void arm(Duration timeout) {
+    if (_disposed || _status != null) return;
+    _deadline?.cancel();
+    _deadline = Timer(timeout, () => stop(QuickCaptureTtsStatus.timedOut));
+  }
+
+  void wake() {
+    final pending = _wake;
+    _wake = null;
+    if (pending != null && !pending.isCompleted) pending.complete();
+  }
 
   void stop(QuickCaptureTtsStatus status) {
     if (_status != null) return;
@@ -326,16 +454,22 @@ class _TtsWait {
   }
 
   Future<void> poll(Duration interval) async {
-    final done = Completer<void>();
-    final timer = Timer(interval, done.complete);
+    final done = _wake = Completer<void>();
+    final timer = Timer(interval, () {
+      if (!done.isCompleted) done.complete();
+    });
     try {
       await read(() => done.future);
     } finally {
+      if (identical(_wake, done)) _wake = null;
       timer.cancel();
     }
   }
 
-  void dispose() => _deadline.cancel();
+  void dispose() {
+    _disposed = true;
+    _deadline?.cancel();
+  }
 }
 
 class _TtsStopped implements Exception {

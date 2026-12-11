@@ -49,12 +49,13 @@ PlayableMediaKind? resolvePlayableMedia({
   return null;
 }
 
-/// TTS 只串联同 turn、同语音种类，按服务端分段编号排序；普通媒体只播放自身。
-/// 从用户点击的那一段开始，不把历史轮次或思考填充语混入回复。
+/// 默认只串联同 turn、同语音种类，按服务端分段编号排序；普通媒体只播放自身。
+/// 免手页可显式传 orderedTts，按给定顺序串联同 turn 的思考播报与回复。
 List<AgentFileItem> mediaPlaybackQueue(
   AgentFileItem selected,
-  Iterable<AgentFileItem> files,
-) {
+  Iterable<AgentFileItem> files, {
+  bool orderedTts = false,
+}) {
   final meta = parseTTSAudioPath(selected.relativePath);
   if (meta == null) return [selected];
   final byId = <String, AgentFileItem>{selected.id: selected};
@@ -64,12 +65,15 @@ List<AgentFileItem> mediaPlaybackQueue(
         (file.ufsFileId ?? '').isEmpty ||
         candidate == null ||
         candidate.turnId != meta.turnId ||
-        candidate.kind != meta.kind ||
-        candidate.part < meta.part) {
+        (!orderedTts && candidate.kind != meta.kind) ||
+        (orderedTts && candidate.kind == TtsStreamKind.filesummary) ||
+        (!orderedTts && candidate.part < meta.part)) {
       continue;
     }
     byId[file.id] = file;
   }
+  // 免手页按实际到达顺序串联思考播报和回复；各流内部由收集器保证顺序。
+  if (orderedTts) return byId.values.toList();
   final queue = byId.values.toList()
     ..sort((a, b) {
       final order = parseTTSAudioPath(a.relativePath)!.part

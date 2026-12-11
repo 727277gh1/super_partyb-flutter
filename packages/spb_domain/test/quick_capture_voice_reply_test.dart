@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:spb_api/spb_api.dart';
@@ -28,6 +29,7 @@ ChatEvent _event(
 class _Api extends ChatApi {
   _Api() : super(Dio());
   bool enabled = true;
+  String status = 'completed';
   int enqueues = 0;
   int cancels = 0;
   int groupReads = 0;
@@ -92,7 +94,7 @@ class _Api extends ChatApi {
     userId: 'u',
     requestId: 'mq-u:req',
     inputText: '问题',
-    status: 'completed',
+    status: status,
     fanoutCount: 1,
     completedCount: 1,
     errorCount: 0,
@@ -149,16 +151,112 @@ void main() {
     onProgress: progress,
   );
 
-  test('完整正文先于在途 TTS 配置读取交付，取消保留正文且不撤销任务', () async {
+  test('生成期间直接交付正文增量和思考/回复音频，不等 timeline 或 done', () async {
+    reply.dispose();
+    final frames = StreamController<SseFrame>.broadcast(sync: true);
+    addTearDown(frames.close);
+    api.status = 'running';
+    api.events.removeWhere(
+      (event) => event.eventType != EventTypes.userMessage,
+    );
+    final page = Completer<CursorPage<ChatEvent>>();
+    api.timelineRead = () => page.future;
+    reply = QuickCaptureVoiceReply(
+      api: api,
+      userId: 'u',
+      frames: frames.stream,
+      ensureConnected: () async {},
+      replyPollInterval: const Duration(milliseconds: 5),
+      ttsPollInterval: const Duration(seconds: 10),
+      replyTimeout: const Duration(seconds: 2),
+      ttsTimeout: const Duration(milliseconds: 40),
+    );
+    void emit(ChatEvent event) => frames.add(
+      SseFrame(
+        event: event.eventType,
+        data: jsonEncode(event.toJson()),
+        id: event.eventId,
+      ),
+    );
+    final texts = <String>[];
+    final finalTexts = <String>[];
+    final audio = <List<AgentFileItem>>[];
+    final narration = <List<AgentFileItem>>[];
+    final pending = reply.run(
+      input: '问题',
+      clientRequestId: 'req',
+      onReplyDelta: texts.add,
+      onReplyText: finalTexts.add,
+      onAudio: audio.add,
+      onNarration: narration.add,
+    );
+    emit(api.events.first);
+    // 等群配置校验完成；后续 HTTP timeline 故意不返回。
+    await Future<void>.delayed(Duration.zero);
+    final thinking = _event(EventTypes.agentFileCreated, 2, {
+      'relative_path': 'reports/tts/t/narration_t_1.mp3',
+      'ufs_file_id': 'thinking',
+      'mime_type': 'audio/mpeg',
+    });
+    final speech = _event(EventTypes.agentFileCreated, 4, {
+      'relative_path': 'reports/tts/t/speech_t_1.mp3',
+      'ufs_file_id': 'speech',
+      'mime_type': 'audio/mpeg',
+    });
+    emit(thinking);
+    expect(narration.single.single.ufsFileId, 'thinking');
+    for (final chunk in ['正在', '回复']) {
+      emit(
+        ChatEvent.fromJson({
+          ..._event(EventTypes.message, 0, {'content': chunk}).toJson(),
+          'eventId': '',
+          'transient': true,
+        }),
+      );
+    }
+    emit(speech);
+    expect(audio.single.single.ufsFileId, 'speech');
+    // 生成中的 TTS 不受正文完成后 40ms 的尾部等待预算影响。
+    await Future<void>.delayed(const Duration(milliseconds: 70));
+    expect(texts, ['正在回复']);
+    expect(finalTexts, isEmpty);
+    final authoritative = _event(EventTypes.message, 3, {'content': '最终完整正文'});
+    emit(authoritative);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(texts.last, '最终完整正文', reason: '权威帧替换增量，不重复拼接');
+    api.status = 'completed';
+    api.events.addAll([
+      thinking,
+      authoritative,
+      speech,
+      _event(EventTypes.done, 5),
+      _event(EventTypes.ttsCompleted, 6, {'parts': 1}),
+    ]);
+    page.complete(CursorPage(items: api.events));
+    final result = await pending;
+    expect(finalTexts, ['最终完整正文']);
+    expect(result.text, '最终完整正文');
+    expect(result.audio.single.ufsFileId, 'speech');
+    expect(result.ttsStatus, QuickCaptureTtsStatus.completed);
+  });
+
+  test('TTS 配置读取不阻塞正文，取消保留正文且不撤销任务', () async {
     final entered = Completer<void>();
     final group = Completer<ChatGroup>();
     api.groupRead = () {
       entered.complete();
       return group.future;
     };
+    final delivered = Completer<void>();
     final texts = <String>[];
-    final pending = run(text: texts.add);
+    final pending = run(
+      text: (text) {
+        texts.add(text);
+        delivered.complete();
+      },
+    );
     await entered.future;
+    await delivered.future;
     expect(texts, ['同一请求的完整正文']);
     expect(reply.running, isTrue);
     reply.cancel();
@@ -230,18 +328,18 @@ void main() {
     });
   }
 
-  test('正文回调同步取消时，不开始 TTS、不丢已取得的正文', () async {
+  test('正文回调同步取消时，停止并行 TTS、不丢已取得的正文', () async {
     final result = await run(text: (_) => reply.cancel());
     expect(result.text, '同一请求的完整正文');
     expect(result.ttsStatus, QuickCaptureTtsStatus.cancelled);
-    expect(api.groupReads, 0);
+    expect(api.groupReads, 1);
   });
 
-  test('正文尚未返回时取消，迟到 timeline 不交付正文也不开始 TTS', () async {
+  test('正文尚未返回时取消，迟到 timeline 不交付正文或继续 TTS', () async {
     final entered = Completer<void>();
     final late = Completer<CursorPage<ChatEvent>>();
     api.timelineRead = () {
-      entered.complete();
+      if (!entered.isCompleted) entered.complete();
       return late.future;
     };
     final texts = <String>[];
@@ -252,6 +350,6 @@ void main() {
     late.complete(CursorPage(items: api.events));
     await Future<void>.delayed(Duration.zero);
     expect(texts, isEmpty);
-    expect(api.groupReads, 0);
+    expect(api.groupReads, 1);
   });
 }
