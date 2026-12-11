@@ -44,4 +44,4 @@ for f in tools/check_*.sh; do bash "$f" || break; done
 | `tools/sync_notification_contract.sh` | 同步 Go 通知 DTO/类型样本，PWA 与 SPBF 共用行为对拍 |
 | `tools/scrub-history.sh` | 开源前清理历史中的真实标识；只重写历史，用法见脚本头 |
 | `tools/voice_eval.dart` | 连续语音离线评测（V0 基线）：读取标注与预测，报意图 precision/recall、unknown 比例、发送误发/漏发、risk-coverage 与零误发 95% 上界，按 speaker/device/policy 分组。只输出统计与假案例 ID，不输出正文；不调用 provider。`--self-test` 用合成样例 `tools/voice_eval_cases.json` 验证口径。契约仍为候选提案 |
-| `tools/speaker_eval/eval.py` | CAM++ 离线声纹阈值评测（长度分档、EER、FAR/FRR 与尾部静音对照）；仅开发用，不保存用户音频 |
+| `tools/speaker_eval/eval.py` | CAM++ 离线声纹评测：按 20 ms RMS 活动帧累计有声时长生成片段，按会话目录组隔离 enrollment/test（LibriSpeech chapter 仅作 session 代理），报告 EER、FAR/FRR；仅开发用，不保存用户音频；流程与结果见 [`docs/speaker-verification-evaluation.md`](../docs/speaker-verification-evaluation.md) |

@@ -1505,7 +1505,7 @@ class VoiceActivationController extends ChangeNotifier {
             if (segment.pcm.isNotEmpty) {
               final vector = await speakerExtractor!(segment.pcm);
               final threshold = speakerVerificationThresholdForDuration(
-                segment.duration,
+                segment.voicedDuration,
               );
               verified = speakerSimilarity(_reference!, vector) >= threshold;
             }

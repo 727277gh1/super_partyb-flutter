@@ -9,13 +9,18 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 typedef SpeakerExtractor = Future<List<double>> Function(Uint8List pcm);
 
-/// The PCM and duration used for speaker verification after removing only
+/// The PCM and timing used for speaker verification after removing only
 /// clear leading and trailing silence. The original recording is unchanged.
 class SpeakerPcmSegment {
-  const SpeakerPcmSegment(this.pcm, this.duration);
+  const SpeakerPcmSegment(this.pcm, this.duration, this.voicedDuration);
 
   final Uint8List pcm;
+
+  /// Span of the returned PCM, including its context frames and internal pauses.
   final Duration duration;
+
+  /// Time represented by RMS-active 20 ms frames; excludes pauses and context.
+  final Duration voicedDuration;
 }
 
 /// Removes clear edge silence while retaining one frame of context on either
@@ -25,7 +30,7 @@ SpeakerPcmSegment prepareSpeakerPcm(Uint8List pcm) {
   const frameBytes = 640; // 16 kHz, 20 ms, mono PCM16.
   final frameCount = pcm.length ~/ frameBytes;
   if (frameCount == 0) {
-    return SpeakerPcmSegment(Uint8List(0), Duration.zero);
+    return SpeakerPcmSegment(Uint8List(0), Duration.zero, Duration.zero);
   }
 
   final data = ByteData.sublistView(pcm);
@@ -45,7 +50,7 @@ SpeakerPcmSegment prepareSpeakerPcm(Uint8List pcm) {
       if (rms[i] > edgeFloor) i,
   ];
   if (active.isEmpty) {
-    return SpeakerPcmSegment(Uint8List(0), Duration.zero);
+    return SpeakerPcmSegment(Uint8List(0), Duration.zero, Duration.zero);
   }
 
   final first = math.max(0, active.first - 1);
@@ -55,6 +60,7 @@ SpeakerPcmSegment prepareSpeakerPcm(Uint8List pcm) {
   return SpeakerPcmSegment(
     segment,
     Duration(microseconds: (last - first + 1) * 20000),
+    Duration(microseconds: active.length * 20000),
   );
 }
 

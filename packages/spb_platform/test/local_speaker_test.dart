@@ -26,9 +26,32 @@ void main() {
     final segment = prepareSpeakerPcm(pcm);
 
     expect(segment.duration, const Duration(milliseconds: 80));
+    expect(segment.voicedDuration, const Duration(milliseconds: 40));
     expect(segment.pcm.length, 640 * 4);
     expect(segment.pcm, orderedEquals(pcm.sublist(640, 640 * 5)));
     expect(pcm.length, 640 * 6, reason: '原始录音不应被裁剪');
+  });
+
+  test('分档使用累计有声时长，不把内部停顿算入声纹时长', () {
+    final pcm = Uint8List.fromList([
+      for (var i = 0; i < 50; i++) ..._frame(value: 3000),
+      for (var i = 0; i < 60; i++) ..._frame(value: 0),
+      for (var i = 0; i < 50; i++) ..._frame(value: 3000),
+    ]);
+
+    final segment = prepareSpeakerPcm(pcm);
+
+    expect(segment.duration, const Duration(milliseconds: 3200));
+    expect(segment.voicedDuration, const Duration(seconds: 2));
+    expect(
+      speakerVerificationThresholdForDuration(segment.voicedDuration),
+      0.60,
+    );
+    expect(
+      speakerVerificationThresholdForDuration(segment.duration),
+      0.72,
+      reason: '证明当前阈值按有声时长而不是含停顿的片段跨度选择',
+    );
   });
 
   test('全静音不产生声纹输入', () {
@@ -36,6 +59,7 @@ void main() {
 
     expect(segment.pcm, isEmpty);
     expect(segment.duration, Duration.zero);
+    expect(segment.voicedDuration, Duration.zero);
   });
 
   test('声纹阈值按有效语音时长分档', () {
