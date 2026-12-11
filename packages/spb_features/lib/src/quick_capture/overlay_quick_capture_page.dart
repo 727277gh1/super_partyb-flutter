@@ -535,11 +535,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (!_replyRoundCurrent(round, account, activity)) return false;
     final voice = widget.voiceActivation;
     try {
-      await voice?.suspendForReply();
+      await voice?.monitorDuringReply();
     } catch (_) {
-      // 无法确认关麦时不出声，保留明确恢复入口。
+      // 监听启动失败不能宣称已边播边听；保留明确恢复入口。
       if (_replyRoundCurrent(round, account, activity)) {
-        _pauseReplyLoop('无法暂停麦克风，请点“开始听”重试');
+        _pauseReplyLoop('无法开启播报监听，请点“开始听”重试');
       }
       return false;
     }
@@ -554,6 +554,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _voiceReplyAutoPlay = false;
     _voiceReplyManualPlay = false;
     _continuousSession.stop();
+    unawaited(widget.voiceActivation?.stopReplyMonitoring());
     _voiceReplyHint = message;
     _handsFreeNotice = '采集已停止，点“开始听”恢复；详情见回复状态';
     unawaited(
@@ -631,6 +632,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       });
       final voice = widget.voiceActivation;
       if (!_handsFreeContinue) {
+        await voice?.stopReplyMonitoring();
+        if (!_replyRoundCurrent(round, account, activity)) return;
         _handsFreeRound++;
         if (playbackCompleted) {
           _voiceReplyHint = '回复播放完成，采集保持关闭';
@@ -880,7 +883,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     widget.handsFreeWakeIntent?.clear();
     _cancelInFlightVoice('输入页已不可见');
     final ownsCapture =
-        _continuousActive || _continuousStarting || _commandMode;
+        _continuousActive ||
+        _continuousStarting ||
+        _commandMode ||
+        (widget.voiceActivation?.monitoringReply ?? false);
     _continuousSession.stop();
     _decisionSession.clear();
     _reentry.clear();
@@ -922,6 +928,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _voiceReplyAutoPlay = false;
     _voiceReplyManualPlay = false;
     _voiceReplyPlaybackEpoch++;
+    // 包含手动重播（此时可能没有连续听写会话），离页也必须释放监听。
+    unawaited(widget.voiceActivation?.stopReplyMonitoring());
     _voiceReplyAudio = const [];
     _voiceReplyPlaybackAudio = const [];
     _voiceReplyTextComplete = false;
@@ -1033,6 +1041,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       if (!mounted || !_pageActive) return;
       _consumeHandsFreeWake();
       final voice = widget.voiceActivation;
+      if (_handsFreeManaged &&
+          voice != null &&
+          voice.leaseLossRevision != _handsFreeLeaseRevision) {
+        _pauseReplyLoop('设备被占用，请点“开始听”恢复');
+        return;
+      }
       final text = voice?.transcript;
       if (voice?.phase == VoiceActivationPhase.review && text == '') {
         // 新服务端 422/no_speech 与旧服务端空 text 都到这里。
@@ -1120,12 +1134,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   void _onContinuousVoiceChanged(VoiceActivationController? voice) {
     final session = _continuousSession;
     if (voice == null) return;
-    if (_handsFreeManaged) {
-      if (voice.leaseLossRevision != _handsFreeLeaseRevision) {
-        _pauseReplyLoop('设备被占用，请点“开始听”恢复');
-      }
-      return;
-    }
+    if (_handsFreeManaged) return;
     if (!_continuousStarting &&
         !voice.continuousMode &&
         (voice.phase == VoiceActivationPhase.off ||
@@ -1441,7 +1450,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         _HandsFreeStage.sending => '正在发送，麦克风已暂停',
         _HandsFreeStage.waiting =>
           _voiceReplyText.isEmpty ? '等待回复，麦克风已暂停' : '已收到回复，等待语音；麦克风已暂停',
-        _HandsFreeStage.playing => '正在播放回复，麦克风已暂停',
+        _HandsFreeStage.playing =>
+          voice?.monitoringReply == true ? '正在播放回复，麦克风监听中' : '正在播放回复，麦克风未开启',
         _ => '正在恢复监听…',
       };
     }

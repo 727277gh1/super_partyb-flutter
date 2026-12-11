@@ -266,9 +266,10 @@ class _Ufs extends UfsApi {
 }
 
 class _Player extends MediaPlayback {
-  _Player(this.media, this.source);
+  _Player(this.media, this.source, this.voice);
   final MediaPlaybackCoordinator media;
   final _Source Function() source;
+  final VoiceActivationController Function() voice;
   bool overlap = false;
   bool reply = false;
   bool closed = false;
@@ -292,7 +293,7 @@ class _Player extends MediaPlayback {
   void setHandsFreeReply(bool value) => reply = value;
   @override
   Future<void> open(String path) async {
-    if (source().stream != null) overlap = true;
+    if (source().stream != null && !voice().monitoringReply) overlap = true;
     final part = (await File(path).readAsBytes()).single;
     await media.acquire(
       this,
@@ -301,6 +302,8 @@ class _Player extends MediaPlayback {
       },
       handsFreeReply: reply,
       start: () async {
+        expectSync(voice().monitoringReply, isTrue);
+        expectSync(source().stream, isNotNull);
         _path = path;
         parts.add(part);
         playing = true;
@@ -373,6 +376,7 @@ void registerHandsFreeJourneys() {
           final p = _Player(
             h.container.read(mediaPlaybackCoordinatorProvider),
             () => sources.last,
+            () => h.container.read(voiceActivationProvider)!,
           );
           players.add(p);
           return p;
@@ -463,7 +467,8 @@ void registerHandsFreeJourneys() {
         expect(players, isEmpty);
       } else {
         expect(find.text('同一请求的群回复正文'), findsOneWidget);
-        expect(sources.last.stream, isNull);
+        expect(sources.last.stream, isNotNull);
+        expect(voice.monitoringReply, isTrue);
         expect(players.last.playing, isTrue);
         players.last.finish();
         await tick();
@@ -487,7 +492,8 @@ void registerHandsFreeJourneys() {
         expect(api.replyReads, replyReads, reason: '重播复用现有产物，不重新请求回复');
         expect(players.last.parts.last, 1, reason: '重播从首段开始');
         expect(players.last.playing, isTrue);
-        expect(sources.last.stream, isNull);
+        expect(sources.last.stream, isNotNull);
+        expect(voice.monitoringReply, isTrue);
       }
       final sends = api.enqueues;
       if (ending == 'background') {

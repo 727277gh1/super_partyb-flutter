@@ -298,19 +298,15 @@ void main() {
       expect(find.text('等待回复，麦克风已暂停'), findsOneWidget);
       f.respond();
       await f.pump();
-      expect(find.text('正在播放回复，麦克风已暂停'), findsOneWidget);
+      expect(find.text('正在播放回复，麦克风监听中'), findsOneWidget);
       await f.tap('hands-free-replay-reply');
       await f.tap('media-play-pause');
       expect(find.textContaining('播放已暂停或设备被占用'), findsWidgets);
       await f.tap('overlay-continuous-voice');
       expect(f.source.stream, isNotNull);
-      await f.tap('hands-free-replay-reply');
-      f.players.last.finish();
-      await f.pump();
       f.source.fail = true;
-      f.players.last.finish();
-      await f.pump();
-      expect(find.textContaining('无法恢复麦克风'), findsWidgets);
+      await f.tap('hands-free-replay-reply');
+      expect(find.textContaining('无法开启播报监听'), findsWidgets);
       f.source.fail = false;
       await f.tap('overlay-continuous-voice');
       expect(f.source.stream, isNotNull);
@@ -411,7 +407,7 @@ void main() {
     f.respond();
     await f.pump();
     expect(f.players, isNotEmpty, reason: '已自动播报');
-    expect(find.text('正在播放回复，麦克风已暂停'), findsOneWidget, reason: '阶段应为播放');
+    expect(find.text('正在播放回复，麦克风监听中'), findsOneWidget, reason: '阶段应为播放');
     expect(find.byKey(const ValueKey('overlay-discard-dialog')), findsNothing);
     await f.tap('hands-free-close');
     expect(

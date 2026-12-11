@@ -74,13 +74,22 @@ class _Player extends MediaPlayback {
 
   @override
   Future<void> open(String path) async {
-    if (journey.source.active) journey.source.overlap = true;
+    if (journey.source.active && !journey.voice.monitoringReply) {
+      journey.source.overlap = true;
+    }
     await journey.media.acquire(
       this,
       _takenOver,
       handsFreeReply: reply,
       start: () async {
-        if (journey.source.active) journey.source.overlap = true;
+        expectSync(
+          journey.voice.monitoringReply,
+          isTrue,
+          reason: '免手播报必须在专用监听状态出声',
+        );
+        if (journey.source.active && !journey.voice.monitoringReply) {
+          journey.source.overlap = true;
+        }
         opened.add(path);
         playing = true;
         completed = false;
@@ -263,7 +272,7 @@ class _Journey {
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 1));
     }
-    expect(source.overlap, isFalse, reason: '采集与播放/enqueue 不得重叠');
+    expect(source.overlap, isFalse, reason: '发送期间关闭采集，播放仅与专用监听共享');
   }
 
   Widget page() => OverlayQuickCapturePage(
@@ -381,9 +390,7 @@ class _Journey {
 
 void main() {
   for (final playlist in [false, true]) {
-    testWidgets('正文与思考/回复音频逐步到达，段间等待不恢复麦克风（playlist=$playlist）', (
-      tester,
-    ) async {
+    testWidgets('正文与思考/回复音频逐步到达，段间复用播报监听（playlist=$playlist）', (tester) async {
       final j = _Journey(tester)..playlist = playlist;
       await j.mount();
       await j.send();
@@ -406,8 +413,10 @@ void main() {
       expect(find.text('先到的正文'), findsOneWidget);
       p.finish();
       await j.pump();
-      expect(j.source.active, isFalse, reason: '思考语音结束仍在生成，不能开麦');
-      expect(j.source.starts, 1);
+      expect(j.source.active, isTrue, reason: '思考语音结束仍保持播报监听');
+      expect(j.voice.monitoringReply, isTrue);
+      final monitorStream = j.source.stream;
+      expect(j.source.starts, 2);
       j.reply.deliverAudio!([_audio(1)]);
       j.reply.deliverDelta!('先到的正文，继续生成');
       await j.pump();
@@ -415,15 +424,19 @@ void main() {
       expect(p.playing, isTrue);
       p.finish();
       await j.pump();
-      expect(j.source.active, isFalse, reason: '首段回复播完，继续等后续分段');
+      expect(j.source.stream, same(monitorStream), reason: '段间复用监听流');
+      expect(j.voice.monitoringReply, isTrue);
       j.reply.deliverAudio!([_audio(1), _audio(2)]);
       await j.pump();
       expect(p.opened.last, 'speech_t_2.mp3');
       p.finish();
       await j.pump();
-      expect(j.source.active, isFalse);
+      expect(j.source.stream, same(monitorStream));
+      expect(j.voice.monitoringReply, isTrue);
       await j.respond();
-      expect(j.source.active, isTrue, reason: '最终结果已到、队列已播完才续听');
+      expect(j.voice.monitoringReply, isFalse);
+      expect(j.source.stream, same(monitorStream));
+      expect(j.source.active, isTrue, reason: '最终结果已到、队列已播完才进入听写');
       expect(j.source.starts, 2);
       expect(j.enqueues, 1);
       // 重播只读正式回复，不把思考填充语再次播给用户。
@@ -458,7 +471,18 @@ void main() {
     await j.respond();
     final p = j.players.single;
     expect(p.opened, ['speech_t_1.mp3']);
-    expect(j.source.active, isFalse);
+    expect(j.source.active, isTrue);
+    expect(j.voice.monitoringReply, isTrue);
+    final monitorStream = j.source.stream;
+    j.startPhrase();
+    for (var i = 0; i < 60; i++) {
+      monitorStream!.add(Uint8List(640));
+    }
+    await j.pump();
+    expect(j.uploads, 0, reason: '播报监听不能触发转写或发送');
+    expect(j.enqueues, 1);
+    expect(j.draft, isEmpty);
+    expect(find.text('正在播放回复，麦克风监听中'), findsOneWidget);
     p.finish();
     await j.pump();
     expect(
@@ -467,7 +491,8 @@ void main() {
       reason:
           'phase=${j.voice.phase} suspended=${j.voice.replySuspended} status=${tester.widget<Text>(find.byKey(const ValueKey("hands-free-voice-reply-status"))).data}',
     );
-    expect(j.source.starts, 1, reason: '分段间不续听');
+    expect(j.source.starts, 2, reason: '分段复用播报监听流');
+    expect(j.source.stream, same(monitorStream));
     final ended = tester
         .widget<AgentMediaPreview>(find.byType(AgentMediaPreview))
         .onPlaybackEnded!;
@@ -482,7 +507,8 @@ void main() {
     await tester.enterText(find.byKey(const ValueKey('overlay-input')), '新草稿');
     await j.pump();
     await j.speak('再读一遍刚才的回答');
-    expect(j.source.active, isFalse);
+    expect(j.source.active, isTrue);
+    expect(j.voice.monitoringReply, isTrue);
     final replay = j.players.last;
     expect(replay.opened, ['speech_t_1.mp3']);
     expect(j.draft, '新草稿');
@@ -565,7 +591,8 @@ void main() {
           expect(j.reply.runs, 1);
         case LocalVoiceCommand.replay:
           expect(j.players.single.playing, isTrue);
-          expect(j.source.active, isFalse);
+          expect(j.source.active, isTrue);
+          expect(j.voice.monitoringReply, isTrue);
         case LocalVoiceCommand.pause:
           expect(j.voice.continuousIdle, isTrue);
           expect(j.source.active, isFalse);
@@ -666,12 +693,45 @@ void main() {
           );
           await j.pump();
         }
-        expect(j.source.starts, starts);
-        expect(j.source.active, isFalse);
+        expect(
+          j.source.starts,
+          starts + (when == '等待' && reason == '用户撤销续听' ? 1 : 0),
+          reason: '撤销续听仍可播报，但旧完成通知不能重开听写',
+        );
+        expect(j.voice.continuousMode, isFalse);
+        if (when == '等待' && reason == '用户撤销续听') {
+          expect(j.source.active, isTrue, reason: '回复仍在播报，仅撤销播完续听');
+          expect(j.voice.monitoringReply, isTrue);
+        } else {
+          expect(j.source.active, isFalse);
+        }
         await j.close();
       });
     }
   }
+
+  testWidgets('结束听写后手动重播遇到音频流错误，立即停播并释放监听', (tester) async {
+    final j = _Journey(tester);
+    await j.mount();
+    await j.send();
+    await j.respond();
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await j.pump();
+    expect(j.source.active, isFalse);
+    await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
+    await j.pump();
+    expect(j.voice.monitoringReply, isTrue);
+    expect(j.players.last.playing, isTrue);
+    j.source.stream!.addError(StateError('device unavailable'));
+    await j.pump();
+    expect(j.voice.monitoringReply, isFalse);
+    expect(j.source.active, isFalse);
+    expect(j.players.last.playing, isFalse);
+    expect(j.voice.canResumeAfterReply, isFalse);
+    expect(j.uploads, 0);
+    expect(j.enqueues, 1);
+    await j.close();
+  });
 
   testWidgets('用户跳过剩余播放后旧播放器完成不能暂停或重开新采集', (tester) async {
     final j = _Journey(tester);
@@ -727,7 +787,7 @@ void main() {
     player.finish();
     await j.pump();
     expect(j.source.active, isFalse);
-    expect(j.source.starts, 1, reason: '后段缺失不能冒充整轮播完并开麦');
+    expect(j.source.starts, 2, reason: '后段缺失关闭播报监听，不进入听写');
     expect(find.textContaining('播放失败'), findsOneWidget);
     expect(find.text('回复正文'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
@@ -747,7 +807,7 @@ void main() {
     j.players.last.finish();
     await j.pump();
     expect(j.source.active, isFalse);
-    expect(j.source.starts, 1);
+    expect(j.source.starts, 2);
     expect(find.textContaining('播放失败'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
     await j.pump();
@@ -775,7 +835,11 @@ void main() {
       j.players.last.finish();
       await j.pump();
       expect(j.source.active, isFalse);
-      expect(j.source.starts, starts);
+      expect(
+        j.source.starts,
+        starts + (action == 'overlay-continuous-voice' ? 1 : 0),
+        reason: '仍在播报时复用监听，已结束后重播只开一次监听',
+      );
       expect(j.enqueues, 1);
       await j.close();
     });
@@ -798,7 +862,7 @@ void main() {
     });
   }
 
-  testWidgets('自动播报关闭时文字回复后续听；明确按钮重播仍暂停采集', (tester) async {
+  testWidgets('自动播报关闭时文字回复后续听；明确按钮重播切换到播报监听', (tester) async {
     final j = _Journey(tester)..autoPlay = false;
     await j.mount();
     await j.send();
@@ -807,7 +871,8 @@ void main() {
     expect(j.players, isEmpty);
     await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
     await j.pump();
-    expect(j.source.active, isFalse);
+    expect(j.source.active, isTrue);
+    expect(j.voice.monitoringReply, isTrue);
     j.players.last.finish();
     await j.pump();
     j.players.last.finish();
@@ -817,22 +882,16 @@ void main() {
     await j.close();
   });
 
-  for (final failure in ['下载', '播放器', '恢复设备']) {
+  for (final failure in ['下载', '播放器', '播报监听']) {
     testWidgets('$failure 失败显示可执行恢复入口且不循环开麦', (tester) async {
       final j = _Journey(tester);
       await j.mount();
       await j.send();
       if (failure == '下载') j.downloadFails = true;
+      if (failure == '播报监听') j.source.failStart = true;
       await j.respond();
       if (failure == '播放器') {
         j.players.last.fail();
-        await j.pump();
-      }
-      if (failure == '恢复设备') {
-        j.source.failStart = true;
-        j.players.last.finish();
-        await j.pump();
-        j.players.last.finish();
         await j.pump();
       }
       final starts = j.source.starts;

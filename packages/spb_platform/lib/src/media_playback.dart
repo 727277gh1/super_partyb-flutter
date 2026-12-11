@@ -63,6 +63,7 @@ class MediaPlaybackCoordinator {
   Object? _owner;
   Future<void> Function()? _pause;
   bool _wakeHeld = false;
+  bool _replyWakeHeld = false;
   bool _closed = false;
   int _captures = 0;
 
@@ -81,6 +82,10 @@ class MediaPlaybackCoordinator {
     if (_closed || _captures > 0) throw StateError('当前无法播放，请结束录音后重试');
     if (!identical(_owner, owner)) {
       await _pause?.call();
+      if (_wakeHeld && _replyWakeHeld && !handsFreeReply) {
+        // 普通媒体接替免手播报时，重新申请独占租约并关闭共享监听。
+        await _release();
+      }
       if (!_wakeHeld) {
         final suspend = suspendWakeForPlayback;
         if (suspend == null) {
@@ -89,6 +94,7 @@ class MediaPlaybackCoordinator {
           await suspend(handsFreeReply);
         }
         _wakeHeld = true;
+        _replyWakeHeld = handsFreeReply;
       }
       _owner = owner;
       _pause = pause;
@@ -129,6 +135,7 @@ class MediaPlaybackCoordinator {
     _pause = null;
     if (_wakeHeld) {
       _wakeHeld = false;
+      _replyWakeHeld = false;
       await resumeWake();
     }
   }

@@ -60,6 +60,39 @@ void main() {
     await coordinator.close();
   });
 
+  test('普通媒体直接接替免手播报时重新申请独占租约', () async {
+    final events = <String>[];
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () async => fail('已装配用途回调'),
+      suspendWakeForPlayback: (reply) async => events.add('suspend:$reply'),
+      resumeWake: () async => events.add('resume'),
+    );
+    final reply = Object();
+    await coordinator.acquire(
+      reply,
+      () async => events.add('pause:reply'),
+      handsFreeReply: true,
+    );
+    final ordinary = Object();
+    await coordinator.acquire(
+      ordinary,
+      () async {},
+      start: () async => events.add('start:ordinary'),
+    );
+    expect(events, [
+      'suspend:true',
+      'pause:reply',
+      'resume',
+      'suspend:false',
+      'start:ordinary',
+    ]);
+    await coordinator.release(reply);
+    expect(events.last, 'start:ordinary', reason: '旧播放器不能归还新租约');
+    await coordinator.release(ordinary);
+    expect(events.last, 'resume');
+    await coordinator.close();
+  });
+
   test('播放器互斥，旧页面关闭不能释放新播放器的唤醒租约', () async {
     var suspended = 0;
     var resumed = 0;

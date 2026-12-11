@@ -329,6 +329,99 @@ void main() {
     expect(uploads, hasLength(1));
   });
 
+  test('播报监听与播放共享采集，只更新音频活动且不转写，结束后原流续听', () async {
+    var commands = 0;
+    probe = (_) async {
+      commands++;
+      return LocalVoiceCommand.send;
+    };
+    final coordinator = MediaPlaybackCoordinator(
+      suspendWake: () => controller.pauseForManualRecording(),
+      suspendWakeForPlayback: (reply) =>
+          controller.pauseForManualRecording(forHandsFreeReply: reply),
+      resumeWake: controller.resumeAfterManualRecording,
+    );
+    await controller.startContinuousListening();
+    await controller.suspendForReply();
+    await controller.monitorDuringReply();
+    final stream = source.stream;
+    final starts = source.starts;
+    final owner = Object();
+    for (var part = 0; part < 2; part++) {
+      await coordinator.acquire(owner, () async {}, handsFreeReply: true);
+      expect(controller.monitoringReply, isTrue);
+      expect(source.stream, same(stream));
+      feed(speech(30));
+      expect(controller.diagnosticSnapshot().speech, isTrue);
+      feed(List.generate(60, (_) => _silence()));
+      await _flush();
+      expect(controller.phase, VoiceActivationPhase.listening);
+      expect(controller.transcript, isNull);
+      expect(uploads, isEmpty);
+      expect(commands, 0);
+      expect(
+        await controller.resumeAfterReply(),
+        isFalse,
+        reason: '播放租约尚未释放，不进入正式听写',
+      );
+      await coordinator.release(owner);
+      await controller.monitorDuringReply();
+      expect(source.starts, starts, reason: '相邻分段不重开采集设备');
+    }
+    expect(await controller.resumeAfterReply(), isTrue);
+    expect(controller.monitoringReply, isFalse);
+    expect(source.stream, same(stream));
+    expect(source.starts, starts);
+    expect(controller.transcript, isNull);
+    await completeUtterance();
+    expect(uploads, hasLength(1));
+    expect(controller.transcript, '第一句');
+    await coordinator.close();
+  });
+
+  for (final ending in ['停止', '普通媒体', '设备中断', '音频流错误', '音频流结束']) {
+    test('播报监听遇到$ending 释放设备且撤销续听资格', () async {
+      await controller.startContinuousListening();
+      await controller.suspendForReply();
+      await controller.monitorDuringReply();
+      final revision = controller.leaseLossRevision;
+      if (ending == '普通媒体') {
+        await controller.pauseForManualRecording();
+        await controller.resumeAfterManualRecording();
+      } else if (ending == '设备中断' || ending == '音频流错误' || ending == '音频流结束') {
+        if (ending == '设备中断') {
+          source._events.add(PcmAudioSourceEvent.interrupted);
+        } else if (ending == '音频流错误') {
+          source.stream!.addError(StateError('stream failed'));
+        } else {
+          unawaited(source.stream!.close());
+        }
+        await _flush();
+        await _flush();
+      } else {
+        await controller.stopReplyMonitoring();
+      }
+      expect(controller.monitoringReply, isFalse);
+      expect(source.stream, isNull);
+      expect(controller.canResumeAfterReply, isFalse);
+      expect(await controller.resumeAfterReply(), isFalse);
+      if (ending != '停止') {
+        expect(controller.leaseLossRevision, greaterThan(revision));
+      }
+      expect(uploads, isEmpty);
+    });
+  }
+
+  test('播报监听开麦失败不保留监听或续听资格', () async {
+    await controller.startContinuousListening();
+    await controller.suspendForReply();
+    source.failStart = true;
+    await expectLater(controller.monitorDuringReply(), throwsStateError);
+    expect(controller.monitoringReply, isFalse);
+    expect(controller.canResumeAfterReply, isFalse);
+    expect(controller.phase, VoiceActivationPhase.error);
+  });
+
   test('免手回复先关麦再获媒体租约，最终释放后仅显式许可续听一次', () async {
     final coordinator = MediaPlaybackCoordinator(
       suspendWake: () => controller.pauseForManualRecording(),
