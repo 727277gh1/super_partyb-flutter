@@ -1016,6 +1016,45 @@ Dart 常量的多处一致性守卫（含小组件点击挂载的布局 id、不
 远场效果或系统托盘/麦克风交互，需在 Windows/macOS/Linux 实际设备验收；
 Android/iOS 另需真机验证首次授权、锁屏和前后台切换。
 
+#### Android/iOS 系统语音处理与采集一致性
+
+移动端的模板/声纹注册、待机唤醒、快捷指令、连续听写及普通 WAV 录音统一使用
+`speechRecordConfig`：16 kHz 单声道，`noiseSuppress: true`、`echoCancel: true`、
+`autoGain: false`。Android 选择 `AndroidAudioSource.voiceCommunication`，请求设备的
+语音输入路径及当前录音 session 的 NS/AEC；保留 `modeNormal`、蓝牙管理和默认输入，
+不强制扬声器或静音其他音频。应用显式声明 `MODIFY_AUDIO_SETTINGS` 供插件管理音频设置。
+iOS 的 `record_darwin 2.0.0` 不解析 `noiseSuppress`，其 `echoCancel || autoGain`
+才会启用 `AVAudioEngine` Voice Processing；`echoCancel: true` 因此是实际触发条件，
+插件再将 `isVoiceProcessingAGCEnabled` 设为 false。
+
+注册和后续匹配从开麦起保持相同策略，唤醒后的指令及免手页接管继续使用同一 PCM 流，
+无需为了切降噪重开麦克风。普通文件录音也复用该策略，减少入口之间的差异。
+Windows/macOS/Linux 保持此前的采集设置：唤醒/注册/普通录音不请求音效，
+只有连续听写请求 NS；不新增桌面 AEC/AGC。
+
+旧模板和声纹仍可读取，不自动删除或绕过已开启的声纹筛选。但移动端采集处理相对旧版
+发生变化，既有模板和参考向量可能与新 PCM 不匹配；升级后如召回或本人通过率退化，
+应在相同设备、路由和新采集策略下重新注册。既有声纹阈值未针对系统处理重新校准。
+系统语音处理也可能降低音量或削弱轻声，因此配置测试不能证明噪声场景有效。
+
+音频中断/路由丢失使用 pause，由现有状态事件停止采集并提示用户，不能静默换路由继续
+匹配或自动恢复。NS/AEC 是否可用仍由硬件与系统决定；单声道输出不代表单物理麦克风。
+当前不固定麦克风方向、iOS data source/polar pattern，也不宣称控制了厂商波束成形。
+Apple `preferredMicrophoneMode` 是用户在控制中心选择的只读值，启用 Voice Processing
+不等于应用强制开启 Voice Isolation。
+
+依据由 Context7 检索，并对照锁定的 `record 7.2.0`、`record_android 2.3.0`、
+`record_darwin 2.0.0`、`record_platform_interface 2.2.0` 源码复核。Context7 的独立
+AVAudioEngine 文档索引返回 404，改查 AVFoundation 索引；不能以检索摘要替代原生实现：
+
+- [record 配置说明](https://pub.dev/documentation/record/latest/record/RecordConfig-class.html)与[源码](https://github.com/llfbandit/record)。
+- Android [VOICE_COMMUNICATION](https://developer.android.com/reference/android/media/MediaRecorder.AudioSource#VOICE_COMMUNICATION)、[NoiseSuppressor](https://developer.android.com/reference/android/media/audiofx/NoiseSuppressor)与[麦克风方向](https://developer.android.com/reference/android/media/AudioRecord#setPreferredMicrophoneDirection(int))。
+- Apple [Voice Processing](https://developer.apple.com/videos/play/wwdc2023/10235/)、[voiceChat 的处理边界](https://developer.apple.com/documentation/avfaudio/avaudiosession/mode-swift.struct/voicechat)与[preferredMicrophoneMode](https://developer.apple.com/documentation/avfoundation/avcapturedevice/preferredmicrophonemode)。
+
+回归测试通过假 `RecordPlatform` 检查两端所有入口的实际插件请求、唤醒接管不重开麦和
+原句进入 ASR、暂停恢复及文件清理，并覆盖桌面三平台的旧配置。真实效果按
+[噪声对照](../hands-free-noise-check.md)检查，尚需 Android/iOS 真机验证。
+
 #### 客户端语音命令：首批闭集已实现
 
 现有语音流程仍是**听写**：转写结果只追加到草稿，不自动发送。唤醒词只打开快速输入，不代表用户进入命令模式。

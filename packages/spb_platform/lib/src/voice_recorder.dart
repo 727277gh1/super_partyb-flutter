@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:record/record.dart';
 import 'package:spb_core/spb_core.dart';
 
+import 'speech_record_config.dart';
+
 /// 本地录音文件。音频只保存在临时目录，停止录音后由 recorder 读取并删除。
 class VoiceRecording {
   const VoiceRecording({
@@ -52,11 +54,7 @@ class RecordVoiceRecorder implements VoiceRecorder {
     final path = '${directory.path}${Platform.pathSeparator}voice.wav';
     try {
       await _recorder.start(
-        const RecordConfig(
-          encoder: AudioEncoder.wav,
-          sampleRate: 16000,
-          numChannels: 1,
-        ),
+        speechRecordConfig(encoder: AudioEncoder.wav),
         path: path,
       );
       _temporaryDirectory = directory;

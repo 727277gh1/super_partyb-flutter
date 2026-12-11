@@ -11,6 +11,7 @@ import 'package:spb_domain/spb_domain.dart';
 
 import 'voice_activation_diagnostics.dart';
 import 'voice_recorder.dart';
+import 'speech_record_config.dart';
 import 'local_speaker.dart';
 import 'local_voice_command.dart';
 import 'fixed_wake_word.dart';
@@ -39,7 +40,7 @@ abstract interface class PcmAudioEventSource {
   Stream<PcmAudioSourceEvent> get events;
 }
 
-/// 听写可以请求系统降噪；录制/匹配既有唤醒模板仍使用同一种原始输入。
+/// 可选的听写入口；移动端与注册/唤醒共用配置，桌面可单独请求降噪。
 abstract interface class DictationPcmAudioSource implements PcmAudioSource {
   Future<Stream<Uint8List>> startDictation();
 }
@@ -79,13 +80,9 @@ class RecordPcmAudioSource
       }
     });
     return recorder.startStream(
-      RecordConfig(
+      speechRecordConfig(
         encoder: AudioEncoder.pcm16bits,
-        sampleRate: WakeWordMfcc.sampleRate,
-        numChannels: 1,
-        autoGain: false,
-        echoCancel: false,
-        noiseSuppress: noiseSuppress,
+        desktopNoiseSuppress: noiseSuppress,
       ),
     );
   }

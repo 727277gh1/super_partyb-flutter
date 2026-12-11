@@ -1,5 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:record/record.dart';
@@ -11,6 +13,8 @@ class _RecordPlatform extends RecordPlatform {
   final states = StreamController<RecordState>.broadcast(sync: true);
   StreamController<Uint8List>? pcm;
   RecordConfig? requested;
+  final requests = <RecordConfig>[];
+  String? filePath;
   void Function(RecordConfig)? configChanged;
   bool recording = false;
 
@@ -35,10 +39,25 @@ class _RecordPlatform extends RecordPlatform {
     RecordConfig config,
   ) async {
     requested = config;
+    requests.add(config);
     recording = true;
     states.add(RecordState.record);
     pcm = StreamController<Uint8List>();
     return pcm!.stream;
+  }
+
+  @override
+  Future<void> start(
+    String recorderId,
+    RecordConfig config, {
+    required String path,
+  }) async {
+    requested = config;
+    requests.add(config);
+    filePath = path;
+    recording = true;
+    await File(path).writeAsBytes(Uint8List(44));
+    states.add(RecordState.record);
   }
 
   @override
@@ -47,7 +66,7 @@ class _RecordPlatform extends RecordPlatform {
     states.add(RecordState.stop);
     await pcm?.close();
     pcm = null;
-    return null;
+    return filePath;
   }
 
   @override
@@ -65,17 +84,23 @@ void main() {
   late _RecordPlatform platform;
   late RecordPcmAudioSource source;
   late VoiceActivationController activation;
+  late List<VoiceRecording> uploads;
 
   setUp(() {
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     previous = RecordPlatform.instance;
     platform = _RecordPlatform();
     RecordPlatform.instance = platform;
     source = RecordPcmAudioSource();
+    uploads = [];
     activation = VoiceActivationController(
       source: source,
       loadTemplates: () async => fixture.templatesJson(),
       saveTemplates: (_) async {},
-      transcribe: (_) async => '',
+      transcribe: (recording) async {
+        uploads.add(recording);
+        return '正文';
+      },
       onWake: () async {},
     );
   });
@@ -85,6 +110,7 @@ void main() {
     await fixture.flush();
     await platform.states.close();
     RecordPlatform.instance = previous;
+    debugDefaultTargetPlatformOverride = null;
   });
 
   test('真实采集封装按 PCM16 16 kHz 单声道启动，暂停立即关闭并解释原因', () async {
@@ -139,6 +165,115 @@ void main() {
     await activation.resumeContinuous();
     expect(platform.requested!.noiseSuppress, isTrue);
   });
+
+  for (final target in [
+    TargetPlatform.linux,
+    TargetPlatform.macOS,
+    TargetPlatform.windows,
+  ]) {
+    test('$target 保持桌面唤醒配置，听写仍单独请求降噪', () async {
+      debugDefaultTargetPlatformOverride = target;
+      await activation.setEnabled(true);
+      expect(platform.requested!.noiseSuppress, isFalse);
+      expect(platform.requested!.echoCancel, isFalse);
+      expect(platform.requested!.autoGain, isFalse);
+      await activation.stop();
+      await activation.startContinuousListening();
+      expect(platform.requested!.noiseSuppress, isTrue);
+      expect(platform.requested!.echoCancel, isFalse);
+      expect(platform.requested!.autoGain, isFalse);
+      expect(
+        platform.requested!.androidConfig.audioSource,
+        AndroidAudioSource.defaultSource,
+      );
+    });
+  }
+
+  for (final target in [TargetPlatform.android, TargetPlatform.iOS]) {
+    test('$target 注册、唤醒接管和文件录音使用相同语音处理，接管不重开麦', () async {
+      debugDefaultTargetPlatformOverride = target;
+      try {
+        await activation.enroll();
+        final enrollmentConfig = platform.requested!;
+        await activation.stop();
+        await activation.setEnabled(true);
+        final startsBeforeWake = platform.requests.length;
+        platform.pcm!.add(
+          Uint8List.fromList([
+            ...fixture.silence(10).expand((frame) => frame),
+            ...fixture.phrase().expand((frame) => frame),
+          ]),
+        );
+        await fixture.flush();
+        expect(activation.phase, VoiceActivationPhase.recording);
+        await activation.startContinuousListening();
+        expect(activation.continuousMode, isTrue);
+        expect(platform.requests.length, startsBeforeWake);
+        platform.pcm!.add(
+          Uint8List.fromList([
+            ...fixture.phrase().expand((frame) => frame),
+            ...fixture.silence(65).expand((frame) => frame),
+          ]),
+        );
+        await fixture.flush();
+        expect(uploads, hasLength(1));
+        expect(uploads.single.bytes.length, greaterThan(44 + 50 * 640));
+        expect(platform.requests.length, startsBeforeWake);
+        await activation.stop();
+        await activation.startVoiceCommand();
+        await activation.stop();
+        await activation.startContinuousListening();
+        await activation.pauseContinuous();
+        await activation.resumeContinuous();
+        await activation.stop();
+
+        final recorder = RecordVoiceRecorder();
+        try {
+          await recorder.start();
+          final path = platform.filePath!;
+          final recording = await recorder.stop();
+          expect(recording.contentType, 'audio/wav');
+          expect(await File(path).exists(), isFalse);
+        } finally {
+          await recorder.dispose();
+        }
+        expect(platform.requests.last.encoder, AudioEncoder.wav);
+        for (final config in platform.requests) {
+          expect(config.sampleRate, 16000);
+          expect(config.numChannels, 1);
+          expect(config.noiseSuppress, isTrue);
+          expect(
+            config.echoCancel,
+            isTrue,
+            reason: 'iOS 需要这个标志才开启 Voice Processing',
+          );
+          expect(config.autoGain, isFalse);
+          expect(config.audioInterruption, AudioInterruptionMode.pause);
+          expect(config.audioRouteChange, AudioRouteChangeMode.pause);
+          expect(
+            config.androidConfig.audioSource,
+            enrollmentConfig.androidConfig.audioSource,
+          );
+          expect(
+            config.androidConfig.audioManagerMode,
+            AudioManagerMode.modeNormal,
+          );
+          expect(config.androidConfig.speakerphone, isFalse);
+          expect(config.androidConfig.muteAudio, isFalse);
+          expect(config.androidConfig.manageBluetooth, isTrue);
+          expect(config.device, isNull);
+        }
+        if (target == TargetPlatform.android) {
+          expect(
+            enrollmentConfig.androidConfig.audioSource,
+            AndroidAudioSource.voiceCommunication,
+          );
+        }
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
 
   test('用户停止不误报系统异常；迟到事件不重启设备', () async {
     await activation.setEnabled(true);
