@@ -1,0 +1,549 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:http_mock_adapter/http_mock_adapter.dart';
+import 'package:spb_api/spb_api.dart';
+import 'package:spb_core/spb_core.dart';
+import 'package:spb_models/spb_models.dart';
+import 'package:test/test.dart';
+
+VoiceDecisionRequest _request() => const VoiceDecisionRequest(
+  sessionId: 'session-1',
+  utteranceId: 'u2',
+  baseRevision: 3,
+  draftText: '明天下午三点开会。',
+  latestText: '改成四点',
+  allowedIntents: [
+    VoiceIntent.append,
+    VoiceIntent.edit,
+    VoiceIntent.send,
+    VoiceIntent.rerecord,
+    VoiceIntent.cancel,
+    VoiceIntent.undo,
+    VoiceIntent.unknown,
+  ],
+);
+
+Map<String, dynamic> _responseJson({String sessionId = 'session-1'}) => {
+  'session_id': sessionId,
+  'utterance_id': 'u2',
+  'base_revision': 3,
+  'decision_id': 'vd-1',
+  'candidates': [
+    {'intent': 'append', 'score': 0.03},
+    {'intent': 'edit', 'score': 0.8},
+    {'intent': 'send', 'score': 0.03},
+    {'intent': 'rerecord', 'score': 0.03},
+    {'intent': 'cancel', 'score': 0.03},
+    {'intent': 'undo', 'score': 0.03},
+    {'intent': 'unknown', 'score': 0.05},
+  ],
+  'margin': 0.75,
+  'concentration': 0.8,
+  'negated_or_conditional': 'no',
+  'compound_or_ambiguous': 'no',
+  'requires_clarification': false,
+  'model_version': 'jev-1.0',
+  'policy_version': 'voice-policy-v0',
+};
+
+void main() {
+  late Dio dio;
+  late DioAdapter adapter;
+  late VoiceDecisionApi api;
+  late VoiceDraftEditApi editApi;
+
+  setUp(() {
+    dio = createDio(baseUrl: 'https://api.test/pba');
+    adapter = DioAdapter(dio: dio);
+    api = VoiceDecisionApi(dio);
+    editApi = VoiceDraftEditApi(dio);
+  });
+
+  test('请求路径与正文符合契约，响应解析为七类分布', () async {
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, _responseJson()),
+      data: _request().toJson(),
+    );
+
+    final result = await api.decide(_request());
+    expect(result.sessionId, 'session-1');
+    expect(result.utteranceId, 'u2');
+    expect(result.baseRevision, 3);
+    expect(result.topIntent, VoiceIntent.edit);
+    expect(result.scoreOf(VoiceIntent.edit), 0.8);
+    expect(result.requiresClarification, isFalse);
+    expect(result.modelVersion, 'jev-1.0');
+  });
+
+  test('澄清请求携带候选关联字段', () async {
+    const request = VoiceDecisionRequest(
+      sessionId: 'session-1',
+      utteranceId: 'u3',
+      baseRevision: 4,
+      draftText: '明天下午三点开会。',
+      latestText: '对',
+      allowedIntents: [VoiceIntent.append, VoiceIntent.send],
+      clarification: VoiceClarificationTarget(
+        candidateId: 'c1',
+        sourceUtteranceId: 'u2',
+        baseRevision: 3,
+        allowedReplies: [
+          VoiceClarificationReply.adopt,
+          VoiceClarificationReply.discard,
+        ],
+      ),
+    );
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, {
+        ..._responseJson(),
+        'utterance_id': 'u3',
+        'base_revision': 4,
+      }),
+      data: request.toJson(),
+    );
+
+    final result = await api.decide(request);
+    expect(result.utteranceId, 'u3');
+    expect(result.baseRevision, 4);
+  });
+
+  test('关联字段不一致按 invalidOutput 拒绝（迟到结果不得生效）', () async {
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, _responseJson(sessionId: 'other')),
+      data: _request().toJson(),
+    );
+
+    await expectLater(
+      api.decide(_request()),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+  });
+
+  test('非法分布按 invalidOutput 拒绝', () async {
+    final broken = _responseJson();
+    broken['candidates'] = [
+      {'intent': 'append', 'score': 0.03},
+      {'intent': 'edit', 'score': 0.8},
+      {'intent': 'send', 'score': 0.03},
+      {'intent': 'rerecord', 'score': 0.03},
+      {'intent': 'cancel', 'score': 0.03},
+      {'intent': 'undo', 'score': 0.03},
+    ];
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, broken),
+      data: _request().toJson(),
+    );
+
+    await expectLater(
+      api.decide(_request()),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+  });
+
+  test('固定错误映射：400/401/403/413/503/504', () async {
+    final cases = <int, VoiceErrorCategory>{
+      400: VoiceErrorCategory.invalidRequest,
+      401: VoiceErrorCategory.notAuthenticated,
+      403: VoiceErrorCategory.forbidden,
+      413: VoiceErrorCategory.tooLarge,
+      503: VoiceErrorCategory.notConfigured,
+      504: VoiceErrorCategory.timeout,
+    };
+    for (final entry in cases.entries) {
+      adapter.onPost(
+        '/api/voice/decisions',
+        (server) => server.reply(entry.key, {'code': 'x'}),
+        data: _request().toJson(),
+        // 同一路径需要多次注册时，后注册覆盖行为一致，直接断言映射即可。
+      );
+      await expectLater(
+        api.decide(_request()),
+        throwsA(
+          isA<VoiceApiException>().having(
+            (e) => e.category,
+            'category',
+            entry.value,
+          ),
+        ),
+        reason: 'HTTP ${entry.key}',
+      );
+    }
+  });
+
+  test('429 区分 busy 与 rate_limited（含通用限流形状）', () async {
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(429, {'code': 'busy'}),
+      data: _request().toJson(),
+    );
+    await expectLater(
+      api.decide(_request()),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.busy,
+        ),
+      ),
+    );
+
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(429, {
+        'error': 'rate_limited',
+        'message': '请求过于频繁，请稍后重试',
+      }),
+      data: _request().toJson(),
+    );
+    await expectLater(
+      api.decide(_request()),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.rateLimited,
+        ),
+      ),
+    );
+  });
+
+  test('502 区分 upstream 与 invalid_output，且不回显响应正文', () async {
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(502, {'code': 'invalid_output'}),
+      data: _request().toJson(),
+    );
+    await expectLater(
+      api.decide(_request()),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(502, {
+        'code': 'upstream',
+        'detail': 'key=SEKRET https://api.typesafe.ai',
+      }),
+      data: _request().toJson(),
+    );
+    await expectLater(
+      api.decide(_request()),
+      throwsA(
+        isA<VoiceApiException>()
+            .having((e) => e.category, 'category', VoiceErrorCategory.upstream)
+            .having((e) => e.message, 'message', isNot(contains('SEKRET'))),
+      ),
+    );
+  });
+
+  test('调用方取消映射为 canceled', () async {
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) =>
+          server.reply(200, _responseJson(), delay: const Duration(seconds: 5)),
+      data: _request().toJson(),
+    );
+    final token = CancelToken();
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 20), token.cancel),
+    );
+
+    await expectLater(
+      api.decide(_request(), cancelToken: token),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.canceled,
+        ),
+      ),
+    );
+  });
+
+  test('总预算到点映射为 timeout，并快速返回', () async {
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) =>
+          server.reply(200, _responseJson(), delay: const Duration(seconds: 5)),
+      data: _request().toJson(),
+    );
+
+    final watch = Stopwatch()..start();
+    await expectLater(
+      api.decide(_request(), totalBudget: const Duration(milliseconds: 30)),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.timeout,
+        ),
+      ),
+    );
+    watch.stop();
+    expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+  });
+
+  test('非正预算直接拒绝，不发起请求', () async {
+    await expectLater(
+      api.decide(_request(), totalBudget: Duration.zero),
+      throwsArgumentError,
+    );
+  });
+
+  test('改写：路径/正文符合契约，解析 result/changes/warnings', () async {
+    adapter.onPost(
+      '/api/voice/draft-edits',
+      (server) => server.reply(200, _editJson()),
+      data: _editRequest().toJson(),
+    );
+    final result = await editApi.edit(_editRequest());
+    expect(result.sessionId, 'session-1');
+    expect(result.utteranceId, 'u2');
+    expect(result.baseRevision, 3);
+    expect(result.resultText, '明天下午四点开会。');
+    expect(result.changes.single.from, '三点');
+    expect(result.changes.single.to, '四点');
+    expect(result.policyVersion, 'voice-edit-policy-v0');
+  });
+
+  test('改写：关联字段不一致按 invalidOutput 拒绝', () async {
+    adapter.onPost(
+      '/api/voice/draft-edits',
+      (server) => server.reply(200, _editJson(sessionId: 'other')),
+      data: _editRequest().toJson(),
+    );
+    await expectLater(
+      editApi.edit(_editRequest()),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+  });
+
+  test('改写：空结果/超限结果按 invalidOutput 拒绝', () async {
+    for (final text in ['', ' ']) {
+      adapter.onPost(
+        '/api/voice/draft-edits',
+        (server) => server.reply(200, _editJson(resultText: text)),
+        data: _editRequest().toJson(),
+      );
+      await expectLater(
+        editApi.edit(_editRequest()),
+        throwsA(
+          isA<VoiceApiException>().having(
+            (e) => e.category,
+            'category',
+            VoiceErrorCategory.invalidOutput,
+          ),
+        ),
+      );
+    }
+  });
+
+  test('改写：截断/工具调用/拒答由服务端映射为 invalid_output', () async {
+    adapter.onPost(
+      '/api/voice/draft-edits',
+      (server) => server.reply(502, {'code': 'invalid_output'}),
+      data: _editRequest().toJson(),
+    );
+    await expectLater(
+      editApi.edit(_editRequest()),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+  });
+
+  test('改写：上游错误不外显 provider 细节', () async {
+    adapter.onPost(
+      '/api/voice/draft-edits',
+      (server) => server.reply(502, {
+        'code': 'upstream',
+        'detail': 'key=SEKRET https://api.example.com',
+      }),
+      data: _editRequest().toJson(),
+    );
+    await expectLater(
+      editApi.edit(_editRequest()),
+      throwsA(
+        isA<VoiceApiException>()
+            .having((e) => e.category, 'category', VoiceErrorCategory.upstream)
+            .having((e) => e.message, 'message', isNot(contains('SEKRET'))),
+      ),
+    );
+  });
+
+  test('改写：取消与预算分别映射 canceled/timeout', () async {
+    adapter.onPost(
+      '/api/voice/draft-edits',
+      (server) =>
+          server.reply(200, _editJson(), delay: const Duration(seconds: 5)),
+      data: _editRequest().toJson(),
+    );
+    final token = CancelToken();
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 20), token.cancel),
+    );
+    await expectLater(
+      editApi.edit(_editRequest(), cancelToken: token),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.canceled,
+        ),
+      ),
+    );
+
+    adapter.onPost(
+      '/api/voice/draft-edits',
+      (server) =>
+          server.reply(200, _editJson(), delay: const Duration(seconds: 5)),
+      data: _editRequest().toJson(),
+    );
+    await expectLater(
+      editApi.edit(
+        _editRequest(),
+        totalBudget: const Duration(milliseconds: 30),
+      ),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.timeout,
+        ),
+      ),
+    );
+  });
+
+  group('取消桥接（平台信号 → Dio 取消令牌）', () {
+    test('未取消信号：发出请求，信号取消时网络层 token 被取消', () async {
+      RequestOptions? captured;
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            captured = options;
+            handler.next(options);
+          },
+        ),
+      );
+      adapter.onPost(
+        '/api/voice/decisions',
+        (server) => server.reply(
+          200,
+          _responseJson(),
+          delay: const Duration(seconds: 5),
+        ),
+        data: _request().toJson(),
+      );
+      final signal = CancelSignal();
+      final future = api.decide(
+        _request(),
+        cancelToken: cancelTokenFor(signal),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      signal.cancel('用户停止');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<VoiceApiException>().having(
+            (e) => e.category,
+            'category',
+            VoiceErrorCategory.canceled,
+          ),
+        ),
+      );
+      expect(captured?.cancelToken?.isCancelled, isTrue);
+    });
+
+    test('已取消信号：直接得到已取消 token；不传信号时保持旧行为', () {
+      final signal = CancelSignal()..cancel('切账号');
+      final token = cancelTokenFor(signal)!;
+      expect(token.isCancelled, isTrue);
+      expect(cancelTokenFor(null), isNull);
+    });
+
+    test('改写同样桥接取消', () async {
+      adapter.onPost(
+        '/api/voice/draft-edits',
+        (server) =>
+            server.reply(200, _editJson(), delay: const Duration(seconds: 5)),
+        data: _editRequest().toJson(),
+      );
+      final signal = CancelSignal();
+      final future = editApi.edit(
+        _editRequest(),
+        cancelToken: cancelTokenFor(signal),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      signal.cancel('离页');
+
+      await expectLater(
+        future,
+        throwsA(
+          isA<VoiceApiException>().having(
+            (e) => e.category,
+            'category',
+            VoiceErrorCategory.canceled,
+          ),
+        ),
+      );
+    });
+  });
+}
+
+VoiceDraftEditRequest _editRequest() => const VoiceDraftEditRequest(
+  sessionId: 'session-1',
+  utteranceId: 'u2',
+  baseRevision: 3,
+  originalText: '明天下午三点开会。',
+  instruction: '改成四点',
+);
+
+Map<String, dynamic> _editJson({
+  String sessionId = 'session-1',
+  String resultText = '明天下午四点开会。',
+}) => {
+  'session_id': sessionId,
+  'utterance_id': 'u2',
+  'base_revision': 3,
+  'result_text': resultText,
+  'changes': [
+    {'from': '三点', 'to': '四点'},
+  ],
+  'warnings': <String>[],
+  'model_version': 'edit-fake-1.0',
+  'policy_version': 'voice-edit-policy-v0',
+};

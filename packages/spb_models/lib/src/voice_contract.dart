@@ -1,0 +1,454 @@
+/// 连续语音决策/改写候选契约（V0，**尚未实现服务端路由**）。
+///
+/// 真源提案：`super_partyb/apps/go-api/docs/voice-contract-proposal.md`。
+/// 本文件是手写镜像，不是 codegen 输入；fixture 见
+/// `fixtures/voice-contract.json`（仅合成数据，由 `test/voice_contract_test.dart` 校验）。
+///
+/// 解析策略：
+/// - 缺字段、类型不符、非法分数/分布、未知关联字段抛 [FormatException]；
+///   消息只含字段名与期望，不含正文，便于上层转为固定错误类别。
+/// - 未知的辅助枚举（`negated_or_conditional` / `compound_or_ambiguous`）安全降级为
+///   unknown 并强制要求澄清，不伪装成 `no`。
+///
+/// 本文件不声明任何发送授权：`send` 只是候选意图，实际投递由领域会话与既有
+/// enqueue 事务另行决定。
+library;
+
+/// 语音意图闭集（服务端候选契约的镜像，顺序固定为分布校验顺序）。
+enum VoiceIntent { append, edit, send, rerecord, cancel, undo, unknown }
+
+/// 服务端两阶段决策的最终动作。clarify 交给客户端的重说流程。
+enum VoiceDecisionAction { append, edit, send, rerecord, cancel, undo, clarify }
+
+/// 辅助证据三值。`unknown` 与 `no` 不等价。
+enum VoiceEvidence { yes, no, unknown }
+
+/// 允许的澄清答复（与意图闭集分开：`adopt` 不是意图）。
+enum VoiceClarificationReply { adopt, discard, retry, rerecord }
+
+/// 单个意图的候选分数。
+class VoiceIntentCandidate {
+  const VoiceIntentCandidate({required this.intent, required this.score});
+
+  final VoiceIntent intent;
+
+  /// Jev 分布中的单项概率，`[0,1]`；不是正确率或授权。
+  final double score;
+}
+
+/// 明确关联的待答对象。`baseRevision` 是该对象自己的基础版本。
+class VoiceClarificationTarget {
+  const VoiceClarificationTarget({
+    required this.candidateId,
+    required this.sourceUtteranceId,
+    required this.baseRevision,
+    required this.allowedReplies,
+  });
+
+  final String candidateId;
+  final String sourceUtteranceId;
+  final int baseRevision;
+  final List<VoiceClarificationReply> allowedReplies;
+}
+
+/// 决策请求。`allowedIntents` 只限定可执行动作，不裁剪响应分布。
+class VoiceDecisionRequest {
+  const VoiceDecisionRequest({
+    required this.sessionId,
+    required this.utteranceId,
+    required this.baseRevision,
+    required this.draftText,
+    required this.latestText,
+    required this.allowedIntents,
+    this.clarification,
+    this.resolveAction = false,
+  });
+
+  final String sessionId;
+  final String utteranceId;
+  final int baseRevision;
+  final String draftText;
+  final String latestText;
+  final List<VoiceIntent> allowedIntents;
+  final VoiceClarificationTarget? clarification;
+  final bool resolveAction;
+
+  Map<String, dynamic> toJson() => {
+    'session_id': sessionId,
+    'utterance_id': utteranceId,
+    'base_revision': baseRevision,
+    'draft_text': draftText,
+    'latest_text': latestText,
+    if (resolveAction) 'resolve_action': true,
+    'allowed_intents': [
+      for (final intent in allowedIntents) voiceIntentWireName(intent),
+    ],
+    if (clarification != null)
+      'clarification': {
+        'candidate_id': clarification!.candidateId,
+        'source_utterance_id': clarification!.sourceUtteranceId,
+        'base_revision': clarification!.baseRevision,
+        'allowed_replies': [
+          for (final reply in clarification!.allowedReplies)
+            voiceClarificationReplyWireName(reply),
+        ],
+      },
+  };
+}
+
+/// 决策响应。
+///
+/// 构造时校验：七类分布、总和 1（容差 1e-6）、有限分数、margin 与 top1-top2 一致、
+/// `concentration` 在 `[0,1]`、关联字段非空、版本非空。
+class VoiceDecisionResponse {
+  VoiceDecisionResponse({
+    required this.sessionId,
+    required this.utteranceId,
+    required this.baseRevision,
+    required this.decisionId,
+    required this.candidates,
+    this.action,
+    required this.margin,
+    required this.concentration,
+    required this.negatedOrConditional,
+    required this.compoundOrAmbiguous,
+    required this.requiresClarification,
+    required this.modelVersion,
+    required this.policyVersion,
+  }) {
+    _requireNonEmpty('session_id', sessionId);
+    _requireNonEmpty('utterance_id', utteranceId);
+    _requireNonEmpty('decision_id', decisionId);
+    _requireNonEmpty('model_version', modelVersion);
+    _requireNonEmpty('policy_version', policyVersion);
+    _requireVersion('base_revision', baseRevision);
+    if (candidates.length != VoiceIntent.values.length) {
+      throw FormatException(
+        'candidates 数量应为 ${VoiceIntent.values.length}：${candidates.length}',
+      );
+    }
+    final seen = <VoiceIntent>{};
+    var total = 0.0;
+    for (final candidate in candidates) {
+      if (!seen.add(candidate.intent)) {
+        throw FormatException('candidates 含重复意图：${candidate.intent.name}');
+      }
+      final score = candidate.score;
+      if (!score.isFinite || score < 0 || score > 1) {
+        throw FormatException('candidates 分数非法：${candidate.intent.name}');
+      }
+      total += score;
+    }
+    if ((total - 1).abs() > 1e-6) {
+      throw FormatException('candidates 分数总和应为 1：$total');
+    }
+    final sorted = _sortedScores();
+    final expectedMargin = sorted[0] - sorted[1];
+    if (!margin.isFinite || margin < 0 || margin > 1) {
+      throw FormatException('margin 非法：$margin');
+    }
+    if ((margin - expectedMargin).abs() > 1e-6) {
+      throw FormatException('margin 与 top1-top2 不一致：$margin');
+    }
+    if (!concentration.isFinite || concentration < 0 || concentration > 1) {
+      throw FormatException('concentration 非法：$concentration');
+    }
+    // 未知辅助枚举与未知/冲突意图都不能被当作已验证的否定或非歧义证据。
+    if (negatedOrConditional == VoiceEvidence.unknown ||
+        compoundOrAmbiguous == VoiceEvidence.unknown ||
+        topIntent == VoiceIntent.unknown) {
+      requiresClarification = true;
+    }
+  }
+
+  factory VoiceDecisionResponse.fromJson(Map<String, dynamic> json) {
+    final candidates = _objects(json, 'candidates')
+        .map((raw) {
+          final intent = parseVoiceIntent(raw['intent']);
+          final score = raw['score'];
+          if (score is! num || !score.toDouble().isFinite) {
+            throw FormatException('candidates 分数应为有限数值：${raw['intent']}');
+          }
+          return VoiceIntentCandidate(intent: intent, score: score.toDouble());
+        })
+        .toList(growable: false);
+    final clarification = json['requires_clarification'];
+    if (clarification is! bool) {
+      throw FormatException(
+        'requires_clarification 应为布尔：${clarification.runtimeType}',
+      );
+    }
+    VoiceDecisionAction? action;
+    if (json.containsKey('action')) {
+      action = VoiceDecisionAction.values
+          .where((v) => v.name == json['action'])
+          .firstOrNull;
+      if (action == null) throw const FormatException('action 不合法');
+    }
+    return VoiceDecisionResponse(
+      action: action,
+      sessionId: _requiredString(json, 'session_id'),
+      utteranceId: _requiredString(json, 'utterance_id'),
+      baseRevision: _requiredVersion(json, 'base_revision'),
+      decisionId: _requiredString(json, 'decision_id'),
+      candidates: candidates,
+      margin: _requiredDouble(json, 'margin'),
+      concentration: _requiredDouble(json, 'concentration'),
+      negatedOrConditional: parseVoiceEvidence(json['negated_or_conditional']),
+      compoundOrAmbiguous: parseVoiceEvidence(json['compound_or_ambiguous']),
+      requiresClarification: clarification,
+      modelVersion: _requiredString(json, 'model_version'),
+      policyVersion: _requiredString(json, 'policy_version'),
+    );
+  }
+
+  final String sessionId;
+  final String utteranceId;
+  final int baseRevision;
+  final String decisionId;
+  final List<VoiceIntentCandidate> candidates;
+  final VoiceDecisionAction? action;
+  final double margin;
+  final double concentration;
+  final VoiceEvidence negatedOrConditional;
+  final VoiceEvidence compoundOrAmbiguous;
+
+  /// 未知意图或未知辅助证据时为 true（构造时已强制）。
+  bool requiresClarification;
+
+  final String modelVersion;
+  final String policyVersion;
+
+  /// 最高分意图。并列时按闭集顺序取前者，调用方仍须检查 [margin] 与澄清。
+  VoiceIntent get topIntent {
+    VoiceIntent? best;
+    var bestScore = -1.0;
+    for (final intent in VoiceIntent.values) {
+      final score = scoreOf(intent);
+      if (score > bestScore) {
+        bestScore = score;
+        best = intent;
+      }
+    }
+    return best ?? VoiceIntent.unknown;
+  }
+
+  double scoreOf(VoiceIntent intent) =>
+      candidates.firstWhere((candidate) => candidate.intent == intent).score;
+
+  List<double> _sortedScores() {
+    final scores = candidates.map((candidate) => candidate.score).toList();
+    scores.sort((a, b) => b.compareTo(a));
+    return scores;
+  }
+}
+
+/// 草稿改写请求。`instruction` 是关联的原始口述，不是 Jev 生成的自由文本。
+class VoiceDraftEditRequest {
+  const VoiceDraftEditRequest({
+    required this.sessionId,
+    required this.utteranceId,
+    required this.baseRevision,
+    required this.originalText,
+    required this.instruction,
+  });
+
+  final String sessionId;
+  final String utteranceId;
+  final int baseRevision;
+  final String originalText;
+  final String instruction;
+
+  Map<String, dynamic> toJson() => {
+    'session_id': sessionId,
+    'utterance_id': utteranceId,
+    'base_revision': baseRevision,
+    'original_text': originalText,
+    'instruction': instruction,
+  };
+}
+
+/// 模型给出的辅助变更项（非权威 diff）。
+class VoiceDraftChange {
+  const VoiceDraftChange({required this.from, required this.to});
+
+  final String from;
+  final String to;
+}
+
+/// 草稿改写响应。
+///
+/// `changes` 仅辅助展示，客户端要自行算 diff；`warnings` 是可见提示。
+class VoiceDraftEditResponse {
+  VoiceDraftEditResponse({
+    required this.sessionId,
+    required this.utteranceId,
+    required this.baseRevision,
+    required this.resultText,
+    required this.changes,
+    required this.warnings,
+    required this.modelVersion,
+    required this.policyVersion,
+  }) {
+    _requireNonEmpty('session_id', sessionId);
+    _requireNonEmpty('utterance_id', utteranceId);
+    _requireVersion('base_revision', baseRevision);
+    if (resultText.trim().isEmpty) {
+      throw const FormatException('result_text 不能为空');
+    }
+    if (resultText.runes.length > maxVoiceDraftScalars) {
+      throw const FormatException(
+        'result_text 超过 $maxVoiceDraftScalars 个 scalar',
+      );
+    }
+    if (changes.length > 100) {
+      throw FormatException('changes 超过 100 项：${changes.length}');
+    }
+    for (final change in changes) {
+      if (change.from.runes.length > maxVoiceDraftScalars ||
+          change.to.runes.length > maxVoiceDraftScalars) {
+        throw const FormatException('changes 单项文本超过草稿上限');
+      }
+    }
+    if (warnings.length > 20) {
+      throw FormatException('warnings 超过 20 项：${warnings.length}');
+    }
+    for (final warning in warnings) {
+      if (warning.runes.length > 256) {
+        throw const FormatException('warnings 单项超过 256 个 scalar');
+      }
+    }
+    _requireNonEmpty('model_version', modelVersion);
+    _requireNonEmpty('policy_version', policyVersion);
+  }
+
+  factory VoiceDraftEditResponse.fromJson(Map<String, dynamic> json) {
+    final changes = _objects(json, 'changes')
+        .map(
+          (raw) => VoiceDraftChange(
+            from: _stringValue(raw, 'from'),
+            to: _stringValue(raw, 'to'),
+          ),
+        )
+        .toList(growable: false);
+    final warnings = _strings(json, 'warnings');
+    return VoiceDraftEditResponse(
+      sessionId: _requiredString(json, 'session_id'),
+      utteranceId: _requiredString(json, 'utterance_id'),
+      baseRevision: _requiredVersion(json, 'base_revision'),
+      resultText: _requiredString(json, 'result_text'),
+      changes: changes,
+      warnings: warnings,
+      modelVersion: _requiredString(json, 'model_version'),
+      policyVersion: _requiredString(json, 'policy_version'),
+    );
+  }
+
+  final String sessionId;
+  final String utteranceId;
+  final int baseRevision;
+  final String resultText;
+  final List<VoiceDraftChange> changes;
+  final List<String> warnings;
+  final String modelVersion;
+  final String policyVersion;
+}
+
+/// 草稿上限（Unicode scalar，与服务端候选提案一致）。
+const int maxVoiceDraftScalars = 16000;
+
+/// 意图的 wire 名称（snake_case 闭集）。
+String voiceIntentWireName(VoiceIntent intent) => intent.name;
+
+/// 解析意图；未知值不降级为 append/unknown，直接报错交给上层保留候选。
+VoiceIntent parseVoiceIntent(Object? value) {
+  for (final intent in VoiceIntent.values) {
+    if (value == voiceIntentWireName(intent)) return intent;
+  }
+  throw FormatException('未知意图：${value.runtimeType}');
+}
+
+/// 解析辅助证据；未知或缺失安全降级为 [VoiceEvidence.unknown]。
+VoiceEvidence parseVoiceEvidence(Object? value) {
+  if (value == 'yes') return VoiceEvidence.yes;
+  if (value == 'no') return VoiceEvidence.no;
+  return VoiceEvidence.unknown;
+}
+
+/// 澄清答复的 wire 名称。
+String voiceClarificationReplyWireName(VoiceClarificationReply reply) =>
+    reply.name;
+
+String _requiredString(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! String || value.isEmpty) {
+    throw FormatException('$key 应为非空字符串：${value.runtimeType}');
+  }
+  return value;
+}
+
+String _stringValue(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! String) {
+    throw FormatException('$key 应为字符串：${value.runtimeType}');
+  }
+  return value;
+}
+
+int _requiredVersion(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! int) {
+    throw FormatException('$key 应为整数：${value.runtimeType}');
+  }
+  _requireVersion(key, value);
+  return value;
+}
+
+double _requiredDouble(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! num || !value.toDouble().isFinite) {
+    throw FormatException('$key 应为有限数值：${value.runtimeType}');
+  }
+  return value.toDouble();
+}
+
+List<Map<String, dynamic>> _objects(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! List) {
+    throw FormatException('$key 应为数组：${value.runtimeType}');
+  }
+  return value
+      .map((item) {
+        if (item is! Map<String, dynamic>) {
+          throw FormatException('$key 元素应为对象：${item.runtimeType}');
+        }
+        return item;
+      })
+      .toList(growable: false);
+}
+
+List<String> _strings(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value is! List) {
+    throw FormatException('$key 应为数组：${value.runtimeType}');
+  }
+  return value
+      .map((item) {
+        if (item is! String) {
+          throw FormatException('$key 元素应为字符串：${item.runtimeType}');
+        }
+        return item;
+      })
+      .toList(growable: false);
+}
+
+void _requireNonEmpty(String key, String value) {
+  if (value.isEmpty) throw FormatException('$key 不能为空');
+}
+
+void _requireVersion(String key, int value) {
+  // JSON 安全整数边界：超过它会在 JS/Go 侧丢精度。
+  if (value < 0 || value > 9007199254740991) {
+    throw FormatException('$key 超出非负安全整数范围：$value');
+  }
+}
