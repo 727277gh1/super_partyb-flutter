@@ -184,6 +184,48 @@ void main() {
     });
   }
 
+  test('空转写按没听清消费，同一采集流继续接收下一句', () async {
+    transcripts = ['', '听清了'];
+    await controller.startContinuousListening();
+    await completeUtterance();
+    expect(controller.transcript, '');
+    expect(controller.error, '没有听清这一句，请重说');
+    expect(controller.canRetry, isFalse);
+    controller.acknowledgeTranscript(controller.transcriptRevision);
+    expect(controller.phase, VoiceActivationPhase.listening);
+    await completeUtterance();
+    expect(controller.transcript, '听清了');
+    expect(source.starts, 1);
+  });
+
+  test('上传前裁剪 pre-roll 首部静音，保留 200ms 起声上下文', () async {
+    controller.dispose();
+    controller = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (recording) async {
+        uploads.add(recording);
+        return '一句话';
+      },
+      onWake: () async {},
+      now: () => now,
+      continuousConfig: const ContinuousCaptureConfig(
+        preRollFrames: 40,
+        silenceFrames: 15,
+      ),
+    );
+    await controller.startContinuousListening();
+    feed(List.generate(50, (_) => _silence()));
+    await completeUtterance();
+    // 200ms 头部 + 400ms 语音 + 200ms 尾部，且 WAV data 长度随之重写。
+    expect(uploads.single.bytes.length, 44 + 40 * 640);
+    expect(
+      ByteData.sublistView(uploads.single.bytes).getUint32(40, Endian.little),
+      40 * 640,
+    );
+  });
+
   for (final totalFrames in [155, 156]) {
     test('整段录音裁掉尾部静音后按长度选择本地口令或完整转写', () async {
       var probes = 0;

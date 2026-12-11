@@ -11,6 +11,7 @@ import 'package:spb_domain/spb_domain.dart';
 
 import 'voice_activation_diagnostics.dart';
 import 'voice_recorder.dart';
+import 'speech_audio.dart';
 import 'speech_record_config.dart';
 import 'local_speaker.dart';
 import 'local_voice_command.dart';
@@ -1466,6 +1467,7 @@ class VoiceActivationController extends ChangeNotifier {
     if (trimFrames > 0) {
       pcm = Uint8List.sublistView(pcm, 0, pcm.length - trimFrames * frameBytes);
     }
+    pcm = trimSpeechPcm16(pcm);
     _lastQuality = _measureQuality(pcm);
     // 收句后立即丢弃缓冲：转写期间的插件音频不能成为下一句的 pre-roll。
     _preRoll.clear();
@@ -1558,13 +1560,15 @@ class VoiceActivationController extends ChangeNotifier {
                   : await transcribe(recording))
               .trim();
       if (_disposed || epoch != _epoch || signal.isCancelled) return;
-      if (text.isEmpty) throw const FormatException();
       if (identical(_transcribeSignal, signal)) _transcribeSignal = null;
+      // 空文本也是已完成的一句，交给页面按「没听清」消费后恢复监听；
+      // 不保留相同音频反复重试，也不把它误报成网络或配置故障。
       transcript = text;
       transcriptRevision++;
       _retryAudio = null;
+      error = text.isEmpty ? '没有听清这一句，请重说' : null;
       phase = VoiceActivationPhase.review;
-      _diagnosticEvent('转写完成，等待草稿消费');
+      _diagnosticEvent(text.isEmpty ? '未识别到语音，等待继续听写' : '转写完成，等待草稿消费');
       _notify();
     } catch (_) {
       // 音频留在有界内存中供重试，错误在语音面板内展示。

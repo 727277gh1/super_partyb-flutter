@@ -76,6 +76,9 @@ class SpeechApi {
         ),
       );
       final status = response.statusCode ?? 0;
+      if (_isNoSpeech(status, response.data)) {
+        return const SpeechTranscription(text: '');
+      }
       if (status < 200 || status >= 300) {
         throw HttpError(status, '语音转写请求失败', body: _bodyPreview(response.data));
       }
@@ -88,11 +91,19 @@ class SpeechApi {
         }
         throw NetworkError('请求已取消', cause: error, retryable: false);
       }
+      if (_isNoSpeech(error.response?.statusCode, error.response?.data)) {
+        return const SpeechTranscription(text: '');
+      }
       throw mapDioError(error);
     } finally {
       budgetTimer?.cancel();
     }
   }
+
+  // 将新契约的「没听清」归一为无文本结果，兼容旧服务端的 200 + 空 text。
+  // 只认 HTTP 422 与固定 code，其他业务错误仍按失败透出。
+  bool _isNoSpeech(int? status, Object? data) =>
+      status == 422 && data is Map && data['code'] == 'no_speech';
 
   Map<String, dynamic> _asMap(Object? value) {
     if (value is Map<String, dynamic>) return value;

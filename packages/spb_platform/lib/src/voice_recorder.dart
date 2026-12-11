@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:record/record.dart';
 import 'package:spb_core/spb_core.dart';
 
+import 'speech_audio.dart';
 import 'speech_record_config.dart';
 
 /// 本地录音文件。音频只保存在临时目录，停止录音后由 recorder 读取并删除。
@@ -79,7 +80,7 @@ class RecordVoiceRecorder implements VoiceRecorder {
       final bytes = await file.readAsBytes();
       if (bytes.isEmpty) throw StateError('录音内容为空');
       return VoiceRecording(
-        bytes: bytes,
+        bytes: trimSpeechWav(bytes),
         filename: 'voice.wav',
         contentType: 'audio/wav',
       );

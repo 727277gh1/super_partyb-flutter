@@ -177,6 +177,26 @@ void main() {
   });
 
   group('命令模式', () {
+    testWidgets('空转写退出一次性命令模式，不执行动作且保留草稿', (tester) async {
+      createVoice();
+      var opened = 0;
+      await tester.pumpWidget(build(onOpenSettings: () async => opened++));
+      await tester.enterText(
+        find.byKey(const ValueKey('overlay-input')),
+        '保留的草稿',
+      );
+      await enterCommandMode(tester);
+      _deliverTranscript(voice, '');
+      await tester.pump();
+      await tester.pump();
+      expect(opened, 0);
+      expect(find.text('保留的草稿'), findsOneWidget);
+      expect(find.text('没有听清这一句，请重说'), findsWidgets);
+      expect(find.text('退出命令模式'), findsNothing);
+      expect(voice.transcript, isNull);
+      await stopVoice(tester);
+    });
+
     testWidgets('命中「打开设置」→ 调用宿主回调并退出模式', (tester) async {
       createVoice();
       var opened = 0;

@@ -1034,6 +1034,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _consumeHandsFreeWake();
       final voice = widget.voiceActivation;
       final text = voice?.transcript;
+      if (voice?.phase == VoiceActivationPhase.review && text == '') {
+        // 新服务端 422/no_speech 与旧服务端空 text 都到这里。
+        // 先结束待处理句，再消费结果恢复采集，草稿与重录目标保持原样。
+        final pending = _continuousSession.pendingToken;
+        if (pending != null) {
+          _continuousSession.applyTranscript(pending, '');
+        }
+        voice!.acknowledgeTranscript(voice.transcriptRevision);
+        setState(() {
+          _commandMode = false;
+          _commandArmed = false;
+          _hint = const Hint('没有听清这一句，请重说', HintKind.info);
+        });
+        return;
+      }
       if (_continuousActive) {
         _onContinuousVoiceChanged(voice);
         return;

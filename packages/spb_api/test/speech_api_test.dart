@@ -60,6 +60,43 @@ void main() {
     );
   });
 
+  test('no_speech 与旧服务端空 text 都返回无文本，不归为网络失败', () async {
+    for (final status in [200, 422]) {
+      adapter.onPost(
+        '/api/speech/transcriptions',
+        (server) => server.reply(
+          status,
+          status == 422
+              ? {'code': 'no_speech', 'error': '没有识别到语音，请重说'}
+              : {'text': ''},
+        ),
+        data: Matchers.isA<FormData>(),
+      );
+      final result = await api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+      );
+      expect(result.text, isEmpty);
+    }
+  });
+
+  test('其他 422 不误判为没听清', () async {
+    adapter.onPost(
+      '/api/speech/transcriptions',
+      (server) => server.reply(422, {'code': 'invalid_audio'}),
+      data: Matchers.isA<FormData>(),
+    );
+    await expectLater(
+      api.transcribe(
+        audio: [1],
+        filename: 'voice.wav',
+        contentType: 'audio/wav',
+      ),
+      throwsA(isA<HttpError>().having((e) => e.statusCode, 'statusCode', 422)),
+    );
+  });
+
   test('响应缺少 text 时显式失败', () async {
     adapter.onPost(
       '/api/speech/transcriptions',

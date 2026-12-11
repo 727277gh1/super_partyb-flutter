@@ -138,6 +138,24 @@ void main() {
     await stopVoice(tester);
   });
 
+  testWidgets('空转写提示没听清，保留草稿并能继续下一句', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await deliverUtterance(tester, '已有草稿');
+    await deliverUtterance(tester, '');
+    expect(find.text('已有草稿'), findsOneWidget);
+    expect(find.text('没有听清这一句，请重说'), findsWidgets);
+    expect(voice.phase, VoiceActivationPhase.listening);
+    expect(voice.transcript, isNull);
+    expect(voice.canRetry, isFalse);
+    expect(submit.calls, isEmpty);
+    await deliverUtterance(tester, '下一句');
+    expect(find.text('已有草稿\n下一句'), findsOneWidget);
+    expect(source.starts, 1);
+    await stopVoice(tester);
+  });
+
   testWidgets('显式开始：开麦一次，逐句转写按顺序追加且只追加一次', (tester) async {
     createVoice();
     await tester.pumpWidget(build());
