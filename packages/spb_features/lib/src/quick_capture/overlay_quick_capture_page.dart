@@ -4150,7 +4150,40 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                   label: const Text('复制回复'),
                 ),
               ],
+              // ## 输入框必须是第一屏的第一个元素
+              //
+              // 悬浮窗按内容贴合高度、上限 480（`kOverlayMaxWindowHeight`）。
+              // 语音控件在 `off` 相位下只有一行工具条，但一旦出现状态行、连续
+              // 听写的暂停/撤销/状态、改写差异，就很容易把输入框挤到折叠线
+              // 以下——按下 Alt+Space 想打字，却要先滚动。故语音与改写一律
+              // 排在输入框**之后**。
+              Focus(
+                onKeyEvent: _onKey,
+                child: TextField(
+                  key: const ValueKey('overlay-input'),
+                  controller: _controller,
+                  focusNode: _focusNode,
+                  autofocus: widget.autofocus,
+                  enabled: !_busy && !_fillBusy,
+                  // 多行 + 限高：输入长内容时最多长到 4 行，之后内部滚动。
+                  minLines: 1,
+                  maxLines: 4,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  decoration: InputDecoration(
+                    hintText: _hintText,
+                    prefixIcon: const Icon(Icons.bolt_outlined),
+                    suffixIcon: _buildSuffixIcon(),
+                  ),
+                ),
+              ),
+              // 附件紧跟输入框：它们是同一条草稿的两个部分，也贴着「添加文件」
+              // 那个按钮，不再跨过整块语音控件。
+              if (_attachments.isNotEmpty) _buildAttachmentList(scheme),
+              // 语音与改写工具条：输入框之后的第二屏内容。改写差异放在最前，
+              // 因为它描述的就是上面那个框里的字被改成了什么。
               if (widget.voiceActivation != null) ...[
+                _buildEditPanel(),
                 if (widget.voiceActivation!.phase != VoiceActivationPhase.off)
                   VoiceActivationControls(controller: widget.voiceActivation!),
                 Wrap(
@@ -4230,30 +4263,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                     ),
                   ),
                 ],
-                _buildEditPanel(),
                 const SizedBox(height: SpbSpacing.sm),
               ],
-              if (_attachments.isNotEmpty) _buildAttachmentList(scheme),
-              Focus(
-                onKeyEvent: _onKey,
-                child: TextField(
-                  key: const ValueKey('overlay-input'),
-                  controller: _controller,
-                  focusNode: _focusNode,
-                  autofocus: widget.autofocus,
-                  enabled: !_busy && !_fillBusy,
-                  // 多行 + 限高：输入长内容时最多长到 4 行，之后内部滚动。
-                  minLines: 1,
-                  maxLines: 4,
-                  keyboardType: TextInputType.multiline,
-                  textInputAction: TextInputAction.newline,
-                  decoration: InputDecoration(
-                    hintText: _hintText,
-                    prefixIcon: const Icon(Icons.bolt_outlined),
-                    suffixIcon: _buildSuffixIcon(),
-                  ),
-                ),
-              ),
               const SizedBox(height: SpbSpacing.sm),
               // 提示独立成行（见 [_buildHintRow]）：它此前挤在 footer 的 `Row` 里
               // 与「取消/发送」抢宽度，且不封顶——长错误换行会把按钮行顶高，
@@ -4849,7 +4860,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   Widget _buildAttachmentList(ColorScheme scheme) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
+      padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
       child: Wrap(
         spacing: SpbSpacing.sm,
         runSpacing: SpbSpacing.xs,

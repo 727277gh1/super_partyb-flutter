@@ -73,6 +73,16 @@ class _FakeDragDrop implements DragDropCapability {
 
 Widget _host(Widget child) => MaterialApp(home: child);
 
+/// 不开麦的音频源：本组测试只关心布局顺序，不碰采集。
+class _SilentAudio implements PcmAudioSource {
+  @override
+  Future<Stream<Uint8List>> start() async => const Stream.empty();
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> dispose() async {}
+}
+
 DroppedFile _file(String name, [List<int>? bytes]) =>
     DroppedFile.fromBytes(name: name, bytes: bytes ?? const [1, 2, 3]);
 
@@ -464,6 +474,76 @@ void main() {
       );
       expect(hit.width, greaterThanOrEqualTo(48));
       expect(hit.height, greaterThanOrEqualTo(48));
+    });
+  });
+
+  group('输入框在首位', () {
+    VoiceActivationController silentVoice() => VoiceActivationController(
+      source: _SilentAudio(),
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+    );
+
+    testWidgets('语音工具条排在输入框下方', (tester) async {
+      // 悬浮窗按内容贴合高度、上限 480（`kOverlayMaxWindowHeight`）。语音控件
+      // 一旦展开（状态行 + 工具条 + 连续听写的暂停/撤销/状态）就能把输入框
+      // 顶到折叠线以下：按 Alt+Space 想打字，却要先滚动。
+      final voice = silentVoice();
+      addTearDown(voice.dispose);
+      await tester.pumpWidget(
+        _host(
+          OverlayQuickCapturePage(
+            submit: submit.call,
+            dragDrop: dragDrop,
+            voiceActivation: voice,
+            onOpenHandsFree: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final input = tester.getRect(find.byKey(const Key('overlay-input')));
+      for (final key in const [
+        'overlay-open-hands-free',
+        'overlay-voice-command',
+        'overlay-continuous-voice',
+      ]) {
+        expect(
+          tester.getRect(find.byKey(ValueKey(key))).top,
+          greaterThanOrEqualTo(input.bottom),
+          reason: '$key 必须排在输入框之后',
+        );
+      }
+    });
+
+    testWidgets('附件 chip 紧跟输入框（不跨过语音控件）', (tester) async {
+      final voice = silentVoice();
+      addTearDown(voice.dispose);
+      await tester.pumpWidget(
+        _host(
+          OverlayQuickCapturePage(
+            submit: submit.call,
+            dragDrop: dragDrop,
+            voiceActivation: voice,
+            onOpenHandsFree: () {},
+          ),
+        ),
+      );
+      dragDrop.captured!([_file('report.pdf')]);
+      await tester.pumpAndSettle();
+
+      final input = tester.getRect(find.byKey(const Key('overlay-input')));
+      final chip = tester.getRect(find.text('report.pdf'));
+      expect(chip.top, greaterThanOrEqualTo(input.bottom));
+      expect(
+        chip.bottom,
+        lessThanOrEqualTo(
+          tester.getRect(find.byKey(const Key('overlay-voice-command'))).top,
+        ),
+        reason: '附件是同一条草稿的一部分，要贴着输入框',
+      );
     });
   });
 

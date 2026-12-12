@@ -898,6 +898,50 @@ overflow，故门禁全绿而界面不可用——与 §6.16（窄屏 AppBar 溢
 | 状态行不再区分宿主（永远显示键位说明） | 页面 **1** 条 + 移动端 router **1** 条 |
 | `canPop: true`（恢复静默丢弃） | 页面 **4** 条 |
 | 去掉提交中的拦截 | 页面 **1** 条 |
+
+#### 布局顺序（2026-12）：输入框必须第一屏可见
+
+同一个页面的**卡片内容顺序**曾被语音功能挤乱：fill 模式行 → 语音状态/工具条 →
+连续听写的暂停/撤销/状态 → 改写差异 → 附件 → **输入框** → 按钮行。语音控件在
+`off` 相位只有一行，但一旦连续听写在跑，前四块就把输入框顶到了折叠线以下——
+悬浮窗按内容贴合高度、上限 480（`kOverlayMaxWindowHeight`），按下 `Alt+Space`
+想打字的人得先滚动。
+
+现在的顺序（除 fill 模式行外，输入框是第一屏第一元素）：
+
+| 顺序 | 内容 | 依据 |
+|---|---|---|
+| 1 | fill 模式复选框 / 生成状态 | 它改变输入框的语义（描述 vs 正文），必须在输入框之前 |
+| 2 | **输入框** | 主任务：唤起 → 光标在框里 → 回车发送 |
+| 3 | 附件 chip | 同一条草稿的另一半，且贴着框内的「添加文件」按钮 |
+| 4 | 改写差异 → 语音状态/工具条 → 连续听写暂停/撤销/状态 | 都在**改上面那个框里的字**，排在框之后就顺理成章 |
+| 5 | 错误提示行（`_buildHintRow`） | 独立成行，见下 |
+| 6 | 按钮行 | |
+
+三条配套约束：
+
+- **错误提示独占一行**（`overlay-hint`）：此前它是状态行的一个分支，挤在 footer 的
+  `Row` 里与「取消/发送」抢宽度、只有 `bodySmall` 那么宽且不封顶——长错误换行会把
+  按钮行顶高，窗口跟着跳。现在 `bodyMedium` + 两行封顶，超过 40 字给「详情」打开
+  完整文本（与免手页 `hands-free-feedback-detail` 同一阈值与同一个对话框）。
+- **发送禁用必须给原因**（`overlay-submit-gate`）：`_submitBlockedReason` 与免手页
+  共用，普通页传 `continuousStatusVisible: _continuousActive` 跳过连续听写状态行
+  已经说过的几条（否则窗口里同一句话出现两遍）。注意它首行是
+  `_canSubmit && !_hasOversizedAttachment`——只看 `_canSubmit` 会让「附件超限」
+  那条原因永远不可达（超限本来就不在 `_canSubmit` 里）。
+- **触控下限 48 dp 由 `_withTouchTargets` 统一套在卡片外**（`_kTouchTarget`）：
+  此前只有免手分支设了它，手机上走普通布局时按钮仍是 Material 默认高度；
+  附件 chip 的 ✕ 也从 16 dp 命中区改到 48 dp（可见图标不变，提交中留同尺寸占位
+  以免 chip 突然缩矮）。
+
+#### 测试
+
+| 位置 | 钉住 |
+|---|---|
+| `overlay_quick_capture_page_test.dart` 「输入框在首位」 | 三个语音入口都在输入框**下方**；附件 chip 夹在输入框与语音工具条之间 |
+| 同上「提示与发送门控」 | 提示行在按钮行上方；长错误有「详情」并打开完整文本；短提示不给入口；附件不可读时状态行说明原因；`Esc` 清空后提示「再按一次关闭」 |
+| 同上「触控下限」 | 两种宿主下发送按钮都 ≥ 48 dp；附件 ✕ 命中区 ≥ 48 dp |
+| `packages/spb_ui/test/spb_ui_test.dart` | `HintLine` 整行是 `liveRegion`；`maxLines` 可封顶 |
 | 无草稿也弹框 | 页面 **1** 条 |
 | 桌面端不传 `showKeyboardHints` | 桌面端 router **1** 条 |
 
@@ -1138,7 +1182,7 @@ diff 图确认只是按钮胶囊高度 compact→standard 的预期变化（测�
 | 待处理计数胶囊 | `badgeCount` | 纯数字，字距归零 |
 | `turn_detail_panel` 的 `用户输入`、`下一步输入预览` | `badge` | 区块标签，不是元数据 |
 | `map_spec_card` 的地点/路线小节头 | `badge` | 带图标的小节标签 |
-| `overlay_quick_capture_page` 的状态行、快捷键说明、附件大小 | `listMeta` | 与 `HintLine`（`bodySmall`）同一档 |
+| `overlay_quick_capture_page` 的状态行、快捷键说明、附件大小 | `listMeta` | 与 `HintLine`（`bodySmall`）同一档；该页的**错误提示行**是例外，用 `bodyMedium`（见 §6.70「布局顺序」） |
 
 同时归零的 6 处透明度：`conversation_page` 4 处（`N 段` / `队列` / `最近` /
 目标停止的 `turns`）、`turn_status` 1 处（状态详情）、`pending_messages_bar`
