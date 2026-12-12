@@ -94,6 +94,11 @@ void main() {
       ),
     );
     expect(find.text('语音唤醒（实验功能）'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('voice-microphone-route-help')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('不保证一定使用耳机麦克风'), findsOneWidget);
     final toggle = find.byKey(const ValueKey('voice-enable'));
     final enroll = find.byKey(const ValueKey('voice-enroll'));
     expect(enroll, findsNothing);

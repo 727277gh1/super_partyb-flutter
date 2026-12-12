@@ -93,6 +93,10 @@ class _VoiceActivationSettingsCardState
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const Text('打开免手页即可直接说话，无需唤醒词。只有想用声音打开输入入口时，才需要开启下面的监听。'),
+              const Text(
+                '麦克风会由系统按当前路由选择；连接有线或蓝牙耳机时，不保证一定使用耳机麦克风。更换耳机或麦克风后，建议重新录制唤醒词/注册声纹并实测。录音时当前输入设备断开可能导致采集暂停。',
+                key: ValueKey('voice-microphone-route-help'),
+              ),
               SwitchListTile(
                 key: const ValueKey('voice-enable'),
                 contentPadding: EdgeInsets.zero,
