@@ -83,6 +83,13 @@ typedef VoiceDraftEditCancellable = Future<VoiceDraftEditResponse> Function(
 /// 只是晚了一点。这个偏差是可接受的（反过来调大才会造成误导）。
 const int kOverlayMaxAttachmentBytes = 50 * 1024 * 1024;
 
+/// 附件区折叠前最多直接渲染几个 chip（其余收进 `+N`）。
+///
+/// 窗口高度贴合内容（[onContentHeight]），每多一排 chip 窗口就长高一截，
+/// 看上去像「拖个文件窗就跳一下」。钉在 3 个：720 宽下刚好两排，再多也
+/// 不再长高；超限或不可读的附件例外（见 `_attachmentsCollapsed`）。
+const int kOverlayMaxVisibleAttachments = 3;
+
 /// 全局悬浮输入窗页面。
 ///
 /// ## 用途
@@ -430,6 +437,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   final _focusNode = FocusNode();
 
   final _attachments = <_PendingAttachment>[];
+
+  /// 附件区是否已展开（超过 [kOverlayMaxVisibleAttachments] 时才有意义）。
+  bool _attachmentsExpanded = false;
 
   bool _busy = false;
   bool _dragging = false;
@@ -2759,6 +2769,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   bool get _hasOversizedAttachment =>
       _attachments.any((a) => a.tooLarge || a.size < 0);
 
+  /// 附件是否该折叠（只渲染前 [kOverlayMaxVisibleAttachments] 个 + `+N`）。
+  ///
+  /// 有超限/不可读的附件时**强制展开**：把「为什么发不出去」的那个附件藏在
+  /// `+N` 后面，用户只会看到一个没有理由的禁用按钮。
+  bool get _attachmentsCollapsed =>
+      _attachments.length > kOverlayMaxVisibleAttachments &&
+      !_attachmentsExpanded &&
+      !_hasOversizedAttachment;
+
   /// 入口（按钮/Enter）的受控提交：先统一过门控，再认领事务。
   Future<void> _handleSubmit({bool automatic = false}) async {
     if (!_canSubmit) return;
@@ -4926,13 +4945,19 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   Widget _buildAttachmentList(ColorScheme scheme) {
+    final collapsed = _attachmentsCollapsed;
+    final visible = collapsed
+        ? kOverlayMaxVisibleAttachments
+        : _attachments.length;
+    final hidden = _attachments.length - visible;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
       child: Wrap(
         spacing: SpbSpacing.sm,
         runSpacing: SpbSpacing.xs,
         children: [
-          for (var i = 0; i < _attachments.length; i++)
+          // 索引必须用**真实**下标（折叠时也是）：移除靠 removeAt(i)。
+          for (var i = 0; i < visible; i++)
             _AttachmentChip(
               key: ValueKey('overlay-attachment-$i'),
               name: _attachments[i].displayName,
@@ -4941,6 +4966,22 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               onRemove: _busy
                   ? null
                   : () => setState(() => _attachments.removeAt(i)),
+            ),
+          if (hidden > 0)
+            _AttachmentOverflowChip(
+              key: const ValueKey('overlay-attachment-more'),
+              label: '+$hidden',
+              tooltip: '展开其余 $hidden 个附件',
+              icon: Icons.expand_more,
+              onPressed: () => setState(() => _attachmentsExpanded = true),
+            )
+          else if (_attachments.length > kOverlayMaxVisibleAttachments)
+            _AttachmentOverflowChip(
+              key: const ValueKey('overlay-attachment-more'),
+              label: '收起',
+              tooltip: '收起附件列表',
+              icon: Icons.expand_less,
+              onPressed: () => setState(() => _attachmentsExpanded = false),
             ),
         ],
       ),
@@ -5158,6 +5199,67 @@ class _ContentHeightReporterState extends State<_ContentHeightReporter> {
 }
 
 /// 附件 chip（名称 + 大小 + 移除）。
+/// 附件区的展开/收起入口（折叠时显示 `+N`）。
+///
+/// 与 [_AttachmentChip] 同视觉语言（圆角、主色、48 dp 命中区），但不带移除叉：
+/// 它是个开关，不是一个文件。
+class _AttachmentOverflowChip extends StatelessWidget {
+  const _AttachmentOverflowChip({
+    super.key,
+    required this.label,
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String label;
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final color = scheme.onSurfaceVariant;
+
+    // tooltip 只服务鼠标；读屏靠 Semantics 的 label（移动端无悬停）。
+    return Semantics(
+      button: true,
+      label: tooltip,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: color.withValues(alpha: 0.06),
+          shape: RoundedRectangleBorder(
+            side: BorderSide(color: color.withValues(alpha: 0.3)),
+            borderRadius: SpbRadius.inputAll,
+          ),
+          child: InkWell(
+            onTap: onPressed,
+            borderRadius: SpbRadius.inputAll,
+            // 48 dp 命中区，与附件 chip 的 ✕ 对齐。
+            child: SizedBox(
+              height: SpbSpacing.xxxl,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.sm),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: SpbSpacing.md, color: color),
+                    const SizedBox(width: SpbSpacing.xxs),
+                    Text(label, style: Theme.of(context).textTheme.bodySmall),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _AttachmentChip extends StatelessWidget {
   const _AttachmentChip({
     super.key,

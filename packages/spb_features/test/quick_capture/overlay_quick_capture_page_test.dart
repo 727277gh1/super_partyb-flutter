@@ -102,11 +102,15 @@ void main() {
     dragDrop = _FakeDragDrop();
   });
 
-  Widget build({VoidCallback? onClose}) => _host(
+  Widget build({
+    VoidCallback? onClose,
+    ValueChanged<double>? onContentHeight,
+  }) => _host(
     OverlayQuickCapturePage(
       submit: submit.call,
       dragDrop: dragDrop,
       onClose: onClose,
+      onContentHeight: onContentHeight,
     ),
   );
 
@@ -161,6 +165,128 @@ void main() {
       final att = submit.attachmentsOf(0).single;
       expect(att.path, isNull);
       expect(att.bytes, const [9, 9, 9]);
+    });
+  });
+
+  group('附件折叠', () {
+    testWidgets('不超过阈值时全部直接显示，不给 +N', (tester) async {
+      await tester.pumpWidget(build());
+      dragDrop.captured!([
+        for (var i = 1; i <= kOverlayMaxVisibleAttachments; i++)
+          _file('f$i.txt'),
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(
+          const ValueKey(
+            'overlay-attachment-${kOverlayMaxVisibleAttachments - 1}',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('overlay-attachment-more')),
+        findsNothing,
+        reason: '刚好看得下就不该多一个开关占位',
+      );
+    });
+
+    testWidgets('超过阈值折叠成 +N，再加附件内容高度不再变', (tester) async {
+      final heights = <double>[];
+      await tester.pumpWidget(build(onContentHeight: heights.add));
+      dragDrop.captured!([
+        for (var i = 1; i <= kOverlayMaxVisibleAttachments + 1; i++)
+          _file('f$i.txt'),
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(
+          const ValueKey('overlay-attachment-$kOverlayMaxVisibleAttachments'),
+        ),
+        findsNothing,
+        reason: '超出阈值的 chip 不该直接渲染',
+      );
+      expect(find.text('+1'), findsOneWidget);
+      expect(heights, isNotEmpty, reason: '前置条件：内容高度确实上报过');
+      final folded = heights.last;
+
+      // 再加两个：折叠后的内容高度必须不变，否则窗口会一段一段长高。
+      dragDrop.captured!([_file('f8.txt'), _file('f9.txt')]);
+      await tester.pumpAndSettle();
+      expect(find.text('+3'), findsOneWidget);
+      expect(heights.last, folded, reason: '折叠后附件数变多不该再撑高内容（窗口贴合内容）');
+    });
+
+    testWidgets('点 +N 展开全部，再点收起', (tester) async {
+      final heights = <double>[];
+      await tester.pumpWidget(build(onContentHeight: heights.add));
+      dragDrop.captured!([
+        for (var i = 1; i <= kOverlayMaxVisibleAttachments + 2; i++)
+          _file('f$i.txt'),
+      ]);
+      await tester.pumpAndSettle();
+      final folded = heights.last;
+
+      await tester.tap(find.byKey(const ValueKey('overlay-attachment-more')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(
+          const ValueKey(
+            'overlay-attachment-${kOverlayMaxVisibleAttachments + 1}',
+          ),
+        ),
+        findsOneWidget,
+        reason: '展开后最后一个附件也要能单独移除',
+      );
+      expect(find.text('收起'), findsOneWidget);
+      expect(
+        heights.last,
+        greaterThan(folded),
+        reason: '展开就是用户主动要看到全部（窗口可以长高），反向证明高度度量真的跟着 chip 走',
+      );
+
+      await tester.tap(find.byKey(const ValueKey('overlay-attachment-more')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(
+          const ValueKey('overlay-attachment-$kOverlayMaxVisibleAttachments'),
+        ),
+        findsNothing,
+      );
+      expect(find.text('+2'), findsOneWidget);
+    });
+
+    testWidgets('超限附件藏在折叠里会强制展开，不能把原因也藏掉', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('overlay-fold');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      // 稀疏文件：只改长度不占盘，避免在测试里真的写 50 MiB。
+      final big = File('${dir.path}/big.bin')..createSync();
+      big
+          .openSync(mode: FileMode.write)
+          .truncateSync(kOverlayMaxAttachmentBytes + 1);
+
+      await tester.pumpWidget(build());
+      // 超限附件放到折叠区之后的位置（第 4 个）。
+      await tester.runAsync(() async {
+        dragDrop.captured!([
+          for (var i = 1; i <= kOverlayMaxVisibleAttachments; i++)
+            _file('f$i.txt'),
+          _pathFile(big.path),
+        ]);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(
+          const ValueKey('overlay-attachment-$kOverlayMaxVisibleAttachments'),
+        ),
+        findsOneWidget,
+        reason: '有超限附件时必须展开：禁用的发送按钮需要用户看得见原因',
+      );
+      expect(find.text('+1'), findsNothing);
     });
   });
 
