@@ -51,8 +51,11 @@ class WindowSpec {
 
   /// 悬浮输入窗的标准配置（**纯文本**，无附件）。
   ///
-  /// 尺寸偏小且置顶，符合「一句话输入」的用途。
-  /// 带附件的版本见 [quickCaptureWithAttachments]。
+  /// 尺寸偏小且置顶，符合「一句话输入」的用途。带附件的版本见
+  /// [quickCaptureWithAttachments]。
+  ///
+  /// 它现在是单行悬浮窗的**尺寸基线**（未接到任何生产入口）：附件版宽 720、
+  /// 高度随内容贴合，桌面集成测试靠与本值的比较守住「附件版必须更宽」。
   static const quickCapture = WindowSpec(
     role: WindowRole.quickCapture,
     title: '快速输入',
@@ -70,8 +73,9 @@ class WindowSpec {
   /// # 为什么需要单独一个 spec 而不是把 quickCapture 改高
   ///
   /// 宽度（720 vs 640）与「高度随内容增长」这两点不同：宽 720 让附件 chip
-  /// 能并排放下两个，而 [quickCapture] 的尺寸被 `quick_capture_page_test.dart`
-  /// 断言为「输入框必须单行」，不能就地改。
+  /// 能并排放下两个，而 [quickCapture] 是 640×132 的单行基线，不能就地改
+  /// （悬浮窗最常用的是「一句话」，把它改成常驻高窗就是 2026-11 报障里
+  /// 「快捷对话窗口为什么有一大片空白」）。
   ///
   /// # 高度：进入时给**最小值**，之后按内容贴合
   ///

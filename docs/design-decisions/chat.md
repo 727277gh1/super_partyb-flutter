@@ -25,10 +25,12 @@
 `apps/spb_mobile/lib/router.dart` 中 `SpbRoutes` 的文档与 `providers.dart` 里
 `quickCaptureEnqueueUseCaseProvider` 的说明）。
 
-⚠️ `spb_features` 里仍保留 `QuickCapturePage` 组件（走同步端点、展示服务端
-归属判定结果、由 `onQueued` 交出导航目标），但**当前无生产调用点**，只被自身
-测试覆盖。这是**有意保留**而非遗漏：将来若需要「提交后立即导航」的场景
-（enqueue 拿不到 `groupId`，做不到），再把它接回去。
+⚠️ `spb_features` 里曾保留一个 `QuickCapturePage` 组件（走同步端点、展示服务端
+归属判定结果、由 `onQueued` 交出导航目标）。它已于 2026-12 删除：两端路由都已
+不走同步端点后，它再无生产调用点，只被自身测试覆盖——那意味着「两个页面两套
+键盘约定」的陷阱会一直在，却没有任何用户能看到它。将来若真需要「提交后立即
+导航」（enqueue 拿不到 `groupId`，做不到），从 git 历史取回比长期养一份无人
+验证的 UI 更安全。
 
 **附件只能走 enqueue**：附件的「落用户级暂存区 → 建 turn 时搬进 workspace」
 这条链路只存在于 MQ 渠道（`mq-server` 的通用入站口）。

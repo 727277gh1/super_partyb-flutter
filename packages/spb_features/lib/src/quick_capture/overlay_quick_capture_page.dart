@@ -26,8 +26,13 @@ import 'voice_command.dart';
 ///
 /// ## 为什么没有 groupId / agentId
 ///
-/// 与 [QuickCapturePage] 同一约束：这是无归属入口，用类型把「调用方不指定
-/// 归属」钉死。见 [QuickCaptureSubmit] 的说明。
+/// 这是无归属入口，用类型把「调用方不指定归属」钉死：本端点的整个意义就是
+/// 「调用方不指定归属，由服务端分类链判定」。若回调签名里留一个 `groupId`
+/// 参数，将来总会有人图省事传上「上次落点」——那就绕过了分类链，把消息
+/// 塞进了一个未经判定的对话。
+///
+/// 服务端同样刻意不接受 `group_id`/`agent_id`/`user_id`（见
+/// `chat_quick_capture.go` 文件头的安全性说明），故这里在客户端也把口子关掉。
 typedef OverlaySubmit = Future<QuickCaptureEnqueueResult> Function({
   required String input,
   required List<QuickCaptureAttachment> attachments,
@@ -86,15 +91,15 @@ const int kOverlayMaxAttachmentBytes = 50 * 1024 * 1024;
 /// 回车提交。由服务端决定这句话属于哪个对话——与 MQ inbound 同语义
 /// （两者都没有对话 UI）。
 ///
-/// ## 与 [QuickCapturePage] 的关系
+/// ## 为什么走 enqueue 而不是 `/me/quick-capture`
 ///
-/// [QuickCapturePage] 走 `/me/quick-capture`（同步返回归属，可导航，**无附件**）。
-/// 本页走 `/me/quick-capture/enqueue`（异步投递，**支持附件**）。
-/// 两者共用同一套键盘约定与提示语义，但本页多了附件管理。
-///
-/// 选 enqueue 而非 quick-capture 的唯一理由是附件：附件的「落用户级暂存区 →
-/// 建 turn 时搬进 workspace」这条链路只存在于 MQ 渠道。纯文本提交用哪个都行，
+/// `/me/quick-capture`（同步返回归属、**无附件**）是 enqueue 的功能子集。
+/// 选 enqueue 的唯一理由是附件：附件的「落用户级暂存区 → 建 turn 时搬进
+/// workspace」这条链路只存在于 MQ 渠道。纯文本提交用哪个都行，
 /// 但为了行为一致（同一入口不应因有无附件而改变返回语义），本页**统一**走 enqueue。
+///
+/// 同步端点那条页面（原 `QuickCapturePage`）已随两端路由一起删除
+/// （2026-12，无生产调用点），见 `docs/design-decisions/chat.md`。
 ///
 /// ## 键盘约定
 ///

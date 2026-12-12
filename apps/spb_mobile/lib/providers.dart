@@ -1988,9 +1988,9 @@ final todoChangesProvider = Provider.autoDispose<Stream<TodoChange>>((ref) {
 /// 「本页能否立刻导航过去」）。保留功能更弱的那个反而误导用户。
 ///
 /// 桌面端已先做过同一取舍（commit 1866b14），本端此前只删了页面与路由、
-/// 遗留了 provider，故一并清掉。共享库里的 `QuickCapturePage` /
-/// `QuickCaptureUseCase` **不动**——它们仍被 `spb_features` 自己的测试覆盖，
-/// 属共享能力。
+/// 遗留了 provider，故一并清掉。共享库里的 `QuickCapturePage` 也在 2026-12
+/// 一并删除（同样无生产调用点）；`QuickCaptureUseCase` 保留，它是同步端点
+/// 的客户端封装，与服务端仍存在的该端点对应。
 ///
 /// ## 为什么不需要 userId
 ///
