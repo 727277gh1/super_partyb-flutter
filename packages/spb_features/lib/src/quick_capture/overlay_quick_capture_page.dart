@@ -3432,23 +3432,28 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           ),
         // 重播是可选动作，不能和「发送」同为主按钮：同一屏两个同等权重的
         // 实心按钮会让主流程（说完就发）失去唯一入口（§6.125 §11.16）。
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            key: const ValueKey('hands-free-replay-reply'),
-            onPressed:
-                _busy ||
-                    _fillBusy ||
-                    _voiceReplyLoading ||
-                    _selectingReply ||
-                    !_pageActive
-                ? null
-                : _replayVoiceReply,
-            style: OutlinedButton.styleFrom(minimumSize: const Size(48, 56)),
-            icon: const Icon(Icons.replay),
-            label: const Text('重播最近回复'),
+        //
+        // 没有任何回复语音时不渲染：一个占满宽度、点了只会说「当前没有可重播的
+        // 回复语音」的按钮，在刚进页面准备说话的第一屏里只是噪音（§2「不得再
+        // 塞入设置类占位内容」）。语音入口仍随时可用，它自己会说明原因。
+        if (audio.isNotEmpty || _voiceReplyLoading)
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              key: const ValueKey('hands-free-replay-reply'),
+              onPressed:
+                  _busy ||
+                      _fillBusy ||
+                      _voiceReplyLoading ||
+                      _selectingReply ||
+                      !_pageActive
+                  ? null
+                  : _replayVoiceReply,
+              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 56)),
+              icon: const Icon(Icons.replay),
+              label: const Text('重播最近回复'),
+            ),
           ),
-        ),
         // 针对回复本身的两个动作跟在播放器附近，不再挤进固定操作条：
         // 它们只在播放阶段有意义，放在这里不增加草稿操作条的高度。
         if (canSkipPlayback || canRevokeContinue)
@@ -4388,6 +4393,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                   ],
                 ),
                 const SizedBox(height: SpbSpacing.md),
+                // 回复正文在草稿**之上**：免手流程的主回报是「听回复」，提交后
+                // 草稿通常是空的（`8f8dbbe` 的「优先展示回复正文」）。§2 的
+                // ASCII 图曾把它画在草稿下方，那是那张图没跟上这次改动。
                 if (_displayedReplyText.isNotEmpty ||
                     (_selectedReply == null &&
                         _voiceReplyPlaybackAudio.isNotEmpty)) ...[

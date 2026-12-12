@@ -1642,15 +1642,17 @@ void main() {
     expect(players.every((p) => p.closed), isTrue);
   });
 
-  testWidgets('没有音频时按钮与语音给出提示，不改稿也不生成回复', (tester) async {
+  testWidgets('没有音频时不渲染重播按钮；语音请求给出提示且不改稿', (tester) async {
     createVoice();
     await tester.binding.setSurfaceSize(const Size(1000, 1500));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(build(initialText: '原稿'));
     await pumpFrames(tester);
-    await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
-    await pumpFrames(tester);
-    expect(find.textContaining('当前没有可重播的回复语音'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-replay-reply')),
+      findsNothing,
+      reason: '没有可重播的语音时不该摆一个点了只会说「没有」的按钮',
+    );
     await speak(tester, '再读一遍刚才的回答');
     expect(find.textContaining('当前没有可重播的回复语音'), findsOneWidget);
     expect(draftText(tester), '原稿');
