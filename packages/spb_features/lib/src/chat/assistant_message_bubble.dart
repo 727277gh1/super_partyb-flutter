@@ -65,6 +65,7 @@ class AssistantMessageBubble extends StatefulWidget {
     super.key,
     required this.text,
     this.isStreaming = false,
+    this.interrupted = false,
     this.onLinkTap,
     this.keepAlive = false,
   });
@@ -73,6 +74,7 @@ class AssistantMessageBubble extends StatefulWidget {
 
   /// 该段是否仍在接收增量。true 时启用 reveal 动画。
   final bool isStreaming;
+  final bool interrupted;
 
   /// 链接点击回调。null 时链接不响应点击（仅样式）。
   ///
@@ -180,6 +182,13 @@ class _AssistantMessageBubbleState extends State<AssistantMessageBubble>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (widget.interrupted)
+            Text(
+              '已中断',
+              style: textTheme.labelSmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
           Container(
             padding: SpbSpacing.bubblePadding,
             decoration: BoxDecoration(

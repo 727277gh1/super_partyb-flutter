@@ -1456,6 +1456,43 @@
       "actions": []
     },
     {
+      "type": "message_interrupted",
+      "form": "durable",
+      "category": "assistant_text",
+      "timeline": true,
+      "persist": true,
+      "broadcast": true,
+      "diagnostics_exempt": false,
+      "retention": "permanent",
+      "log": {
+        "level": "INFO",
+        "fields": [
+          "bytes",
+          "reason"
+        ],
+        "aggregation": "per_turn"
+      },
+      "envelope": [
+        "group_id",
+        "turn_id",
+        "request_id"
+      ],
+      "required": [
+        "content",
+        "reason"
+      ],
+      "optional": [],
+      "producer": [
+        "internal/chat/turn_worker.go:processTurn"
+      ],
+      "consumers": [
+        "webapp",
+        "miniapp",
+        "flutter"
+      ],
+      "actions": []
+    },
+    {
       "type": "pigo_session_missing",
       "form": "durable",
       "category": "event",

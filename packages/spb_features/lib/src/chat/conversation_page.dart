@@ -3536,7 +3536,8 @@ class _ConversationPageState extends State<ConversationPage>
 
     final cached = _bubbleCache[item.id];
     if (cached != null &&
-        cached.fingerprint == (text, isStreaming, keepAlive)) {
+        cached.fingerprint ==
+            (text, isStreaming, keepAlive, item.interrupted)) {
       // 命中：交回**同一实例** → `Element.updateChild` 的
       // `child.widget == newWidget` 分支命中 → 子树连 build 都不跑。
       return cached.widget;
@@ -3549,6 +3550,7 @@ class _ConversationPageState extends State<ConversationPage>
       key: ValueKey(item.id),
       text: text,
       isStreaming: isStreaming,
+      interrupted: item.interrupted,
       onLinkTap: _handleOpenLink,
       // 滚出视口后不销毁（保留 Markdown 解析缓存）——仅限够长且是最近
       // 若干个的那几条，见 [_keepAliveMinChars] / [_keepAliveWindow]。
@@ -3565,7 +3567,7 @@ class _ConversationPageState extends State<ConversationPage>
       }
     }
     _bubbleCache[item.id] = (
-      fingerprint: (text, isStreaming, keepAlive),
+      fingerprint: (text, isStreaming, keepAlive, item.interrupted),
       widget: bubble,
     );
     return bubble;

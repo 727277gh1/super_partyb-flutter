@@ -558,6 +558,17 @@ data: <json>
 **不比较文本**：增量可能被限流丢帧而短一截，快照才是段内完整文本。历史回放没有
 增量，永远不会命中这条路径，故多轮思考的权威帧仍各自成段、不会互相覆盖。
 
+#### 用户取消时的正文快照 `message_interrupted`
+
+`source=agent`、`transient=false`，payload 为 `{content: string, reason: "cancelled"}`。
+仅保存用户取消时尚未被权威帧确认的当前正文段；空正文不发，同一 turn 最多一条，
+顺序在 `done(status=cancelled)` 之前。已完成的普通 `message` 段保持原样。
+
+客户端用此快照接管同 turn 待确认的正文增量（不比较文本），关闭流式状态并显示
+“已中断”；没有待确认段时独立成段，历史和 SSE 回放同样显示。该事件不属于完整回复，
+不进入普通回复拼接、TTS、IM 推送或已完成进度摘要。超时、额度拒绝及进程崩溃不适用。
+保存范围是执行器已解析的文本；执行器未在取消宽限期内返回时无法保证保留。
+
 #### 5.4.0.1 `tool_result` 的输出预览（`output`）
 
 **真源**：`pi-go/internal/runtime/headless.go`（wire）→

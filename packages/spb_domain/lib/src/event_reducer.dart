@@ -339,9 +339,11 @@ class EventReducer {
           if (text.isEmpty) break;
 
           if (ev.isIncremental) {
-            // 增量帧：追加。
+            // 增量帧：追加；权威帧已封段时另开新段。
             final idx = currentAssistantIdx;
-            if (idx != null && items[idx] is AssistantMessageItem) {
+            if (idx != null &&
+                items[idx] is AssistantMessageItem &&
+                (items[idx] as AssistantMessageItem).isStreaming) {
               final prev = items[idx] as AssistantMessageItem;
               items[idx] = prev.copyWith(
                 text: prev.text + text,
@@ -410,6 +412,34 @@ class EventReducer {
               ),
             );
           }
+
+        case EventTypes.messageInterrupted:
+          // 中断快照接管本 turn 尚未被权威帧认领的增量；历史回放则独立成段。
+          if (ev.text.isEmpty) break;
+          final pending = pendingAssistantIdx;
+          if (pending != null &&
+              pending < items.length &&
+              items[pending] is AssistantMessageItem &&
+              items[pending].turnId == ev.turnId) {
+            items[pending] = (items[pending] as AssistantMessageItem).copyWith(
+              text: ev.text,
+              isStreaming: false,
+              interrupted: true,
+            );
+          } else {
+            items.add(
+              AssistantMessageItem(
+                id: textItemId(ev),
+                createdAt: ev.createdAt,
+                turnId: ev.turnId,
+                text: ev.text,
+                agentId: ev.agentId,
+                interrupted: true,
+              ),
+            );
+          }
+          pendingAssistantIdx = null;
+          currentAssistantIdx = null;
 
         case EventTypes.thought:
           final text = ev.text;

@@ -39,6 +39,41 @@ void main() {
   /// （同 `chat_stream_controller_stale_test.dart` 的既有先例：Dart 的测试
   /// 辅助无法跨文件共享，除非进 `lib/`——那会让测试代码进生产产物）。
 
+  test('中断快照接管增量，历史回放保留独立段和中断标记', () {
+    final complete = ev(EventTypes.message, payload: {'content': '完整段'});
+    final interrupted = ev(
+      EventTypes.messageInterrupted,
+      globalSeq: 4,
+      payload: {'content': '中断正文', 'reason': 'cancelled'},
+    );
+    final live = EventReducer.reduce([
+      complete,
+      ev(
+        EventTypes.message,
+        transient: true,
+        globalSeq: 2,
+        payload: {'content': '短增量'},
+      ),
+      ev(
+        EventTypes.toolCall,
+        globalSeq: 3,
+        payload: {'id': 'tool', 'name': 'read'},
+      ),
+      interrupted,
+    ]).items.whereType<AssistantMessageItem>().toList();
+    final replay = EventReducer.reduce([complete, interrupted]).items
+        .whereType<AssistantMessageItem>()
+        .toList();
+    expect(live.map((i) => (i.text, i.interrupted, i.isStreaming)), [
+      ('完整段', false, false),
+      ('中断正文', true, false),
+    ]);
+    expect(
+      replay.map((i) => (i.text, i.interrupted, i.isStreaming)),
+      live.map((i) => (i.text, i.interrupted, i.isStreaming)),
+    );
+  });
+
   group('user_message → UserMessageItem', () {
     test('正文取自 payload[input]，而非 payload[text]', () {
       final r = EventReducer.reduce([

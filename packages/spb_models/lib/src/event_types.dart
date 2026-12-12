@@ -16,6 +16,7 @@ class EventTypes {
   // ---- 基础执行流 ----
   static const start = 'start';
   static const message = 'message';
+  static const messageInterrupted = 'message_interrupted';
   static const thought = 'thought';
   static const plan = 'plan'; // 保留给未来真实 plan 事件，勿用于心跳
   static const heartbeat = 'heartbeat'; // Transient，不落库不渲染
@@ -296,6 +297,7 @@ class EventTypes {
     tokenUsage,
     start,
     message,
+    messageInterrupted,
     thought,
     plan,
     heartbeat,
@@ -354,6 +356,7 @@ class EventTypes {
     userMessage,
     start,
     message,
+    messageInterrupted,
     thought,
     toolCall,
     toolResult,

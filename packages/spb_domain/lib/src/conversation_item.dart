@@ -95,22 +95,28 @@ final class AssistantMessageItem extends ConversationItem {
     required this.text,
     super.turnId,
     this.isStreaming = false,
+    this.interrupted = false,
     this.agentId,
   });
 
   final String text;
   final bool isStreaming;
+  final bool interrupted;
   final String? agentId;
 
-  AssistantMessageItem copyWith({String? text, bool? isStreaming}) =>
-      AssistantMessageItem(
-        id: id,
-        createdAt: createdAt,
-        text: text ?? this.text,
-        turnId: turnId,
-        isStreaming: isStreaming ?? this.isStreaming,
-        agentId: agentId,
-      );
+  AssistantMessageItem copyWith({
+    String? text,
+    bool? isStreaming,
+    bool? interrupted,
+  }) => AssistantMessageItem(
+    id: id,
+    createdAt: createdAt,
+    text: text ?? this.text,
+    turnId: turnId,
+    isStreaming: isStreaming ?? this.isStreaming,
+    interrupted: interrupted ?? this.interrupted,
+    agentId: agentId,
+  );
 }
 
 /// 思考过程（可折叠展示）。
