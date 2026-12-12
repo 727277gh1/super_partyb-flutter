@@ -400,6 +400,53 @@ void main() {
     await f.close();
   });
 
+  testWidgets('长回复之后语音追加草稿，会把草稿带回可见区', (tester) async {
+    final f = _Layout(tester);
+    await f.mount(const Size(360, 640));
+    await f.tap('overlay-submit');
+    f.respond();
+    await f.pump();
+    // 播完两段 → 回到监听；否则免手阶段是 playing，转写会被当成迟到结果。
+    for (var i = 0; i < 2; i++) {
+      f.players.last.finish();
+      await f.pump();
+    }
+    expect(find.text('回复播放完成，已恢复监听'), findsOneWidget);
+
+    final viewport = tester.getRect(
+      find.byKey(const ValueKey('hands-free-scroll')),
+    );
+    final input = find.byKey(const ValueKey('overlay-input'));
+    expect(
+      tester.getRect(input).bottom,
+      greaterThan(viewport.bottom),
+      reason: '前置条件：长回复把草稿顶到了折叠线以下',
+    );
+
+    // 用户继续口述一句：草稿必须被带回可见区，否则「说了半天屏幕没反应」。
+    f.voice
+      ..phase = VoiceActivationPhase.transcribing
+      ..notifyListeners();
+    await f.pump();
+    f.voice
+      ..phase = VoiceActivationPhase.review
+      ..transcript = '下一句'
+      ..transcriptRevision = f.voice.transcriptRevision + 1
+      ..notifyListeners();
+    await f.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    final after = tester.getRect(input);
+    expect(
+      after.top,
+      greaterThanOrEqualTo(viewport.top - 1.0),
+      reason: '不能把草稿开头滚到视口之上',
+    );
+    expect(after.top, lessThan(viewport.bottom - 48), reason: '追加后草稿要重新出现在可见区');
+    await f.close();
+  });
+
   testWidgets('回复播放中关闭要先确认，播完后仅确认新采集的内容', (tester) async {
     final f = _Layout(tester);
     await f.mount(const Size(360, 640));

@@ -710,6 +710,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 回复正文的滚动锚点（正文到达后滚到可见位置）。
   final _replyAnchorKey = GlobalKey();
 
+  /// 草稿的滚动锚点（语音追加后把草稿带回可见区，见 [_revealDraft]）。
+  final _draftAnchorKey = GlobalKey();
+
   /// 本次会话内的回复存档（最近的在最后）与当前选中的请求。
   ///
   /// 有界：免手场景要的是「刚才那句再说一遍」，不是可翻阅的消息历史。
@@ -1440,6 +1443,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       text: text,
       selection: TextSelection.collapsed(offset: text.length),
     );
+    _revealDraft();
   }
 
   /// 连续模式下的状态行文案：处理中绝不宣称「正在听」，未解决重输时如实要求重说。
@@ -2605,6 +2609,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           ? selection
           : TextSelection.collapsed(offset: appended.length),
     );
+    _revealDraft();
   }
 
   @override
@@ -4322,6 +4327,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final heard = _handsFreeHeard();
     // 草稿要有可见容器：免手页不能靠留白撑起「主要视觉元素」。
     final draft = DecoratedBox(
+      key: _draftAnchorKey,
       decoration: BoxDecoration(
         border: Border.all(color: scheme.outlineVariant),
         borderRadius: SpbRadius.bubbleAll,
@@ -4832,6 +4838,40 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     return SystemSound.play(
       desktop && urgent ? SystemSoundType.alert : SystemSoundType.click,
     );
+  }
+
+  /// 把草稿带回可见区：语音追加后用户必须看得到自己刚说的话。
+  ///
+  /// 回复到达时 [_revealReplyText] 把滚动区带到回复正文，而回复在草稿之上
+  /// （§6.125 §2 的「优先展示回复正文」）。长回复之下，用户继续口述时草稿
+  /// 整段落在折叠线以下——说了半天屏幕没变化，看起来像麦克风没在工作。
+  ///
+  /// 只在草稿**不完整可见**时滚动：已经看得见还滚一次，会变成每说一句页面
+  /// 自己抖一下。
+  void _revealDraft() {
+    if (!widget.handsFree) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final anchor = _draftAnchorKey.currentContext;
+      if (!mounted || anchor == null) return;
+      final box = anchor.findRenderObject();
+      final viewport = Scrollable.maybeOf(anchor)?.context.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return;
+      if (viewport is! RenderBox || !viewport.hasSize) return;
+      final top = box.localToGlobal(Offset.zero).dy;
+      final bottom = top + box.size.height;
+      final viewTop = viewport.localToGlobal(Offset.zero).dy;
+      final viewBottom = viewTop + viewport.size.height;
+      if (top >= viewTop && bottom <= viewBottom) return;
+      unawaited(
+        Scrollable.ensureVisible(
+          anchor,
+          duration: SpbMotion.duration(context),
+          // 与 [_revealReplyText] 同一取值：alignment 非 0 时，超过一屏的内容
+          // 会被算成「负的行长比例」，反而把开头滚到视口之上。
+          alignment: 0.0,
+        ),
+      );
+    });
   }
 
   /// 回复正文首次到手：把滚动区带到正文。

@@ -750,6 +750,14 @@ desktop 95），全仓分析与 27 个守卫脚本通过，Android arm64 debug A
   `_revealReplyText`，用 `Scrollable.ensureVisible(alignment: 0.0)` 把正文开头带到
   视口顶部；`alignment` 不能取 0 以外的值——长回复在非零对齐下会被算成负的行长
   比例，反而把首段滚到视口之上（自动化用例守这一条）。
+- **草稿被回复顶出首屏**（2026-12）。回复在草稿之上是有意的（`8f8dbbe`），但长
+  回复之下用户继续口述时，草稿整段落在折叠线以下——说了半天屏幕没变化，看起来
+  像麦克风没工作。修复：`_revealDraft` 在语音追加后把草稿带回可见区（
+  `_syncDraftFromSession` 与 `_appendVoiceText` 两个写稿口都接），且**只在草稿
+  不完整可见时**才滚——已经看得见还滚一次，会变成每说一句页面自己抖一下。
+  它不取代 `_revealReplyText`：两者触发时机不同（回复到达 vs 用户开始下一句），
+  优先级就是「后发生的那一个」。（自动化：`hands_free_layout_test.dart` 的
+  「长回复之后语音追加草稿」；去掉 `_revealDraft` 即失败。）
 - **发送禁用无原因**。`_canSubmit` 有十余个条件，`onPressed` 为 null 时点了没有反应。
   修复：`_submitBlockedReason()` 在固定操作条上方给出非显然原因（转写在途、
   上一句处理中、决策/改写在途、未应用改写、重输入未解决、候选待处理、附件超限）；
