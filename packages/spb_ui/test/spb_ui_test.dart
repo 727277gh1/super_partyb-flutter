@@ -198,6 +198,31 @@ void main() {
       expect(text.overflow, TextOverflow.ellipsis);
       expect(text.maxLines, isNull, reason: '靠 overflow+Expanded 单行省略');
     });
+
+    testWidgets('maxLines 可封顶（高度贴合内容的宿主需要）', (tester) async {
+      final long = '很长的提示' * 100;
+      await tester.pumpWidget(
+        _host(HintLine(hint: Hint(long, HintKind.error), maxLines: 2)),
+      );
+
+      expect(tester.takeException(), isNull);
+      expect(tester.widget<Text>(find.text(long)).maxLines, 2);
+    });
+
+    testWidgets('整行是一个 liveRegion 语义节点（异步错误要被播报）', (tester) async {
+      final handle = tester.ensureSemantics();
+      await tester.pumpWidget(
+        _host(const HintLine(hint: Hint('提交失败：网络不可用', HintKind.error))),
+      );
+
+      final node = tester.getSemantics(find.bySemanticsLabel('提交失败：网络不可用'));
+      expect(
+        node.flagsCollection.isLiveRegion,
+        isTrue,
+        reason: '提示是异步结果，不播报的话视障用户只会发现「点了发送没反应」',
+      );
+      handle.dispose();
+    });
   });
 
   group('SectionTitle', () {

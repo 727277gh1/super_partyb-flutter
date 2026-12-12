@@ -22,11 +22,35 @@ class Hint {
   final HintKind kind;
 }
 
-/// 内联提示行：图标 + 单行省略文本，颜色随 [HintKind] 变化。
+/// 内联提示行：图标 + 省略文本，颜色随 [HintKind] 变化。
+///
+/// ## 为什么整行是一个 `liveRegion` 语义节点
+///
+/// 提示是**异步结果**（提交失败、附件超限、网络不可用），出现时用户的目光
+/// 多半还在输入框或按钮上。屏幕阅读器若不播报，视障用户只会发现「点了发送
+/// 什么都没发生」。图标只是装饰，语义由整行文案承担，故合并成一个节点。
 class HintLine extends StatelessWidget {
-  const HintLine({super.key, required this.hint});
+  const HintLine({
+    super.key,
+    required this.hint,
+    this.maxLines,
+    this.textStyle,
+  });
 
   final Hint hint;
+
+  /// 文本行数上限；null（默认）表示不限制，保持既有渲染。
+  ///
+  /// 需要封顶的宿主是**高度贴合内容**的窗口（悬浮输入窗）：那里一条不封顶的
+  /// 长错误会把窗口撑高一截，下次成功又缩回去，表现为「窗口自己跳」。
+  final int? maxLines;
+
+  /// 文本样式覆盖；null（默认）沿用 `bodySmall`。
+  ///
+  /// 只给「提示即唯一错误出口」的宿主调大（悬浮输入窗），默认层级不变——
+  /// 提示在聊天页只是旁注，在悬浮窗里是「为什么发不出去」的全部说明。
+  /// 颜色始终由 [HintKind] 决定，传入样式的 `color` 会被覆盖。
+  final TextStyle? textStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -39,18 +63,25 @@ class HintLine extends StatelessWidget {
       HintKind.error => (Icons.error_outline, scheme.error),
     };
 
-    return Row(
-      children: [
-        Icon(icon, size: SpbSpacing.lg, color: color),
-        const SizedBox(width: SpbSpacing.xs),
-        Expanded(
-          child: Text(
-            hint.text,
-            overflow: TextOverflow.ellipsis,
-            style: textTheme.bodySmall?.copyWith(color: color),
+    return Semantics(
+      // 整行播报（见类文档）：`excludeSemantics` 让图标不单独成一个节点。
+      liveRegion: true,
+      label: hint.text,
+      excludeSemantics: true,
+      child: Row(
+        children: [
+          Icon(icon, size: SpbSpacing.lg, color: color),
+          const SizedBox(width: SpbSpacing.xs),
+          Expanded(
+            child: Text(
+              hint.text,
+              maxLines: maxLines,
+              overflow: TextOverflow.ellipsis,
+              style: (textStyle ?? textTheme.bodySmall)?.copyWith(color: color),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

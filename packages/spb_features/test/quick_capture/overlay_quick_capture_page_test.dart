@@ -329,6 +329,144 @@ void main() {
     });
   });
 
+  group('提示与发送门控', () {
+    /// 让一次提交失败并留下提示。
+    Future<void> failWith(WidgetTester tester, String message) async {
+      submit.result = QuickCaptureEnqueueResult(
+        delivered: false,
+        error: NetworkError(message),
+      );
+      await tester.pumpWidget(build());
+      await tester.enterText(find.byKey(const Key('overlay-input')), 'hi');
+      // `发送` 的 onPressed 是构建时算的（见上方同名注释）。
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('overlay-submit')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('失败提示独占一行，排在按钮行上方', (tester) async {
+      await failWith(tester, '网络不可用');
+
+      final hint = find.byKey(const ValueKey('overlay-hint'));
+      expect(hint, findsOneWidget);
+      expect(
+        tester.getRect(hint).bottom,
+        lessThanOrEqualTo(
+          tester.getRect(find.byKey(const ValueKey('overlay-submit'))).top,
+        ),
+        reason: '提示挤在按钮同一行时只剩 ellipsis 那么宽，看不清原因',
+      );
+    });
+
+    testWidgets('长错误给「详情」入口，点开是完整提示', (tester) async {
+      const long = '服务端暂时不可用，附件「季度复盘报告-最终版.pdf」上传失败，请稍后重试或先移除附件再发送这句话。';
+      await failWith(tester, long);
+
+      expect(
+        find.byKey(const ValueKey('overlay-hint-detail')),
+        findsOneWidget,
+        reason: '两行放不下的原因必须能展开，悬浮窗不允许「凑近点看」',
+      );
+      await tester.tap(find.byKey(const ValueKey('overlay-hint-detail')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<SelectableText>(
+              find.byKey(const ValueKey('feedback-detail-full')),
+            )
+            .data,
+        contains('季度复盘报告-最终版.pdf'),
+      );
+    });
+
+    testWidgets('短提示不给「详情」（不占位）', (tester) async {
+      await failWith(tester, '网络不可用');
+      expect(find.byKey(const ValueKey('overlay-hint-detail')), findsNothing);
+    });
+
+    testWidgets('附件不可读 → 状态行说明为什么发不出去', (tester) async {
+      await tester.pumpWidget(build());
+      // 读不到大小 → size = -1 → 计入 _hasOversizedAttachment。
+      await tester.runAsync(() async {
+        dragDrop.captured!([_pathFile('/definitely/missing/report.pdf')]);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('overlay-submit-gate')),
+        findsOneWidget,
+        reason: '按钮禁用时点它没反应，不给原因用户只能猜',
+      );
+      expect(find.textContaining('附件超出大小限制'), findsOneWidget);
+    });
+
+    testWidgets('Esc 清空后提示「再按一次关闭」', (tester) async {
+      var closed = false;
+      await tester.pumpWidget(build(onClose: () => closed = true));
+      await tester.enterText(find.byKey(const Key('overlay-input')), 'abc');
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      expect(closed, isFalse);
+      expect(
+        find.textContaining('再按一次 Esc'),
+        findsOneWidget,
+        reason: 'Esc 是两段语义；不说清楚，用户会以为按了一次没反应',
+      );
+    });
+  });
+
+  group('触控下限（48 dp）', () {
+    testWidgets('全屏页面的发送按钮不小于 48 dp', (tester) async {
+      await tester.pumpWidget(build());
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getSize(find.byKey(const ValueKey('overlay-submit'))).height,
+        greaterThanOrEqualTo(48),
+      );
+    });
+
+    testWidgets('贴合高度布局（桌面悬浮窗）套同一份下限', (tester) async {
+      await tester.pumpWidget(
+        _host(
+          OverlayQuickCapturePage(
+            submit: submit.call,
+            dragDrop: dragDrop,
+            onContentHeight: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getSize(find.byKey(const ValueKey('overlay-submit'))).height,
+        greaterThanOrEqualTo(48),
+      );
+    });
+
+    testWidgets('附件移除按钮的命中区不小于 48 dp（可见图标仍是 16）', (tester) async {
+      await tester.pumpWidget(build());
+      dragDrop.captured!([_file('report.pdf')]);
+      await tester.pumpAndSettle();
+
+      final hit = tester.getSize(
+        find
+            .ancestor(
+              of: find.byIcon(Icons.close),
+              matching: find.byType(SizedBox),
+            )
+            .first,
+      );
+      expect(hit.width, greaterThanOrEqualTo(48));
+      expect(hit.height, greaterThanOrEqualTo(48));
+    });
+  });
+
   group('移动端降级', () {
     testWidgets('不支持拖拽时仍能正常输入与提交', (tester) async {
       dragDrop = _FakeDragDrop(supported: false);

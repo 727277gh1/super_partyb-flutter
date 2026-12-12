@@ -3589,7 +3589,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       setState(() {
         _controller.clear();
         _attachments.clear();
-        _hint = null;
+        // 清空后留一句：Esc 是**两段**语义（见类文档的键盘约定），
+        // 不说清楚的话，用户会以为「按了一次但窗没关也没反应」。
+        _hint = const Hint('已清空。再按一次 Esc 或点「关闭」结束', HintKind.info);
       });
       return;
     }
@@ -3952,17 +3954,17 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
-          key: const ValueKey('hands-free-feedback-dialog'),
+          key: const ValueKey('feedback-detail-dialog'),
           title: const Text('完整提示'),
           content: SingleChildScrollView(
             child: SelectableText(
               text,
-              key: const ValueKey('hands-free-feedback-full'),
+              key: const ValueKey('feedback-detail-full'),
             ),
           ),
           actions: [
             TextButton(
-              key: const ValueKey('hands-free-feedback-close'),
+              key: const ValueKey('feedback-detail-close'),
               onPressed: () => Navigator.of(context).pop(),
               child: const Text('知道了'),
             ),
@@ -4053,7 +4055,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         body: SingleChildScrollView(
           child: _ContentHeightReporter(
             onHeight: widget.onContentHeight!,
-            child: _buildCard(scheme, fitContent: true),
+            child: _withTouchTargets(_buildCard(scheme, fitContent: true)),
           ),
         ),
       );
@@ -4061,9 +4063,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: _buildCard(scheme, fitContent: false),
+      body: _withTouchTargets(_buildCard(scheme, fitContent: false)),
     );
   }
+
+  /// 给 [child] 套上 48 dp 触控下限（见 [_kTouchTarget]）。
+  ///
+  /// ## 为什么在布局之外再包一层 `Theme`
+  ///
+  /// 触控下限是**两种布局共用**的约束，不是某个分支的属性：此前只有免手
+  /// 分支设了它，同一个页面在手机上走普通布局时按钮仍是 Material 默认高度
+  /// （约 40 dp）。套在卡片外后两个分支自动一致，将来新增分支也不会漏。
+  ///
+  /// `Theme` 不参与布局，故不影响 `onContentHeight` 上报的内容高度。
+  Theme _withTouchTargets(Widget child) =>
+      Theme(data: _touchTargetTheme(Theme.of(context)), child: child);
 
   /// 卡片（背景 + 边框 + 内边距 + 内容）。
   ///
@@ -4241,6 +4255,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                 ),
               ),
               const SizedBox(height: SpbSpacing.sm),
+              // 提示独立成行（见 [_buildHintRow]）：它此前挤在 footer 的 `Row` 里
+              // 与「取消/发送」抢宽度，且不封顶——长错误换行会把按钮行顶高，
+              // 而悬浮窗高度是贴合内容的，于是窗口跟着跳一下。
+              _buildHintRow(),
               if (fitContent)
                 _buildFooter(scheme)
               else
@@ -4308,153 +4326,143 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       ),
     );
 
-    // 仅免手页统一触控下限；横屏、键盘和大字体通过滚动保留操作入口。
-    const touch = ButtonStyle(
-      minimumSize: WidgetStatePropertyAll(Size(48, 48)),
-    );
-    return Theme(
-      data: theme.copyWith(
-        outlinedButtonTheme: const OutlinedButtonThemeData(style: touch),
-        filledButtonTheme: const FilledButtonThemeData(style: touch),
-        textButtonTheme: const TextButtonThemeData(style: touch),
-        iconButtonTheme: const IconButtonThemeData(style: touch),
-      ),
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: scheme.surface),
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(SpbSpacing.lg),
-            child: _buildHandsFreeLayout(
-              fitContent: fitContent,
-              scrollable: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        visual.icon,
-                        key: const ValueKey('hands-free-status-icon'),
-                        size: 32,
-                        color: statusColor,
-                      ),
-                      const SizedBox(width: SpbSpacing.sm),
-                      Expanded(
-                        // 免手场景主要靠耳朵：状态变化用 liveRegion 播报；
-                        // 视觉上最多两行，长错误全文留在语义标签里。
-                        child: Semantics(
-                          liveRegion: true,
-                          label: status,
-                          excludeSemantics: true,
-                          child: Text(
-                            status,
-                            key: const ValueKey('hands-free-status'),
-                            maxLines: _showReplyActivityInHeader ? 1 : 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.titleLarge?.copyWith(
-                              color: statusColor,
-                              fontWeight: FontWeight.w600,
-                            ),
+    // 触控下限由 [_withTouchTargets] 统一套在卡片外；横屏、键盘和大字体
+    // 通过滚动保留操作入口。
+    return DecoratedBox(
+      decoration: BoxDecoration(color: scheme.surface),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(SpbSpacing.lg),
+          child: _buildHandsFreeLayout(
+            fitContent: fitContent,
+            scrollable: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      visual.icon,
+                      key: const ValueKey('hands-free-status-icon'),
+                      size: 32,
+                      color: statusColor,
+                    ),
+                    const SizedBox(width: SpbSpacing.sm),
+                    Expanded(
+                      // 免手场景主要靠耳朵：状态变化用 liveRegion 播报；
+                      // 视觉上最多两行，长错误全文留在语义标签里。
+                      child: Semantics(
+                        liveRegion: true,
+                        label: status,
+                        excludeSemantics: true,
+                        child: Text(
+                          status,
+                          key: const ValueKey('hands-free-status'),
+                          maxLines: _showReplyActivityInHeader ? 1 : 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: textTheme.titleLarge?.copyWith(
+                            color: statusColor,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
+                    ),
+                    TextButton.icon(
+                      key: const ValueKey('hands-free-close'),
+                      onPressed: _handleSystemBack,
+                      icon: const Icon(Icons.close),
+                      label: const Text('关闭'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: SpbSpacing.md),
+                if (_displayedReplyText.isNotEmpty ||
+                    (_selectedReply == null &&
+                        _voiceReplyPlaybackAudio.isNotEmpty)) ...[
+                  _buildReplyDocument(),
+                  const SizedBox(height: SpbSpacing.md),
+                ],
+                draft,
+                // 转写失败时给两条出口：「重试转写」重发同一段音频，
+                // 「重说这一句」丢掉这段录音直接回到监听。只留前者的用户会
+                // 在录音本身有问题（杂音、太轻、断续）时陷入反复重试的死路
+                // （§6.125 §11.17）。
+                if (voice?.canRetry ?? false)
+                  Wrap(
+                    spacing: SpbSpacing.sm,
+                    runSpacing: SpbSpacing.xs,
+                    children: [
                       TextButton.icon(
-                        key: const ValueKey('hands-free-close'),
-                        onPressed: _handleSystemBack,
-                        icon: const Icon(Icons.close),
-                        label: const Text('关闭'),
+                        key: const ValueKey('hands-free-transcription-retry'),
+                        onPressed: _busy || _fillBusy
+                            ? null
+                            : voice!.retryTranscription,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('重试转写'),
+                      ),
+                      TextButton.icon(
+                        key: const ValueKey('hands-free-rerecord-utterance'),
+                        onPressed: _busy || _fillBusy
+                            ? null
+                            : _rerecordFailedUtterance,
+                        icon: const Icon(Icons.mic),
+                        label: const Text('重说这一句'),
                       ),
                     ],
                   ),
-                  const SizedBox(height: SpbSpacing.md),
-                  if (_displayedReplyText.isNotEmpty ||
-                      (_selectedReply == null &&
-                          _voiceReplyPlaybackAudio.isNotEmpty)) ...[
-                    _buildReplyDocument(),
-                    const SizedBox(height: SpbSpacing.md),
-                  ],
-                  draft,
-                  // 转写失败时给两条出口：「重试转写」重发同一段音频，
-                  // 「重说这一句」丢掉这段录音直接回到监听。只留前者的用户会
-                  // 在录音本身有问题（杂音、太轻、断续）时陷入反复重试的死路
-                  // （§6.125 §11.17）。
-                  if (voice?.canRetry ?? false)
-                    Wrap(
-                      spacing: SpbSpacing.sm,
-                      runSpacing: SpbSpacing.xs,
-                      children: [
-                        TextButton.icon(
-                          key: const ValueKey('hands-free-transcription-retry'),
-                          onPressed: _busy || _fillBusy
-                              ? null
-                              : voice!.retryTranscription,
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('重试转写'),
-                        ),
-                        TextButton.icon(
-                          key: const ValueKey('hands-free-rerecord-utterance'),
-                          onPressed: _busy || _fillBusy
-                              ? null
-                              : _rerecordFailedUtterance,
-                          icon: const Icon(Icons.mic),
-                          label: const Text('重说这一句'),
-                        ),
-                      ],
-                    ),
-                  // 改写差异承载本轮反馈，必须跟草稿同一量级；本页只换字级，
-                  // 复用同一面板避免两套 diff 展示（§6.125 §11.14）。
-                  DefaultTextStyle.merge(
-                    style: textTheme.titleLarge,
-                    child: _buildEditPanel(),
-                  ),
-                  if (hint != null) ...[
-                    const SizedBox(height: SpbSpacing.sm),
-                    Semantics(
-                      liveRegion: true,
-                      child: Text(
-                        hint.text,
-                        key: const ValueKey('hands-free-feedback'),
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: textTheme.titleLarge?.copyWith(
-                          color: switch (hint.kind) {
-                            HintKind.error => scheme.error,
-                            HintKind.warn => scheme.tertiary,
-                            HintKind.info => scheme.onSurfaceVariant,
-                          },
-                        ),
-                      ),
-                    ),
-                    // 三行以外的失败原因（服务端错误码、附件名清单）会被省略号
-                    // 吃掉，而免手页恰恰不允许用户「凑近点看」。长错误给一个
-                    // 展开入口，短错误不占位（§6.125 §11.16）。
-                    if (hint.kind == HintKind.error &&
-                        hint.text.characters.length > 40)
-                      TextButton.icon(
-                        key: const ValueKey('hands-free-feedback-detail'),
-                        onPressed: () => _showHintDetail(hint.text),
-                        icon: const Icon(Icons.unfold_more, size: 18),
-                        label: const Text('查看完整提示'),
-                      ),
-                  ],
-
-                  if (heard != null) ...[
-                    const SizedBox(height: SpbSpacing.sm),
-                    Text(
-                      heard,
-                      key: const ValueKey('hands-free-heard'),
-                      maxLines: 2,
+                // 改写差异承载本轮反馈，必须跟草稿同一量级；本页只换字级，
+                // 复用同一面板避免两套 diff 展示（§6.125 §11.14）。
+                DefaultTextStyle.merge(
+                  style: textTheme.titleLarge,
+                  child: _buildEditPanel(),
+                ),
+                if (hint != null) ...[
+                  const SizedBox(height: SpbSpacing.sm),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      hint.text,
+                      key: const ValueKey('hands-free-feedback'),
+                      maxLines: 3,
                       overflow: TextOverflow.ellipsis,
-                      style: textTheme.titleMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                      style: textTheme.titleLarge?.copyWith(
+                        color: switch (hint.kind) {
+                          HintKind.error => scheme.error,
+                          HintKind.warn => scheme.tertiary,
+                          HintKind.info => scheme.onSurfaceVariant,
+                        },
                       ),
                     ),
-                  ],
-                  const SizedBox(height: SpbSpacing.md),
-                  _buildVoiceReplySection(),
+                  ),
+                  // 三行以外的失败原因（服务端错误码、附件名清单）会被省略号
+                  // 吃掉，而免手页恰恰不允许用户「凑近点看」。长错误给一个
+                  // 展开入口，短错误不占位（§6.125 §11.16）。
+                  if (hint.kind == HintKind.error &&
+                      hint.text.characters.length > 40)
+                    TextButton.icon(
+                      key: const ValueKey('hands-free-feedback-detail'),
+                      onPressed: () => _showHintDetail(hint.text),
+                      icon: const Icon(Icons.unfold_more, size: 18),
+                      label: const Text('查看完整提示'),
+                    ),
                 ],
-              ),
+
+                if (heard != null) ...[
+                  const SizedBox(height: SpbSpacing.sm),
+                  Text(
+                    heard,
+                    key: const ValueKey('hands-free-heard'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: textTheme.titleMedium?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: SpbSpacing.md),
+                _buildVoiceReplySection(),
+              ],
             ),
           ),
         ),
@@ -4511,7 +4519,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (_hint == null)
-          if (_handsFreeSubmitBlockedReason() case final reason?)
+          if (_submitBlockedReason() case final reason?)
             Padding(
               padding: const EdgeInsets.only(bottom: SpbSpacing.xs),
               child: Text(
@@ -4575,24 +4583,33 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     );
   }
 
-  /// 免手页发送门控原因；可发送时为 null。
+  /// 发送门控原因；可发送时为 null。两种布局共用。
   ///
-  /// 发送按钮禁用时点它没有任何反应，免手用户看不到「为什么不能发」。
+  /// 发送按钮禁用时点它没有任何反应，用户看不到「为什么不能发」。
   /// 这里只给非显然的原因（草稿为空、正在发送由状态行自己说明）。
-  String? _handsFreeSubmitBlockedReason() {
-    if (_canSubmit) return null;
+  /// [continuousStatusVisible] 为 true 时跳过「连续听写状态行已经在说」的
+  /// 几条原因。普通页把 `overlay-continuous-status` 渲染在语音工具条里，
+  /// 那几句与门控行逐字相同时，窗口里会出现两行一样的字（且把窗口撑高）。
+  String? _submitBlockedReason({bool continuousStatusVisible = false}) {
+    // 与按钮的 `onPressed` 条件对齐：按钮在 `_canSubmit && !_hasOversizedAttachment`
+    // 时可用。只判 `_canSubmit` 会把「附件超限」当成可发送，下面那条原因
+    // 就永远不可达（附件超限本身不在 `_canSubmit` 里）。
+    if (_canSubmit && !_hasOversizedAttachment) return null;
     if (_busy || _fillBusy || !_pageActive) return null;
     if (_loadingInitialFiles) return '正在导入附件…';
     if (widget.voiceActivation?.busy ?? false) return '正在转写上一句…';
-    if (_continuousSession.isProcessing) return '上一句还在处理，稍后再发';
-    if (_decideBusy) return '正在听懂这句话…';
+    // 下面四条与 [_continuousStatus] 的来源重合（见参数说明）。
+    if (!continuousStatusVisible) {
+      if (_continuousSession.isProcessing) return '上一句还在处理，稍后再发';
+      if (_decideBusy) return '正在听懂这句话…';
+      if (_reentry.hasUnresolved) return _reentryNotice;
+      if (!_decisionSession.sendAllowed) {
+        return '有 ${_decisionSession.pendingCount} 条语音候选待处理';
+      }
+    }
     if (_editBusy) return '正在修改草稿…';
     if (_editSession.retryInstruction != null) return '改写失败，先重试或撤销改写';
     if (_editSession.hasPending) return '有未应用的改写，先撤销或重试';
-    if (_reentry.hasUnresolved) return _reentryNotice;
-    if (!_decisionSession.sendAllowed) {
-      return '有 ${_decisionSession.pendingCount} 条语音候选待处理';
-    }
     if (_hasOversizedAttachment) return '附件超出大小限制，先移除再发送';
     // 空草稿的禁用原因不需要文案：页面本来就是空的。
     if (!_hasDraft) return null;
@@ -4799,7 +4816,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       unawaited(
         Scrollable.ensureVisible(
           anchor,
-          duration: const Duration(milliseconds: 220),
+          // 走 [_SpbMotion] 而不是写死 220 ms：系统要求减少动效时归零
+          // （`motion.dart` 的约定，这类 API 接受零时长）。
+          duration: SpbMotion.duration(context),
           // alignment 必须为 0：超过一屏的长回复在 5% 处会被算成「负的行长
           // 比例」，反而把正文开头滚到视口之上。
           alignment: 0.0,
@@ -4850,6 +4869,44 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     );
   }
 
+  /// 普通页的提示行：独占一行，不再和「取消/发送」抢同一个 `Row`。
+  ///
+  /// ## 为什么提示需要更大的字号与展开入口
+  ///
+  /// 悬浮窗里提示是「为什么发不出去」的**唯一**出口：窗口只有一行高、没有
+  /// 日志页可查。`HintLine` 默认的 `bodySmall`（12 px）+ 一行 ellipsis 在
+  /// 640 宽的窗里会被挤成一小截，用户看不出是网络失败还是附件超限。
+  ///
+  /// 两行封顶而不是不限行：窗口高度贴合内容（见 [onContentHeight]），
+  /// 不封顶的错误文本会把窗口撑得很高；两行以外的内容走「详情」。
+  Widget _buildHintRow() {
+    final hint = _hint;
+    if (hint == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: HintLine(
+              key: const ValueKey('overlay-hint'),
+              hint: hint,
+              maxLines: 2,
+              textStyle: Theme.of(context).textTheme.bodyMedium,
+            ),
+          ),
+          // 与免手页同一条阈值（40 字）：短错误不占位，长错误才给展开入口。
+          if (hint.text.characters.length > 40)
+            TextButton(
+              key: const ValueKey('overlay-hint-detail'),
+              onPressed: () => _showHintDetail(hint.text),
+              child: const Text('详情'),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildFooter(ColorScheme scheme) {
     final textTheme = Theme.of(context).textTheme;
 
@@ -4875,7 +4932,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   }
 
   Widget _buildStatusLine(ColorScheme scheme, TextTheme textTheme) {
-    if (_hint != null) return HintLine(hint: _hint!);
+    // 提示不在这里渲染（见 [_buildHintRow]）：它需要独占一行和更大的字号，
+    // 与「取消/发送」共处一个 `Row` 时只剩 ellipsis 那么宽。
 
     // 命令模式优先于其他「无状态可显示」的兵底文案：用户此时最需要知道
     // 「现在说的是命令，不是正文」以及能说什么。
@@ -4901,19 +4959,57 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
     }
 
+    // 发送门控原因：按钮禁用时点它没有任何反应，用户看不到「为什么不能发」。
+    //
+    // 与免手页同一条判据（[_submitBlockedReason]）。提示行已经说明原因时
+    // 不重复——两行同一件事只会把窗口撑高。
+    if (_hint == null) {
+      if (_submitBlockedReason(continuousStatusVisible: _continuousActive)
+          case final reason?) {
+        return Text(
+          reason,
+          key: const ValueKey('overlay-submit-gate'),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: SpbType.listMeta(textTheme)
+              ?.copyWith(color: scheme.onSurfaceVariant),
+        );
+      }
+    }
+
     // 无状态可显示时的兜底文案。
     //
-    // 关掉时返回空占位（而不是删掉这段）：状态行还承担 `_hint`（错误/警告）
-    // 与上传进度的显示，整块不能省——只省这一条键盘提示。
+    // 关掉时返回空占位（而不是删掉这段）：状态行还承担上传进度与拖拽提示，
+    // 整块不能省——只省这一条键盘提示。
     if (!widget.showKeyboardHints) return const SizedBox.shrink();
 
     return Text(
+      // 只写「Esc 清空」：Esc 是**两段**语义（见类文档的键盘约定），
+      // 「再按一次关闭」由清空后的提示说明，不在这里写第二句。
       'Enter 提交 · Shift+Enter 换行 · Esc 清空',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
       style: SpbType.listMeta(textTheme)
           ?.copyWith(color: scheme.onSurfaceVariant),
     );
   }
 }
+
+/// 48 dp 触控下限：`Outlined`/`Filled`/`Text`/`Icon` 四类按钮统一。
+///
+/// 免手页与普通页、桌面悬浮窗与移动端全屏页套的是同一份：同一个按钮不该
+/// 在两种布局下高度不同（§6.125 §2 的触控约束）。
+const ButtonStyle _kTouchTarget = ButtonStyle(
+  minimumSize: WidgetStatePropertyAll(Size(48, 48)),
+);
+
+/// 把 [_kTouchTarget] 应用到 [theme] 的四类按钮上（见 [_kTouchTarget]）。
+ThemeData _touchTargetTheme(ThemeData theme) => theme.copyWith(
+  outlinedButtonTheme: const OutlinedButtonThemeData(style: _kTouchTarget),
+  filledButtonTheme: const FilledButtonThemeData(style: _kTouchTarget),
+  textButtonTheme: const TextButtonThemeData(style: _kTouchTarget),
+  iconButtonTheme: const IconButtonThemeData(style: _kTouchTarget),
+);
 
 /// 把内容自然高度上报给宿主（桌面悬浮窗据此把窗口贴合内容）。
 ///
@@ -5003,10 +5099,9 @@ class _AttachmentChip extends StatelessWidget {
     final color = invalid ? scheme.error : scheme.primary;
 
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: SpbSpacing.sm,
-        vertical: SpbSpacing.xs,
-      ),
+      // 竖向内边距交给移除按钮的 48 dp 命中区去撑（见下），否则 chip 会变成
+      // 48 + 2×4 = 56 高。
+      padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.sm),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.08),
         border: Border.all(color: color.withValues(alpha: 0.4)),
@@ -5043,17 +5138,30 @@ class _AttachmentChip extends StatelessWidget {
             // 在它上面只会念出「按钮」——用户不知道移除的是哪个附件。
             //
             // `label` 带上文件名：一个 chip 一个节点，逐个念出来才分得清。
-            // 不能用 `tooltip` 代替——那个 ✕ 只有 `SpbSpacing.md`（16px），
-            // 悬浮提示的触控目标太小，且移动端没有悬停。
+            // 不能用 `tooltip` 代替：移动端没有悬停，提示永远不会出现。
             Semantics(
               button: true,
               label: '移除附件 $name',
               child: InkWell(
                 onTap: onRemove,
-                child: Icon(Icons.close, size: SpbSpacing.md, color: color),
+                // ## 命中区 48 dp，可见图标仍只有 16 dp
+                //
+                // 直接给图标包 `InkWell` 会让触控目标就是那个 16 dp 的叉：
+                // 移动端几乎点不中，也低于 WCAG 2.5.8 的 24×24 下限。
+                // 图标尺寸不变、由外层撑出命中区，视觉上仍是小叉。
+                child: SizedBox(
+                  width: SpbSpacing.xxxl,
+                  height: SpbSpacing.xxxl,
+                  child: Center(
+                    child: Icon(Icons.close, size: SpbSpacing.md, color: color),
+                  ),
+                ),
               ),
             ),
-          ],
+          ] else
+            // 提交中按钮会消失；留同尺寸占位，否则 chip 会从 48 高缩回 24，
+            // 整个附件区在「点发送」那一刻跳一下。
+            const SizedBox(width: SpbSpacing.xxxl, height: SpbSpacing.xxxl),
         ],
       ),
     );

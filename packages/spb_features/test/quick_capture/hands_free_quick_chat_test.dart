@@ -1866,24 +1866,18 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('hands-free-feedback-detail')));
     await pumpFrames(tester);
-    expect(
-      find.byKey(const ValueKey('hands-free-feedback-full')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey('feedback-detail-full')), findsOneWidget);
     expect(
       tester
           .widget<SelectableText>(
-            find.byKey(const ValueKey('hands-free-feedback-full')),
+            find.byKey(const ValueKey('feedback-detail-full')),
           )
           .data,
       contains('季度复盘报告-最终版.pdf'),
     );
-    await tester.tap(find.byKey(const ValueKey('hands-free-feedback-close')));
+    await tester.tap(find.byKey(const ValueKey('feedback-detail-close')));
     await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('hands-free-feedback-dialog')),
-      findsNothing,
-    );
+    expect(find.byKey(const ValueKey('feedback-detail-dialog')), findsNothing);
   });
 
   testWidgets('桌面提示音用 alert，移动端系统不支持 alert 时退回 click', (tester) async {

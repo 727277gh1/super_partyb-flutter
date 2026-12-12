@@ -745,9 +745,12 @@ desktop 95），全仓分析与 27 个守卫脚本通过，Android arm64 debug A
   视口顶部；`alignment` 不能取 0 以外的值——长回复在非零对齐下会被算成负的行长
   比例，反而把首段滚到视口之上（自动化用例守这一条）。
 - **发送禁用无原因**。`_canSubmit` 有十余个条件，`onPressed` 为 null 时点了没有反应。
-  修复：`_handsFreeSubmitBlockedReason()` 在固定操作条上方给出非显然原因（转写在途、
+  修复：`_submitBlockedReason()` 在固定操作条上方给出非显然原因（转写在途、
   上一句处理中、决策/改写在途、未应用改写、重输入未解决、候选待处理、附件超限）；
   草稿为空与正在发送不占位（状态行已经说明），`_hint` 有更具体说明时不重复。
+  同一条判据后来也用在普通快速输入页的状态行（`overlay-submit-gate`），那里传
+  `continuousStatusVisible: _continuousActive` 跳过连续听写状态行已说明的几条，
+  避免同一句话在窗口里出现两遍。
 - **两个停止入口 + 缺「重说」**。操作条现在固定为「开始/结束听写 + 暂停/继续 + 发送」；
   重输入未解决时临时出现「跳过这句」（`hands-free-skip-utterance`），点它只关掉门控、
   不改草稿、继续听下一句。针对回复的「跳过播放，继续听」「播完不再听」移到回复区，
@@ -853,7 +856,7 @@ desktop 95），全仓分析与 27 个守卫脚本通过，Android arm64 debug A
 mobile 281 项、desktop 311 项通过，`dart analyze` 与 `tools/check_*.sh` 通过。
 
 仍缺：长对话的回复历史（只保留最近一条）；状态语音播报（需合成能力）；门控文案
-`_handsFreeSubmitBlockedReason` 与 `_autoSendRejectionText` 输入不同（前者是页面
+`_submitBlockedReason` 与 `_autoSendRejectionText` 输入不同（前者是页面
 状态、后者是域返回的拒绝原因），暂不合并，避免为合并而造一层假抽象。
 
 ### 11.19 回看之前的回复，以及读屏播报的边界
