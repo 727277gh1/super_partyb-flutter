@@ -2676,7 +2676,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   ///
   /// 「可拖入文件」只在真的支持拖拽时才出现：手机上写着这句而实际没有
   /// 拖拽，用户会试着拖、发现没反应。
-  String get _hintText {
+  ///
+  /// 连续听写在跑时返回 null（不显示提示）：框里写着「说点什么…」而麦克风
+  /// 正在听，两句话互相矛盾——用户会以为要手动输入才有效。免手页早已按这条
+  /// 判据置空（见 `_buildHandsFreeCard` 里的 `hintText`），普通页此前没跟上。
+  String? get _hintText {
     final explicit = widget.hintText;
     if (explicit != null) return explicit;
     if (_fillMode) return '描述要填入的内容…';
@@ -2693,6 +2697,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         _ => '正在听语音命令…',
       };
     }
+    // 连续听写：状态由 `overlay-continuous-status` 说明，输入框不再邀请打字。
+    if (_continuousActive) return null;
     return widget.dragDrop.isSupported ? '说点什么…（可拖入文件）' : '说点什么…';
   }
 
@@ -2962,6 +2968,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         if (!result.hasFailedUploads &&
             !(widget.voiceActivation?.busy ?? false) &&
             widget.voiceActivation?.transcript == null) {
+          // 提交成功立刻关窗：给一次触觉确认。移动端「点发送 → 页面消失」之间
+          // 否则没有任何「已经发出去了」的反馈；桌面端关窗本身就是反馈，且
+          // `HapticFeedback` 在桌面是空操作。
+          unawaited(HapticFeedback.selectionClick());
           widget.onClose?.call();
         }
       } else {
@@ -4861,7 +4871,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       key: const ValueKey('overlay-attach'),
       // 不支持拖拽的平台不提「拖入」（见 [_hintText]）。
       tooltip: widget.dragDrop.isSupported ? '添加文件（也可直接拖入）' : '添加文件',
-      onPressed: _fillMode ? null : (_canSubmit || !_busy ? _pickFiles : null),
+      // 原条件 `_canSubmit || !_busy ? _pickFiles : null` 恒为真（`!_busy` 时
+      // 必然成立），等价于「只在 busy 时禁用」——而 busy 时这个按钮已经被
+      // 上方的 spinner 替代了。真正需要禁用的是「生成并填入」模式（附件不参与）
+      // 与初始附件导入在途（再选一批会和它在途的读取抢同一份状态）。
+      onPressed: _fillMode || _loadingInitialFiles ? null : _pickFiles,
       icon: const Icon(Icons.attach_file, size: SpbSpacing.lg),
     );
   }
@@ -4939,12 +4953,15 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           child: Text(_fillBusy ? '停止等待' : '取消'),
         ),
         const SizedBox(width: SpbSpacing.xs),
-        FilledButton(
+        FilledButton.icon(
           key: const ValueKey('overlay-submit'),
           onPressed: _canSubmit && !_hasOversizedAttachment
               ? _handleSubmit
               : null,
-          child: Text(_fillMode ? '生成并填入' : '发送'),
+          // 与免手页同一图标：同一个动作在两种布局下不该长得不一样。
+          // 「生成并填入」不是发送，换成生成图标。
+          icon: Icon(_fillMode ? Icons.auto_fix_high : Icons.send, size: 18),
+          label: Text(_fillMode ? '生成并填入' : '发送'),
         ),
       ],
     );

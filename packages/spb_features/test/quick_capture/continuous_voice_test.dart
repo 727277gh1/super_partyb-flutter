@@ -194,6 +194,23 @@ void main() {
     await stopVoice(tester);
   });
 
+  testWidgets('连续听写时输入框不再显示「说点什么…」', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+
+    TextField field() =>
+        tester.widget<TextField>(find.byKey(const ValueKey('overlay-input')));
+    expect(field().decoration?.hintText, isNotNull, reason: '默认态要邀请用户打字');
+
+    await startContinuous(tester);
+    expect(
+      field().decoration?.hintText,
+      isNull,
+      reason: '麦克风正在听时，框里再写「说点什么…」会让人以为必须手动输入',
+    );
+    await stopVoice(tester);
+  });
+
   testWidgets('暂停 / 继续：草稿保留，恢复后重新开麦', (tester) async {
     createVoice();
     await tester.pumpWidget(build());
