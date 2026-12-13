@@ -18,6 +18,7 @@ ChatEvent _event(
   String group = 'g',
   String? request,
   String? text,
+  String? agent,
 }) => ChatEvent(
   eventId: '$turn-$seq',
   userId: 'u',
@@ -26,6 +27,7 @@ ChatEvent _event(
   eventType: type,
   seq: seq,
   globalSeq: seq,
+  agentId: agent,
   source: 'agent',
   createdAt: _now,
   payload: {
@@ -52,9 +54,10 @@ ChatTurn _turn({
   createdAt: _now,
 );
 
-ChatTurnSummary _summary(String id) => ChatTurnSummary(
+ChatTurnSummary _summary(String id, {String? groupTitle}) => ChatTurnSummary(
   turnId: id,
   groupId: 'g',
+  groupTitle: groupTitle,
   inputPreview: '同样的需求',
   status: 'completed',
   source: TurnSource.fromServer('direct'),
@@ -299,6 +302,23 @@ void main() {
     };
     await expectLater(task.run('需求'), throwsA(isA<NetworkError>()));
     expect(api.requests.last, 'client-2');
+  });
+
+  test('SSE 绑定轮次时带上 agentId；助手页据此显示身份', () async {
+    completePage();
+    final result = task.run('需求');
+    emit(_event(EventTypes.userMessage, 1, request: _request, agent: 'a-9'));
+    expect(await result, '完整回复');
+    expect(task.agentId, 'a-9');
+    expect(task.groupId, 'g');
+  });
+
+  test('轮询绑定轮次时带上 group_title；纯轮询路径没有 agentId', () async {
+    api.candidates = [_summary('t', groupTitle: '季度复盘')];
+    completePage();
+    expect(await task.run('需求'), '完整回复');
+    expect(task.groupTitle, '季度复盘');
+    expect(task.agentId, isEmpty, reason: '轮询详情不带 agent；不能伪造一个');
   });
 
   test('重放重复事件只产生一份正文', () async {

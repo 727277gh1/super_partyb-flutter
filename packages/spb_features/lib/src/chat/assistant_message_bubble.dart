@@ -68,9 +68,23 @@ class AssistantMessageBubble extends StatefulWidget {
     this.interrupted = false,
     this.onLinkTap,
     this.keepAlive = false,
+    this.textStyle,
+    this.showBubble = true,
   });
 
   final String text;
+
+  /// 正文文字样式；null 用 [SpbType.body]。
+  ///
+  /// 助手页（免手）的字号层级要求正文不小于反馈文字，故由调用方抬高到
+  /// `titleLarge`；对话页保持默认，不因一个入口改掉整页的排版节奏。
+  final TextStyle? textStyle;
+
+  /// 是否绘制内层气泡容器。
+  ///
+  /// 助手页把「正文 + 头像 + 播报按钮」放在同一张卡片里，再套一层气泡会
+  /// 出现双层圆角与两层底色；对话页保持默认 true。
+  final bool showBubble;
 
   /// 该段是否仍在接收增量。true 时启用 reveal 动画。
   final bool isStreaming;
@@ -139,6 +153,25 @@ class _AssistantMessageBubbleState extends State<AssistantMessageBubble>
     if (oldWidget.keepAlive != widget.keepAlive) updateKeepAlive();
   }
 
+  /// 正文的选区包装：流式中禁选（锚点会随增量漂移），完成后启用。
+  ///
+  /// 抽成方法是因为气泡容器有无两态共用同一套选区语义——两处各写一遍，
+  /// 迟早会出现「无容器那态忘了禁选」。
+  Widget _selectable(Widget md, bool isStreaming) => SelectionArea(
+    key: _selectionAreaKey,
+    child: Builder(
+      builder: (context) => isStreaming
+          ? SelectionContainer.disabled(child: md)
+          : SelectionContainer(
+              // disabled → enabled 时必须显式传入上层 registrar；
+              // 此次是 widget 更新，未必触发 didChangeDependencies。
+              registrar: SelectionContainer.maybeOf(context),
+              delegate: _selectionDelegate,
+              child: md,
+            ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     // AutomaticKeepAliveClientMixin 要求：必须在 build 里调用 super，
@@ -169,7 +202,9 @@ class _AssistantMessageBubbleState extends State<AssistantMessageBubble>
       // ~0.4s 时会自动提速追赶，这里只是抬高基线。
       charactersPerSecond: 600,
       textDirection: dir,
-      style: SpbType.body(textTheme)?.copyWith(color: scheme.onSurface),
+      style: (widget.textStyle ?? SpbType.body(textTheme))?.copyWith(
+        color: scheme.onSurface,
+      ),
       styleSheet: _styleSheet(scheme),
       // 图片解码降采样（docs/memory-audit.md G10）。不传时插件用
       // `Image(image: NetworkImage(url))`——无 ResizeImage，按原图分辨率解码。
@@ -188,27 +223,17 @@ class _AssistantMessageBubbleState extends State<AssistantMessageBubble>
               style: SpbType.listMeta(textTheme)
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),
-          Container(
-            padding: SpbSpacing.bubblePadding,
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest,
-              borderRadius: SpbRadius.bubbleAll,
-            ),
-            child: SelectionArea(
-              key: _selectionAreaKey,
-              child: Builder(
-                builder: (context) => isStreaming
-                    ? SelectionContainer.disabled(child: md)
-                    : SelectionContainer(
-                        // disabled → enabled 时必须显式传入上层 registrar；
-                        // 此次是 widget 更新，未必触发 didChangeDependencies。
-                        registrar: SelectionContainer.maybeOf(context),
-                        delegate: _selectionDelegate,
-                        child: md,
-                      ),
+          if (widget.showBubble)
+            Container(
+              padding: SpbSpacing.bubblePadding,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: SpbRadius.bubbleAll,
               ),
-            ),
-          ),
+              child: _selectable(md, isStreaming),
+            )
+          else
+            _selectable(md, isStreaming),
           // 整条正文的复制入口。
           //
           // ## 为什么**仅**非流式显示

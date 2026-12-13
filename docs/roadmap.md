@@ -95,4 +95,5 @@
 - [x] SSE 端到端（issue #48）：纯 Dart `dart:io HttpServer`，13 条（见 [§6.27](design-decisions/testing.md)）
 - [x] 零调用者端点契约测试（issue #49）：31 条真实 `HttpServer`，并修掉 `groupConfirmations` 缺 `/api` 的真实缺陷（见 [§6.28](design-decisions/chat.md)）
 - [x] 双栈端点运行中降级/升级（issue #50）：连续 3 次连接层失败降级、冷却 5 分钟后重探升级（见 §5.1.1）
+- [x] 免手页改为助手页（[§11.24](design-decisions/hands-free-quick-chat.md)）：身份顶栏（agent 名取服务端判定的轮次，提交前不猜落点）、采集统一麦克风族图标、回复按 Markdown 渲染、旧轮次进同一条对话流、播报改为五态扬声器图标；`agentNameOf` 两端 router 从 `agentNamesProvider` 注入。真机观感待按 §11.13 手工清单验收
 - [ ] iOS 出包（需 Apple Developer 账号 $99/年 + 签名证书，无法 ad-hoc 凑合）

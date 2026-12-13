@@ -1802,11 +1802,11 @@ void main() {
     await pumpFrames(tester);
     await tester.tap(find.byKey(const ValueKey('overlay-submit')));
     await pumpFrames(tester);
-    final body = tester.widget<SelectableText>(
+    final body = tester.widget<AssistantMessageBubble>(
       find.byKey(const ValueKey('hands-free-reply-text')),
     );
     expect(
-      body.style?.fontSize,
+      body.textStyle?.fontSize,
       greaterThanOrEqualTo(18),
       reason: '免手场景下回复正文不能是页面上最小的字',
     );
@@ -2283,7 +2283,7 @@ void main() {
       expect(find.text('回复1'), findsOneWidget);
       expect(
         tester
-            .widget<OutlinedButton>(
+            .widget<IconButton>(
               find.byKey(const ValueKey('hands-free-replay-reply')),
             )
             .onPressed,

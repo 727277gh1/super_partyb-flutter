@@ -5,5 +5,6 @@
 /// [OverlayQuickCapturePage] 与 [OverlaySubmit] 的说明。
 library;
 
+export 'assistant_view.dart';
 export 'overlay_quick_capture_page.dart';
 export 'voice_command.dart';

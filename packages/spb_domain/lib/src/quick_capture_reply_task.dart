@@ -37,6 +37,14 @@ class QuickCaptureReplyTask {
   String? _clientRequestId;
   String? _turnId;
   String? _groupId;
+
+  /// 绑定轮次时顺带记下的展示用身份（**不参与归属校验**）。
+  ///
+  /// 无归属输入页提交后要告诉用户「这句话进了哪个对话、由哪个 agent 回答」。
+  /// 这两个值只用于渲染：归属判定仍只看 `group_id` + `request_id`，
+  /// 多一个展示字段不得放宽任何校验。
+  String? _groupTitle;
+  String _agentId = '';
   final _checkedTurns = <String>{};
   bool _checking = false;
   bool _accepted = false;
@@ -109,6 +117,12 @@ class QuickCaptureReplyTask {
   String? get groupId => _groupId;
   String? get turnId => _turnId;
 
+  /// 目标对话标题（服务端 `group_title`，可能为空）。
+  String? get groupTitle => _groupTitle;
+
+  /// 回答这条消息的 agent id；SSE 事件里才有，纯轮询路径可能为空。
+  String get agentId => _agentId;
+
   Future<String> _begin(
     String text,
     String clientRequestId,
@@ -117,6 +131,8 @@ class QuickCaptureReplyTask {
     _input = text;
     _clientRequestId = clientRequestId;
     _turnId = _groupId = null;
+    _groupTitle = null;
+    _agentId = '';
     _checkedTurns.clear();
     _checking = false;
     _accepted = false;
@@ -170,7 +186,7 @@ class QuickCaptureReplyTask {
           event.payload?['request_id'] == _expectedRequestId &&
           event.turnId.isNotEmpty &&
           event.groupId.isNotEmpty) {
-        _bindTurn(event.groupId, event.turnId);
+        _bindTurn(event.groupId, event.turnId, agentId: event.agentId);
       }
       if (!_active(epoch)) return;
       if (event.turnId == _turnId && event.groupId == _groupId) {
@@ -237,12 +253,24 @@ class QuickCaptureReplyTask {
     }
   }
 
-  void _bindTurn(String groupId, String turnId) {
-    if (_turnId == turnId && _groupId == groupId) return;
+  void _bindTurn(
+    String groupId,
+    String turnId, {
+    String? agentId,
+    String? groupTitle,
+  }) {
+    if (_turnId == turnId && _groupId == groupId) {
+      // 同一轮次可能先由 SSE 事件绑定、再由轮询补齐标题。
+      if (_groupTitle == null && groupTitle != null) _groupTitle = groupTitle;
+      if (_agentId.isEmpty && agentId != null) _agentId = agentId;
+      return;
+    }
     // 只允许原请求认领一次，迟到帧不能重新绑定。
     if (_turnId != null) return;
     _turnId = turnId;
     _groupId = groupId;
+    if (agentId != null && agentId.isNotEmpty) _agentId = agentId;
+    if (groupTitle != null && groupTitle.isNotEmpty) _groupTitle = groupTitle;
     _onTurn?.call(groupId, turnId);
   }
 
@@ -282,7 +310,13 @@ class QuickCaptureReplyTask {
           final turn = await api.getTurn(candidate.turnId);
           if (!_active(epoch)) return;
           if (turn.userId == userId && turn.requestId == _expectedRequestId) {
-            _bindTurn(turn.groupId, turn.id);
+            _bindTurn(
+              turn.groupId,
+              turn.id,
+              // 标题只在**摘要**里有（`group_title` 由列表批量补齐）；
+              // 轮次详情没有这个字段，别在那里取。
+              groupTitle: candidate.groupTitle,
+            );
             break;
           }
           _checkedTurns.add(candidate.turnId);

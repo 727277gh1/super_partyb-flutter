@@ -14,6 +14,7 @@ import 'package:spb_ui/spb_ui.dart';
 
 import '../chat/agent_media_preview.dart';
 import '../settings/voice_activation_card.dart';
+import 'assistant_view.dart';
 import 'voice_command.dart';
 
 /// 全局悬浮输入窗（overlay quick capture）的提交回调。
@@ -176,6 +177,7 @@ class OverlayQuickCapturePage extends StatefulWidget {
     this.loadVoiceReplyMedia,
     this.createVoiceReplyPlayer,
     this.screenAwake,
+    this.agentNameOf,
   });
 
   /// 桌面端可选的“生成并填入”能力；移动端不装配。
@@ -269,6 +271,20 @@ class OverlayQuickCapturePage extends StatefulWidget {
 
   /// 免手页活跃期间的屏幕常亮；null 表示宿主不提供该能力。
   final ScreenAwake? screenAwake;
+
+  /// `agent_id` → 展示名（服务端 group 列表不带 agent 名，名称表在装配层）。
+  ///
+  /// ## 为什么是注入而不是页面自己查
+  ///
+  /// 名称表是装配层的缓存（`agentNamesProvider`），`spb_features` 不依赖 DI
+  /// 容器（§6.3）。未注入时助手页显示「助手」而不显示裸 id：把 `ag_xxx`
+  /// 摆到用户面前比不显示名字更糟。
+  ///
+  /// ## 为什么只在轮次绑定后才有值
+  ///
+  /// 无归属入口在提交前没有 group（§6.7），agent 由服务端分类链判定；
+  /// 本页只展示**已确定**的身份，不拿「上次落点」冒充当前对话。
+  final String? Function(String agentId)? agentNameOf;
 
   /// 拖拽能力（移动端注入 [NoopDragDropCapability]）。
   ///
@@ -412,6 +428,8 @@ class _HandsFreeReplyRecord {
     required this.text,
     required this.audio,
     required this.ttsStatus,
+    this.groupTitle = '',
+    this.agentId = '',
   });
 
   final String accountId;
@@ -422,6 +440,12 @@ class _HandsFreeReplyRecord {
   final String text;
   final List<AgentFileItem> audio;
   final QuickCaptureTtsStatus? ttsStatus;
+
+  /// 服务端判定的目标对话标题（展示用；未绑定到轮次时为空）。
+  final String groupTitle;
+
+  /// 回答这条消息的 agent id（展示用；名称由宿主注入的名称表解析）。
+  final String agentId;
 }
 
 class _HandsFreeStatusVisual {
@@ -745,6 +769,36 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   _HandsFreeReplyRecord? _selectedReply;
   bool _selectingReply = false;
   bool _historyExpanded = false;
+
+  /// 本轮回复的身份：由服务端判定的轮次解析，**不是**本地落点猜测。
+  ///
+  /// 提交前为空（无归属入口本来就没有 group，§6.7）；绑定到轮次后才有值，
+  /// 助手页标题与头像由此渲染。切账号/换轮次时必须清空，否则会把上一轮
+  /// （甚至上一账号）的 agent 名挂到新对话上。
+  String _replyAgentId = '';
+  String _replyGroupTitle = '';
+
+  /// 当前这轮回复对应的问题（对话流里用户那一侧）。
+  String _voiceReplyInput = '';
+
+  /// 助手身份：agent 名由宿主注入的名称表解析，未注入时只显示对话标题。
+  AssistantIdentity get _currentIdentity => AssistantIdentity(
+    agentId: _replyAgentId,
+    agentName: _replyAgentId.isEmpty
+        ? ''
+        : (widget.agentNameOf?.call(_replyAgentId) ?? ''),
+    groupTitle: _replyGroupTitle,
+  );
+
+  /// 选中历史回复时，身份跟着那一条走。
+  AssistantIdentity _identityOf(_HandsFreeReplyRecord record) =>
+      AssistantIdentity(
+        agentId: record.agentId,
+        agentName: record.agentId.isEmpty
+            ? ''
+            : (widget.agentNameOf?.call(record.agentId) ?? ''),
+        groupTitle: record.groupTitle,
+      );
 
   String get _displayedReplyText => _selectedReply?.text ?? _voiceReplyText;
   List<AgentFileItem> get _displayedReplyAudio =>
@@ -1914,6 +1968,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _replyHistory.clear();
     _historyExpanded = false;
     _voiceReplyRequestId = null;
+    _replyAgentId = '';
+    _replyGroupTitle = '';
+    _voiceReplyInput = '';
     _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     // 上一账号的转写不能落进新账号的草稿：先丢弃结果再停采集，否则控制器里
     // 残留的 transcript 会在「非连续模式」分支被当作正文追加。
@@ -3075,6 +3132,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       _voiceReplyManualPlay = false;
       _voiceReplyPlaybackEpoch++;
       _voiceReplyRequestId = requestId;
+      _voiceReplyInput = input;
+      // 新一轮还没绑定轮次：上一轮的身份不能跟着新问题一起显示。
+      _replyAgentId = '';
+      _replyGroupTitle = '';
       _selectedReply = null;
       _voiceReplyAudio = const [];
       _voiceReplyLoading = true;
@@ -3147,6 +3208,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           if (!keepPrefix) _voiceReplyAudio = result.audio;
           _voiceReplyTtsStatus = result.ttsStatus;
           _voiceReplyHint = _ttsResultHint(result.ttsStatus);
+          // 身份只从服务端判定的轮次取：agent 名再经宿主名称表解析。
+          if (result.agentId.isNotEmpty) _replyAgentId = result.agentId;
+          if (result.groupTitle.isNotEmpty) {
+            _replyGroupTitle = result.groupTitle;
+          }
         });
         _voiceReplyAudioUpdates.add(_voiceReplyPlaybackAudio);
         _logHandsFree('回复完成', {
@@ -3390,46 +3456,119 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     );
   }
 
-  Widget _buildReplyDocument() {
-    final theme = Theme.of(context);
-    final playing = _handsFreeStage == _HandsFreeStage.playing;
-    return SizedBox(
-      width: double.infinity,
-      child: Card(
-        margin: EdgeInsets.zero,
-        child: Padding(
-          key: _replyAnchorKey,
-          padding: const EdgeInsets.all(SpbSpacing.lg),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _selectedReply != null ? '正在回看之前的回复' : '本轮回复',
-                style: theme.textTheme.labelLarge,
-              ),
-              if (playing) const Text('当前播报的回复'),
-              _buildReplyPlayer(),
-              if (_displayedReplyText.isNotEmpty) ...[
-                const SizedBox(height: SpbSpacing.sm),
-                SelectableText(
-                  _displayedReplyText,
-                  key: const ValueKey('hands-free-reply-text'),
-                  style: theme.textTheme.headlineSmall?.copyWith(height: 1.5),
-                ),
-                Semantics(
-                  key: const ValueKey('hands-free-reply-announce'),
-                  container: true,
-                  liveRegion: true,
-                  label: '回复已到达，正文可点选阅读',
-                  child: const SizedBox.shrink(),
-                ),
-              ],
-            ],
+  /// 当前是否有可展示的一问一答（正文或已取得的语音）。
+  ///
+  /// 刚进页面准备说话的第一屏不该出现空卡片：那会被误认为「上一轮没说完」
+  /// （§6.125 §2「没有可重播的内容就不摆按钮」）。
+  bool get _showExchangeFlow =>
+      _displayedReplyText.trim().isNotEmpty ||
+      _displayedReplyAudio.isNotEmpty ||
+      // 展开回看时，流里要先放得下更早的几轮。
+      (_historyExpanded && _earlierReplies.isNotEmpty) ||
+      // 思考填充语先于正文到达：语音已就绪就该能播（播放器在流里），
+      // 也保住「锚点已存在」——正文首帧到达时的自动滚动依赖它。
+      (_selectedReply == null && _voiceReplyPlaybackAudio.isNotEmpty);
+
+  /// 对话流：更早的轮次（展开时）+ 当前（或选中的历史）一问一答。
+  ///
+  /// ## 为什么历史在流里而不是另一张列表
+  ///
+  /// 助手页的隐式模型是「往上滚能看到刚才几轮」。把旧轮次放在草稿**下方**的
+  /// 列表里，会形成「新在上、旧在下」与「旧在页面底部」两套时间顺序，
+  /// 免手用户不能靠滚动手势拿到一致的方向感。
+  ///
+  /// 展开仍由「之前的回复（N）」那个入口控制（不默认展开）：首屏只给当前
+  /// 一轮，避免在小屏上把输入区挤走。预览行不解析 Markdown（成本与长度
+  /// 都不受控），点进去才在流里全量渲染。
+  Widget _buildExchangeFlow() {
+    final selected = _selectedReply;
+    final identity = selected == null
+        ? _currentIdentity
+        : _identityOf(selected);
+    final utterance = selected?.input ?? _voiceReplyInput;
+    final List<_HandsFreeReplyRecord> older = _historyExpanded
+        ? _earlierReplies
+        : const [];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (index, record) in older.indexed)
+          Padding(
+            padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
+            child: AssistantExchange(
+              selectKey: ValueKey('hands-free-reply-history-$index'),
+              utterance: record.input,
+              reply: record.text,
+              identity: _identityOf(record),
+              ttsState: AssistantTtsState.hidden,
+              onReplay: null,
+              preview: true,
+              selected: false,
+              onSelect: _selectingReply || _busy || _fillBusy
+                  ? null
+                  : () => _selectReplyFromHistory(record),
+              textStyle: Theme.of(context).textTheme.titleMedium,
+            ),
           ),
+        AssistantExchange(
+          bodyKey: _replyAnchorKey,
+          utterance: utterance,
+          reply: _displayedReplyText,
+          identity: identity,
+          ttsState: _ttsIconState(),
+          onReplay: _canReplayReply ? _replayVoiceReply : null,
+          streaming: selected == null && !_voiceReplyTextComplete,
+          selected: selected != null,
+          textStyle: Theme.of(context).textTheme.titleLarge,
         ),
-      ),
+        _buildReplyPlayer(),
+        // 回复正文的到达提示：整段正文不挂 liveRegion（逐字变化会反复播报），
+        // 只在这里宣告一次「回复已到达」。
+        if (_displayedReplyText.isNotEmpty)
+          Semantics(
+            key: const ValueKey('hands-free-reply-announce'),
+            container: true,
+            liveRegion: true,
+            label: '回复已到达，正文可点选阅读',
+            child: const SizedBox.shrink(),
+          ),
+      ],
     );
   }
+
+  /// 播报图标的当前状态。
+  ///
+  /// 图标**表达状态**：准备中 / 播放中 / 可播 / 本轮静音 / 不可用。
+  /// 颜色不承担唯一语义——每种状态都有 tooltip 与语义标签。
+  AssistantTtsState _ttsIconState() {
+    final audio = _displayedReplyAudio;
+    if (audio.isEmpty) {
+      if (_voiceReplyLoading) return AssistantTtsState.preparing;
+      final status = _selectedReply?.ttsStatus ?? _voiceReplyTtsStatus;
+      return switch (status) {
+        null => AssistantTtsState.hidden,
+        QuickCaptureTtsStatus.completed ||
+        QuickCaptureTtsStatus.partial => AssistantTtsState.hidden,
+        _ => AssistantTtsState.unavailable,
+      };
+    }
+    if (_isReplyPlaying) return AssistantTtsState.playing;
+    if (!_voiceReplyAutoPlay && !_voiceReplyManualPlay) {
+      return AssistantTtsState.muted;
+    }
+    return AssistantTtsState.ready;
+  }
+
+  /// 重播入口的可用性（与 [_replayVoiceReply] 的前置判断同源）。
+  bool get _canReplayReply =>
+      widget.handsFree &&
+      _pageActive &&
+      !_busy &&
+      !_fillBusy &&
+      !_selectingReply &&
+      !_voiceReplyLoading &&
+      _displayedReplyAudio.isNotEmpty;
 
   Widget _buildVoiceReplySection() {
     final theme = Theme.of(context);
@@ -3469,30 +3608,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             key: const ValueKey('hands-free-reply-audio-available'),
             style: textTheme.bodyLarge,
           ),
-        // 重播是可选动作，不能和「发送」同为主按钮：同一屏两个同等权重的
-        // 实心按钮会让主流程（说完就发）失去唯一入口（§6.125 §11.16）。
-        //
-        // 没有任何回复语音时不渲染：一个占满宽度、点了只会说「当前没有可重播的
-        // 回复语音」的按钮，在刚进页面准备说话的第一屏里只是噪音（§2「不得再
-        // 塞入设置类占位内容」）。语音入口仍随时可用，它自己会说明原因。
-        if (audio.isNotEmpty || _voiceReplyLoading)
-          SizedBox(
-            width: double.infinity,
-            child: OutlinedButton.icon(
-              key: const ValueKey('hands-free-replay-reply'),
-              onPressed:
-                  _busy ||
-                      _fillBusy ||
-                      _voiceReplyLoading ||
-                      _selectingReply ||
-                      !_pageActive
-                  ? null
-                  : _replayVoiceReply,
-              style: OutlinedButton.styleFrom(minimumSize: const Size(48, 56)),
-              icon: const Icon(Icons.replay),
-              label: const Text('重播最近回复'),
-            ),
-          ),
+        // 重播已改成对话流里助手行上的扬声器图标（[AssistantTtsButton]）：
+        // 它同时表达「准备中 / 播放中 / 可播 / 静音 / 不可用」五个状态，
+        // 而一个占满宽度的「重播最近回复」大按钮只能表达「可点」一个状态，
+        // 还会与固定的主按钮（发送）抢视线（§6.125 §11.16）。
         // 针对回复本身的两个动作跟在播放器附近，不再挤进固定操作条：
         // 它们只在播放阶段有意义，放在这里不增加草稿操作条的高度。
         if (canSkipPlayback || canRevokeContinue)
@@ -3543,10 +3662,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               label: const Text('本次不播报'),
             ),
           ),
-        // 之前的回复：只留最近几条，供「刚才那句再说一遍」（§6.125 §11.19）。
-        // 不放进发送流程，也不替代消息历史——它只是本次会话内的回看入口。
-        if (_earlierReplies.isNotEmpty) ...[
-          const Divider(height: SpbSpacing.lg),
+        // 之前的回复：展开后作为**预览行进入上方对话流**（见
+        // [_buildExchangeFlow]），这里只留展开/收起入口。
+        if (_earlierReplies.isNotEmpty)
           TextButton.icon(
             key: const ValueKey('hands-free-reply-history'),
             onPressed: () =>
@@ -3556,45 +3674,6 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
             ),
             label: Text('之前的回复（${_earlierReplies.length}）'),
           ),
-          if (_historyExpanded)
-            Column(
-              key: const ValueKey('hands-free-reply-history-list'),
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final (index, record) in _earlierReplies.indexed)
-                  InkWell(
-                    key: ValueKey('hands-free-reply-history-$index'),
-                    onTap: _selectingReply || _busy || _fillBusy
-                        ? null
-                        : () => _selectReplyFromHistory(record),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: SpbSpacing.sm,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            record.input,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.bodySmall?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                          Text(
-                            record.text,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: textTheme.bodyLarge,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-        ],
       ],
     );
   }
@@ -3843,6 +3922,8 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       text: text,
       audio: audio,
       ttsStatus: ttsStatus,
+      groupTitle: _replyGroupTitle,
+      agentId: _replyAgentId,
     );
     _replyHistory.removeWhere((r) => r.requestId == requestId);
     _replyHistory.add(record);
@@ -4270,7 +4351,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                       icon: Icon(
                         _continuousActive
                             ? Icons.stop_circle_outlined
-                            : Icons.multitrack_audio,
+                            : Icons.mic,
                         size: 18,
                       ),
                       label: Text(_continuousActive ? '结束连续听写' : '连续听写'),
@@ -4395,51 +4476,24 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      visual.icon,
-                      key: const ValueKey('hands-free-status-icon'),
-                      size: 32,
-                      color: statusColor,
-                    ),
-                    const SizedBox(width: SpbSpacing.sm),
-                    Expanded(
-                      // 免手场景主要靠耳朵：状态变化用 liveRegion 播报；
-                      // 视觉上最多两行，长错误全文留在语义标签里。
-                      child: Semantics(
-                        liveRegion: true,
-                        label: status,
-                        excludeSemantics: true,
-                        child: Text(
-                          status,
-                          key: const ValueKey('hands-free-status'),
-                          maxLines: _showReplyActivityInHeader ? 1 : 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: textTheme.titleLarge?.copyWith(
-                            color: statusColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    TextButton.icon(
-                      key: const ValueKey('hands-free-close'),
-                      onPressed: _handleSystemBack,
-                      icon: const Icon(Icons.close),
-                      label: const Text('关闭'),
-                    ),
-                  ],
+                // 助手页顶栏：身份（服务端轮次解析）+ 麦克风状态 + 关闭。
+                //
+                // 旧版把状态与关闭挤在一行、没有身份：免手用户说完就走，
+                // 看不到「谁在回答、回在哪个对话里」。
+                AssistantHeader(
+                  identity: _currentIdentity,
+                  status: status,
+                  statusIcon: visual.icon,
+                  statusColor: statusColor,
+                  listening: visual.tone == _HandsFreeTone.listening,
+                  statusMaxLines: _showReplyActivityInHeader ? 1 : 2,
+                  onClose: _handleSystemBack,
                 ),
                 const SizedBox(height: SpbSpacing.md),
-                // 回复正文在草稿**之上**：免手流程的主回报是「听回复」，提交后
-                // 草稿通常是空的（`8f8dbbe` 的「优先展示回复正文」）。§2 的
-                // ASCII 图曾把它画在草稿下方，那是那张图没跟上这次改动。
-                if (_displayedReplyText.isNotEmpty ||
-                    (_selectedReply == null &&
-                        _voiceReplyPlaybackAudio.isNotEmpty)) ...[
-                  _buildReplyDocument(),
+                // 对话流在草稿**之上**：免手流程的主回报是「听回复」，提交后
+                // 草稿通常是空的（`8f8dbbe` 的「优先展示回复正文」）。
+                if (_showExchangeFlow) ...[
+                  _buildExchangeFlow(),
                   const SizedBox(height: SpbSpacing.md),
                 ],
                 draft,
@@ -4603,9 +4657,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                         ? () => _stopContinuousMode()
                         : _startContinuousMode),
               icon: Icon(
-                _continuousActive
-                    ? Icons.stop_circle_outlined
-                    : Icons.multitrack_audio,
+                // 采集控件统一用麦克风族：与顶栏状态图标同一套形状语言，
+                // 「开始听」就是「开麦」，不引入第二种隐喻。
+                _continuousActive ? Icons.stop_circle_outlined : Icons.mic,
               ),
               label: Text(_continuousActive ? '结束听写' : '开始听'),
             ),
@@ -4766,10 +4820,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           Icons.hourglass_top,
         );
       }
-      return const _HandsFreeStatusVisual(
-        _HandsFreeTone.listening,
-        Icons.graphic_eq,
-      );
+      // 监听中用**麦克风**族图标：与 idle（`mic_none`）/ 暂停（`mic_off`）
+      // 同一族，用户只需认一个形状。旧的声波图标不能表达「麦克风开着」。
+      return const _HandsFreeStatusVisual(_HandsFreeTone.listening, Icons.mic);
     }
     if (voice?.phase == VoiceActivationPhase.transcribing) {
       return const _HandsFreeStatusVisual(

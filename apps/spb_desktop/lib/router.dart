@@ -3491,6 +3491,8 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
     final useCase = ref.watch(quickCaptureEnqueueUseCaseProvider);
     final fill = ref.watch(quickCaptureFillProvider);
     final userId = ref.watch(currentUserIdProvider).value;
+    // 助手页标题用的 agent 名称表；未加载完成时传 null（页面显示「助手」）。
+    final agentNames = ref.watch(agentNamesProvider).value;
     final caps = ref.watch(desktopCapabilitiesProvider);
     final host = caps is ExternalTextInputHost
         ? caps as ExternalTextInputHost
@@ -3575,6 +3577,9 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       ),
       createVoiceReplyPlayer: ref.watch(mediaPlaybackFactoryProvider),
       screenAwake: ref.watch(screenAwakeProvider),
+      // 助手页标题里的 agent 名：服务端 group 列表不带名字，名称表在装配层。
+      // 只在轮次绑定后才有 agent_id，未知名时页面显示中性的「助手」。
+      agentNameOf: agentNames == null ? null : (id) => agentNames[id],
       handsFree: handsFree,
       autoStartVoice: handsFree,
       dragDrop: ref.watch(dragDropCapabilityProvider),

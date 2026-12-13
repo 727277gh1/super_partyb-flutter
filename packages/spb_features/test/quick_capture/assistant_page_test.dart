@@ -1,0 +1,449 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:spb_api/spb_api.dart';
+import 'package:spb_domain/spb_domain.dart';
+import 'package:spb_features/spb_features.dart';
+import 'package:spb_platform/spb_platform.dart';
+
+/// 免手页作为**助手页**的形态用例（§6.125 §11.21）。
+///
+/// 守五件事：
+/// 1. 身份（agent 名 + 对话标题）只来自服务端判定的轮次，提交前不猜落点；
+/// 2. 监听状态用麦克风族图标（idle / 听 / 暂停 三个形状可辨）；
+/// 3. 回复正文按 Markdown 渲染（不再是一坨字面 `**`）；
+/// 4. 一问一答构成对话流（用户那句在右、助手在左）；
+// 5. 播报状态用扬声器图标表达（不可用 / 静音 / 可播 三态，且禁用侧不可点）。
+
+class _Source implements PcmAudioSource {
+  StreamController<Uint8List>? stream;
+  @override
+  Future<Stream<Uint8List>> start() async {
+    final controller = StreamController<Uint8List>(
+      sync: true,
+      onCancel: () async {},
+    );
+    stream = controller;
+    return controller.stream;
+  }
+
+  @override
+  Future<void> stop() async {
+    final previous = stream;
+    stream = null;
+    unawaited(previous?.close());
+  }
+
+  @override
+  Future<void> dispose() => stop();
+}
+
+class _Player extends MediaPlayback {
+  final opened = <String>[];
+  @override
+  bool playing = false;
+  @override
+  bool completed = false;
+  @override
+  bool get buffering => false;
+  @override
+  Duration get position => Duration.zero;
+  @override
+  Duration get duration => const Duration(seconds: 5);
+  @override
+  double get rate => 1;
+  @override
+  String? get error => null;
+  @override
+  Future<void> open(String path) async {
+    opened.add(path);
+    playing = true;
+  }
+
+  @override
+  Future<void> play() async => playing = true;
+  @override
+  Future<void> pause() async => playing = false;
+  @override
+  Future<void> stop() async => playing = false;
+  @override
+  Future<void> seek(Duration value) async {}
+  @override
+  Future<void> setRate(double value) async {}
+  @override
+  Widget buildVideo() => const SizedBox.shrink();
+  @override
+  Future<void> close() async => playing = false;
+}
+
+class _Drop implements DragDropCapability {
+  @override
+  bool get isSupported => false;
+
+  @override
+  Widget buildDropZone({
+    required Widget child,
+    required void Function(List<DroppedFile>) onFiles,
+    void Function(bool)? onHoverChanged,
+  }) => child;
+}
+
+class _Submit {
+  String? input;
+  Future<QuickCaptureEnqueueResult> call({
+    required String input,
+    required List<QuickCaptureAttachment> attachments,
+    void Function(int done, int total)? onUploadProgress,
+    SubmissionAttempt? attempt,
+    bool Function()? canEnqueue,
+  }) async {
+    this.input = input;
+    return const QuickCaptureEnqueueResult(delivered: true);
+  }
+}
+
+class _Reply extends QuickCaptureVoiceReply {
+  _Reply(this.result)
+    : super(
+        api: ChatApi(Dio()),
+        userId: 'u',
+        frames: const Stream.empty(),
+        ensureConnected: () async {},
+      );
+  final QuickCaptureVoiceReplyResult result;
+  @override
+  Future<QuickCaptureVoiceReplyResult> run({
+    required String input,
+    required String clientRequestId,
+    void Function(String)? onProgress,
+    void Function(String)? onReplyText,
+    void Function(String)? onReplyDelta,
+    void Function(List<AgentFileItem> prefix)? onNarration,
+    void Function(List<AgentFileItem> prefix)? onAudio,
+  }) async => result;
+}
+
+AgentFileItem _audio(String id) => AgentFileItem(
+  id: id,
+  createdAt: DateTime.utc(2026),
+  relativePath: 'reports/tts/$id.wav',
+  fileName: '$id.wav',
+  displayName: '回复语音',
+  action: 'created',
+  ufsFileId: id,
+  mimeType: 'audio/wav',
+);
+
+IconData? _statusIcon(WidgetTester tester) => tester
+    .widget<Icon>(find.byKey(const ValueKey('hands-free-status-icon')))
+    .icon;
+
+/// 扬声器图标当前显示的字形（`IconButton.icon` 外面还包一层 `Icon`）。
+IconData? _ttsGlyph(WidgetTester tester) =>
+    (tester
+                .widget<IconButton>(
+                  find.byKey(const ValueKey('hands-free-replay-reply')),
+                )
+                .icon
+            as Icon)
+        .icon;
+
+int _reqSeq = 0;
+
+void main() {
+  late _Source source;
+  late VoiceActivationController voice;
+  late _Submit submit;
+
+  void createVoice() {
+    source = _Source();
+    submit = _Submit();
+    voice = VoiceActivationController(
+      source: source,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+    );
+    addTearDown(voice.dispose);
+  }
+
+  Widget build({
+    required QuickCaptureVoiceReplyResult result,
+    String initialText = '明天下午三点开会',
+    bool autoStartVoice = false,
+    bool ttsEnabled = false,
+    String? Function(String agentId)? agentNameOf,
+    LoadAgentMedia? loadMedia,
+    MediaPlaybackFactory? createPlayer,
+  }) => MaterialApp(
+    home: MediaQuery(
+      data: const MediaQueryData(disableAnimations: true),
+      child: OverlayQuickCapturePage(
+        submit: submit.call,
+        dragDrop: _Drop(),
+        voiceActivation: voice,
+        handsFree: true,
+        autoStartVoice: autoStartVoice,
+        initialText: initialText,
+        submissionAccountId: () => 'u',
+        submissionStore: SubmissionAttemptStore(
+          // 每轮一个新幂等键：同一键会被事务表当成「已受理」，第二轮不会
+          // 再产生回复轮次，历史回看也就无从展开。
+          requestIdFactory: () => 'req-assistant-${_reqSeq++}',
+        ),
+        handsFreeTtsEnabled: ttsEnabled,
+        createVoiceReply: () => _Reply(result),
+        agentNameOf: agentNameOf,
+        loadVoiceReplyMedia: loadMedia,
+        createVoiceReplyPlayer: createPlayer,
+      ),
+    ),
+  );
+
+  // 语音采集与投递都跨多帧；`pumpAndSettle` 会被无限动画（进度条）卡住。
+  Future<void> pumpFrames(WidgetTester tester) async {
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 12));
+    }
+  }
+
+  Future<void> send(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+  }
+
+  const knownResult = QuickCaptureVoiceReplyResult(
+    text: '好的，已记入**季度复盘**。\n- 时间：15:00\n- 地点：会议室',
+    audio: [],
+    ttsStatus: QuickCaptureTtsStatus.disabled,
+    groupId: 'g1',
+    groupTitle: '季度复盘',
+    agentId: 'a1',
+  );
+
+  testWidgets('提交前不展示猜测的落点：身份是中性「助手」', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(result: knownResult));
+    await pumpFrames(tester);
+
+    expect(find.text('助手'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-group-title')),
+      findsNothing,
+      reason: '无归属入口在提交前没有 group，不能拿上次落点冒充当前对话',
+    );
+  });
+
+  testWidgets('回复轮次绑定后顶栏显示 agent 名与对话标题', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        result: knownResult,
+        agentNameOf: (id) => id == 'a1' ? '小 P' : null,
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('hands-free-agent-name')))
+          .data,
+      '小 P',
+      reason: '顶栏标题用 agent 名；对话流里助手行也显示同一身份',
+    );
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('hands-free-group-title')))
+          .data,
+      '季度复盘',
+    );
+    // 对话流里助手那一行也带同一个身份（一问一答能看出是谁答的）。
+    expect(
+      find.byKey(const ValueKey('hands-free-utterance')),
+      findsOneWidget,
+      reason: '用户那句要在流里可见',
+    );
+  });
+
+  testWidgets('名称表缺失时显示对话标题，不显示裸 agent id', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(result: knownResult));
+    await pumpFrames(tester);
+    await send(tester);
+
+    expect(find.text('a1'), findsNothing);
+    expect(find.text('季度复盘'), findsWidgets);
+  });
+
+  testWidgets('展开回看时更早的轮次按时间顺序进入同一条对话流', (tester) async {
+    createVoice();
+    var served = 0;
+    final results = [
+      const QuickCaptureVoiceReplyResult(
+        text: '第一轮回复',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+        groupTitle: '季度复盘',
+        agentId: 'a1',
+      ),
+      const QuickCaptureVoiceReplyResult(
+        text: '第二轮回复',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+        groupTitle: '季度复盘',
+        agentId: 'a1',
+      ),
+    ];
+    var question = '第一问';
+    await tester.pumpWidget(
+      build(
+        result: results[0],
+        initialText: question,
+        autoStartVoice: false,
+        agentNameOf: (id) => '小 P',
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+    question = '第二问';
+    await tester.enterText(
+      find.byKey(const ValueKey('overlay-input')),
+      question,
+    );
+    await pumpFrames(tester);
+    await tester.pumpWidget(
+      build(
+        result: results[++served],
+        initialText: question,
+        autoStartVoice: false,
+        agentNameOf: (id) => '小 P',
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+
+    // 折叠态：流里只有当前一轮。
+    expect(find.text('第一轮回复'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('hands-free-reply-history')));
+    await pumpFrames(tester);
+    expect(find.text('第一轮回复'), findsOneWidget);
+
+    // 顺序：旧的在上、新的在下，且都在草稿框之上（与滚动方向一致）。
+    final olderTop = tester
+        .getTopLeft(find.byKey(const ValueKey('hands-free-reply-history-0')))
+        .dy;
+    final liveTop = tester
+        .getTopLeft(find.byKey(const ValueKey('hands-free-reply-text')))
+        .dy;
+    final draftTop = tester
+        .getTopLeft(find.byKey(const ValueKey('overlay-input')))
+        .dy;
+    expect(olderTop, lessThan(liveTop));
+    expect(liveTop, lessThan(draftTop));
+    // 预览行不解析 Markdown，也不带播报图标（播报控制只属于当前/选中那一轮）。
+    expect(
+      find.byKey(const ValueKey('hands-free-utterance')),
+      findsNWidgets(2),
+      reason: '每一轮的用户那句都在流里可见',
+    );
+  });
+
+  testWidgets('监听状态用麦克风族图标：未开始 / 正在听 / 暂停', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(result: knownResult));
+    await pumpFrames(tester);
+
+    expect(_statusIcon(tester), Icons.mic_none);
+
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await pumpFrames(tester);
+    expect(_statusIcon(tester), Icons.mic);
+    expect(source.stream, isNotNull, reason: '图标说「在听」时麦克风必须真的开着');
+
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await pumpFrames(tester);
+    expect(_statusIcon(tester), Icons.mic_off);
+  });
+
+  testWidgets('回复正文按 Markdown 渲染，不出现字面星号', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(result: knownResult));
+    await pumpFrames(tester);
+    await send(tester);
+
+    expect(find.byKey(const ValueKey('hands-free-reply-text')), findsOneWidget);
+    expect(find.byType(AssistantMessageBubble), findsOneWidget);
+    expect(
+      find.textContaining('**季度复盘**'),
+      findsNothing,
+      reason: 'Markdown 必须被解析，字面 `**` 出现在页面上就是没渲染',
+    );
+    expect(find.textContaining('季度复盘。'), findsWidgets);
+  });
+
+  testWidgets('播报状态用扬声器图标表达：不可用时禁用', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(result: knownResult));
+    await pumpFrames(tester);
+    await send(tester);
+
+    final button = tester.widget<IconButton>(
+      find.byKey(const ValueKey('hands-free-replay-reply')),
+    );
+    expect((button.icon as Icon).icon, Icons.volume_off);
+    expect(button.onPressed, isNull, reason: '该群没开语音回复：图标要表达「没有」，不是给一个点了报错的按钮');
+  });
+
+  testWidgets('有语音但本轮不自动播报时图标切成静音，且仍可点', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        result: QuickCaptureVoiceReplyResult(
+          text: '已记录',
+          audio: [_audio('reply-1')],
+          ttsStatus: QuickCaptureTtsStatus.completed,
+          agentId: 'a1',
+          groupTitle: '季度复盘',
+        ),
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+
+    final button = tester.widget<IconButton>(
+      find.byKey(const ValueKey('hands-free-replay-reply')),
+    );
+    expect(_ttsGlyph(tester), Icons.volume_mute);
+    expect(button.onPressed, isNotNull, reason: '本轮不自动播报不等于没有语音：仍要能手动播这一条');
+  });
+
+  testWidgets('自动播报打开且语音在播时图标表示正在播', (tester) async {
+    createVoice();
+    final player = _Player();
+    await tester.pumpWidget(
+      build(
+        ttsEnabled: true,
+        result: QuickCaptureVoiceReplyResult(
+          text: '已记录',
+          audio: [_audio('reply-1')],
+          ttsStatus: QuickCaptureTtsStatus.completed,
+        ),
+        loadMedia: (file, _) async => file.fileName,
+        createPlayer: () => player,
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+    await pumpFrames(tester);
+
+    expect(player.opened, ['reply-1.wav']);
+    expect(_ttsGlyph(tester), Icons.volume_up);
+  });
+}

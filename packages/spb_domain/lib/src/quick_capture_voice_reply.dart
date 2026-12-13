@@ -13,6 +13,9 @@ class QuickCaptureVoiceReplyResult {
     required this.text,
     required this.audio,
     this.ttsStatus = QuickCaptureTtsStatus.unavailable,
+    this.groupId = '',
+    this.groupTitle = '',
+    this.agentId = '',
   });
 
   /// 回复正文，与 TTS 可用性分别交付。
@@ -23,6 +26,18 @@ class QuickCaptureVoiceReplyResult {
 
   /// 完整性与等待终止原因；非空音频不代表完整成功。
   final QuickCaptureTtsStatus ttsStatus;
+
+  /// 服务端判定的目标对话；未绑定到轮次时为空。
+  ///
+  /// 只用于**展示**「这句话进了哪个对话」。提交前客户端不知道归属，也不能
+  /// 拿上次落点猜（§6.7）。
+  final String groupId;
+
+  /// 目标对话标题（服务端 `group_title`，可能为空）。
+  final String groupTitle;
+
+  /// 回答这条消息的 agent id；SSE 事件里才有，纯轮询路径可能为空。
+  final String agentId;
 }
 
 /// 同一请求的正文、思考播报和回复音频并行等待。
@@ -155,6 +170,9 @@ class QuickCaptureVoiceReply {
         text: text,
         audio: result.audio,
         ttsStatus: result.status,
+        groupId: groupId,
+        groupTitle: reply.groupTitle ?? '',
+        agentId: reply.agentId,
       );
     } on SpbError {
       rethrow;
