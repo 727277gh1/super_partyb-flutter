@@ -72,8 +72,8 @@ Uint8List encode(List<double> samples) {
 List<Uint8List> silence(int frames) =>
     List.generate(frames, (_) => Uint8List(640));
 
-List<Uint8List> shortPhrase() => List.generate(20, (frame) {
-  final frequency = 200 + 3300 * frame / 20;
+List<Uint8List> shortPhrase({double detune = 1}) => List.generate(20, (frame) {
+  final frequency = (200 + 3300 * frame / 20) * detune;
   return encode(
     List.generate(320, (i) {
       final t = (frame * 320 + i) / 16000;
@@ -199,6 +199,57 @@ void main() {
       await controller.stop();
     }
     expect(uploads, isEmpty);
+  });
+
+  test('命中后停顿：候选窗口允许跨静音帧确认', () async {
+    saved = templatesJson(shortPhrase());
+    await controller.setEnabled(true);
+    // 先给出 200 ms 以上的有声，满足时长保护。
+    final random = math.Random(3);
+    source.feed(
+      List.generate(
+        60,
+        (_) =>
+            encode(List.generate(320, (_) => (random.nextDouble() - .5) * .1)),
+      ),
+    );
+    expect(wakes, 0, reason: controller.diagnosticSnapshot().report);
+    // 同一短语轻微变调后压到能量门槛之下：距离落在阈值一半与阈值之间，
+    // 命中只发生在非有声帧上，严格「连续两帧有声」永远等不到确认。
+    source.feed(gain(shortPhrase(detune: 1.04), .02));
+    expect(wakes, 1, reason: controller.diagnosticSnapshot().report);
+    expect(controller.phase, VoiceActivationPhase.recording);
+  });
+
+  test('候选只在 100 ms 窗口内有效，超时清零', () async {
+    saved = templatesJson(shortPhrase());
+    await controller.setEnabled(true);
+    // 用低于门槛的宽带噪声抬高底噪：采集仍无声，时长保护不会满足。
+    final random = math.Random(5);
+    source.feed(
+      List.generate(
+        200,
+        (_) => encode(
+          List.generate(320, (_) => (random.nextDouble() - .5) * .007),
+        ),
+      ),
+    );
+    source.feed(gain(shortPhrase(detune: 1.04), .02));
+    expect(wakes, 0, reason: controller.diagnosticSnapshot().report);
+    expect(
+      controller.diagnosticSnapshot().candidateHits,
+      greaterThan(0),
+      reason: controller.diagnosticSnapshot().report,
+    );
+    // 与模板无关的帧持续超过窗口后，候选必须清零。
+    source.feed(
+      List.generate(
+        24,
+        (_) => encode(List.generate(320, (i) => i.isEven ? .004 : -.004)),
+      ),
+    );
+    final diagnostic = controller.diagnosticSnapshot();
+    expect(diagnostic.candidateHits, 0, reason: diagnostic.report);
   });
 
   for (final calibrated in [false, true]) {

@@ -482,6 +482,9 @@ class VoiceActivationController extends ChangeNotifier {
   /// 连续低于 [_nearSilentRms] 的帧数，只用于区分待机与采集异常。
   int _silentRun = 0;
 
+  /// 最近一次命中的帧号（[_frames]）；null 表示本次采集尚无命中。
+  int? _lastHitFrame;
+
   // 输入增益因设备而异，不能用固定 0.008 RMS 挡住已能匹配模板的正常语音。
   // 保留 [_voicedFloorRms] 下限和噪声比值，同时限制估计上浮；
   // 最终唤醒仍需 DTW/KWS 命中。
@@ -507,6 +510,11 @@ class VoiceActivationController extends ChangeNotifier {
 
   /// 连续 2 秒低于 [_nearSilentRms] 才提示采集异常，避免安静房间误报。
   static const int _nearSilentFrames = 100;
+
+  /// 普通匹配的确认窗口：一次命中后 5 帧（100 ms）内再命中一次即确认。
+  /// 按帧号而不是「连续」计数：短语常在说完的下一帧就进入停顿，
+  /// 严格连续两帧会让非强匹配永远等不到第二次命中。
+  static const int _confirmWindowFrames = 5;
 
   final ValueNotifier<VoiceActivationDiagnostics> diagnostics = ValueNotifier(
     const VoiceActivationDiagnostics(),
@@ -722,6 +730,7 @@ class VoiceActivationController extends ChangeNotifier {
   void setThreshold(double value) {
     threshold = value.clamp(0.02, 0.14);
     _candidateHits = 0;
+    _lastHitFrame = null;
     _diagnosticEvent('调整 DTW 阈值');
     _notify();
   }
@@ -1019,6 +1028,7 @@ class VoiceActivationController extends ChangeNotifier {
     _frames = _silence = _speechFrames = _candidateHits = _cooldown = 0;
     _noiseFloor = _initialNoiseFloor;
     _silentRun = 0;
+    _lastHitFrame = null;
     _distance = null;
   }
 
@@ -1166,22 +1176,35 @@ class VoiceActivationController extends ChangeNotifier {
       _bestDistance = math.min(_bestDistance ?? double.infinity, distance);
     }
     _silentRun = rms < _nearSilentRms ? _silentRun + 1 : 0;
-    _candidateHits = speech && match != null ? _candidateHits + 1 : 0;
+    // 候选按帧号窗口计算，跨过停顿帧仍然有效；超出窗口就丢弃。
+    if (match != null) {
+      _candidateHits++;
+      _lastHitFrame = _frames;
+    } else if (_lastHitFrame == null ||
+        _frames - _lastHitFrame! > _confirmWindowFrames) {
+      _candidateHits = 0;
+    }
     // 待机时绝大多数帧是静音：把「安静待机」和「采集近乎静音」分开，否则
     // 面板会长期挂着一条看起来像报错的判定，把用户引向无用的灵敏度调整。
-    _decision = !speech
+    _decision = match != null
+        ? '模板已匹配，正在确认'
+        : _candidateHits > 0
+        ? '模板已匹配，等待第二帧确认'
+        : !speech
         ? (energy == 0
               ? '输入为全零帧，请检查麦克风或系统隐私开关'
               : _silentRun >= _nearSilentFrames
               ? '麦克风输入近乎静音，请检查输入路由、系统麦克风开关或其他应用占用'
               : '待机中，等待唤醒词')
-        : match == null
-        ? (distance.isFinite ? '模板距离未通过阈值' : '等待完整短语的有效匹配路径')
-        : '模板已匹配，正在确认';
-    // 强匹配可在短语的唯一终点确认；普通匹配需连续两个 20 ms 帧。
-    // 两者都要求本段已有至少 200 ms 有声，保留能量与时长防误触发。
+        : distance.isFinite
+        ? '模板距离未通过阈值'
+        : '等待完整短语的有效匹配路径';
+    // 强匹配可在短语的唯一终点单帧确认；普通匹配需在 [_confirmWindowFrames]
+    // 内命中两帧（中间的停顿帧不清零）。两者都要求本段已有至少 200 ms 有声，
+    // 保留能量与时长防误触发；命中后允许在停顿帧确认，因为短语可能正好在
+    // 说完的那一帧结束。
     final strong = match != null && match.distance <= threshold * 0.5;
-    if (!speech || _speechFrames < 10 || (!strong && _candidateHits < 2)) {
+    if (_speechFrames < 10 || (!strong && _candidateHits < 2)) {
       return;
     }
     _beginWake('模板匹配确认，开始指令录音');
@@ -1710,6 +1733,7 @@ class VoiceActivationController extends ChangeNotifier {
       _preRoll.clear();
       _pending = [];
       _frames = _silence = _speechFrames = _candidateHits = 0;
+      _lastHitFrame = null;
       _captureTick = _now();
       if (phase != VoiceActivationPhase.paused) {
         phase = VoiceActivationPhase.listening;
@@ -1728,6 +1752,7 @@ class VoiceActivationController extends ChangeNotifier {
     _preRoll.clear();
     _cooldown = 75;
     _frames = _silence = _speechFrames = _candidateHits = 0;
+    _lastHitFrame = null;
     phase = _enabled
         ? VoiceActivationPhase.listening
         : VoiceActivationPhase.off;
