@@ -3489,6 +3489,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final List<_HandsFreeReplyRecord> older = _historyExpanded
         ? _earlierReplies
         : const [];
+    // 顶栏已经给出当前身份：同一条流里再给每轮加一条头像行是噪音。
+    // 只有那一轮跟顶栏不是同一个助手时才标注（分类链可以换落点）。
+    final header = _currentIdentity;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -3501,6 +3504,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               utterance: record.input,
               reply: record.text,
               identity: _identityOf(record),
+              showIdentity: !_identityOf(record).sameAssistantAs(header),
               ttsState: AssistantTtsState.hidden,
               onReplay: null,
               preview: true,
@@ -3516,6 +3520,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           utterance: utterance,
           reply: _displayedReplyText,
           identity: identity,
+          showIdentity: !identity.sameAssistantAs(header),
           ttsState: _ttsIconState(),
           onReplay: _canReplayReply ? _replayVoiceReply : null,
           streaming: selected == null && !_voiceReplyTextComplete,

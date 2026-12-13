@@ -71,6 +71,14 @@ class AssistantIdentity {
     groupTitle: groupTitle ?? this.groupTitle,
   );
 
+  /// 是否与另一个身份是「同一个助手」。
+  ///
+  /// 对话流里的身份只在**与顶栏不同**时才重复出现：同一 agent 每条都带
+  /// 头像与名字是噪音（会话页也不这么排），但换 agent 的那一轮必须标注——
+  /// 服务端分类链会把不同句子落到不同 group（§6.7）。
+  bool sameAssistantAs(AssistantIdentity other) =>
+      agentId == other.agentId && label == other.label;
+
   @override
   bool operator ==(Object other) =>
       other is AssistantIdentity &&
@@ -362,6 +370,7 @@ class AssistantExchange extends StatelessWidget {
     this.bodyKey,
     this.selectKey,
     this.preview = false,
+    this.showIdentity = true,
   });
 
   /// 用户说的那句；空表示没有可展示的输入（如语音命令未产生正文）。
@@ -401,6 +410,12 @@ class AssistantExchange extends StatelessWidget {
   /// 展开历史时一次解析五条长回复会把免手页卡住。预览只用来「认出那是哪一轮」
   /// 并点进去；点中后正文在流里按 Markdown 全量渲染。
   final bool preview;
+
+  /// 是否在助手块里重复身份（头像 + 名字）。
+  ///
+  /// 顶栏已给出当前身份，同一 agent 的每一轮默认不再重复；只有那一轮的
+  /// 身份与顶栏不同（换 agent 的历史轮次）才显示。
+  final bool showIdentity;
 
   @override
   Widget build(BuildContext context) {
@@ -477,30 +492,41 @@ class AssistantExchange extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    children: [
-                      _AssistantAvatar(initial: identity.initial),
-                      const SizedBox(width: SpbSpacing.sm),
-                      Expanded(
-                        child: Text(
-                          identity.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: SpbType.cardTitle(textTheme)
-                              ?.copyWith(fontWeight: FontWeight.w600),
+                  if (showIdentity)
+                    Row(
+                      children: [
+                        _AssistantAvatar(initial: identity.initial),
+                        const SizedBox(width: SpbSpacing.sm),
+                        Expanded(
+                          child: Text(
+                            identity.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: SpbType.cardTitle(textTheme)
+                                ?.copyWith(fontWeight: FontWeight.w600),
+                          ),
                         ),
-                      ),
-                      AssistantTtsButton(state: ttsState, onReplay: onReplay),
-                    ],
-                  ),
+                        AssistantTtsButton(state: ttsState, onReplay: onReplay),
+                      ],
+                    ),
                   if (reply.trim().isNotEmpty)
                     Padding(
                       key: bodyKey,
-                      padding: const EdgeInsets.only(
-                        top: SpbSpacing.xs,
+                      padding: EdgeInsets.only(
+                        top: showIdentity ? SpbSpacing.xs : 0,
                         right: SpbSpacing.sm,
                       ),
                       child: body,
+                    ),
+                  // 身份行省略时，播报图标落在正文右下：读起来是
+                  // 「对这条回复做点什么」，而不是又一条状态行。
+                  if (!showIdentity && ttsState != AssistantTtsState.hidden)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: AssistantTtsButton(
+                        state: ttsState,
+                        onReplay: onReplay,
+                      ),
                     ),
                 ],
               ),

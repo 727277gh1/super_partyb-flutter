@@ -282,6 +282,88 @@ void main() {
     expect(find.text('季度复盘'), findsWidgets);
   });
 
+  testWidgets('同一助手的正文块不重复顶栏身份，播报图标仍在', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        result: const QuickCaptureVoiceReplyResult(
+          text: '正文',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.disabled,
+          groupTitle: '季度复盘',
+          agentId: 'a1',
+        ),
+        initialText: '问一句',
+        autoStartVoice: false,
+        agentNameOf: (id) => id == 'a1' ? '小 P' : null,
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+
+    // 顶栏是唯一一处身份；助手块不再挂第二份头像 + 名字。
+    expect(find.text('小 P'), findsOneWidget);
+    expect(find.byKey(const ValueKey('hands-free-agent-name')), findsOneWidget);
+    // 身份行省掉后播报图标不能跟着消失：它落在正文右下，且说明为何没声音。
+    expect(
+      find.byKey(const ValueKey('hands-free-replay-reply')),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.volume_off), findsOneWidget);
+  });
+
+  testWidgets('换 agent 的历史轮次才在流里标注身份', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        result: const QuickCaptureVoiceReplyResult(
+          text: '第一轮回复',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.disabled,
+          groupTitle: '季度复盘',
+          agentId: 'a1',
+        ),
+        initialText: '第一问',
+        autoStartVoice: false,
+        agentNameOf: (id) => id == 'a1' ? '小 P' : '小 Q',
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '第二问');
+    await pumpFrames(tester);
+    await tester.pumpWidget(
+      build(
+        result: const QuickCaptureVoiceReplyResult(
+          text: '第二轮回复',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.disabled,
+          groupTitle: '周会准备',
+          agentId: 'a2',
+        ),
+        initialText: '第二问',
+        autoStartVoice: false,
+        agentNameOf: (id) => id == 'a1' ? '小 P' : '小 Q',
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+
+    // 顶栏跟当前轮（小 Q）；小 Q 的正文块不重复名字。
+    expect(
+      tester
+          .widget<Text>(find.byKey(const ValueKey('hands-free-agent-name')))
+          .data,
+      '小 Q',
+    );
+    expect(find.text('小 Q'), findsOneWidget);
+
+    // 展开后，小 P 的那一轮在流里自己标注身份（否则会被当成小 Q 答的）。
+    await tester.tap(find.byKey(const ValueKey('hands-free-reply-history')));
+    await pumpFrames(tester);
+    expect(find.text('小 P'), findsOneWidget);
+  });
+
   testWidgets('展开回看时更早的轮次按时间顺序进入同一条对话流', (tester) async {
     createVoice();
     var served = 0;
