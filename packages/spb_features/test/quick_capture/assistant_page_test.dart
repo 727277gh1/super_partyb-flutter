@@ -108,7 +108,7 @@ class _Submit {
 }
 
 class _Reply extends QuickCaptureVoiceReply {
-  _Reply(this.result)
+  _Reply(this.result, {this.narration = const [], this.hold})
     : super(
         api: ChatApi(Dio()),
         userId: 'u',
@@ -116,6 +116,13 @@ class _Reply extends QuickCaptureVoiceReply {
         ensureConnected: () async {},
       );
   final QuickCaptureVoiceReplyResult result;
+
+  /// 模拟「思考旁白先到、正式回复语音还没到」：只能走 onNarration。
+  final List<AgentFileItem> narration;
+
+  /// 挂住本轮，让页面停在「正在播旁白」的状态里可断言。
+  final Completer<QuickCaptureVoiceReplyResult>? hold;
+
   @override
   Future<QuickCaptureVoiceReplyResult> run({
     required String input,
@@ -125,8 +132,27 @@ class _Reply extends QuickCaptureVoiceReply {
     void Function(String)? onReplyDelta,
     void Function(List<AgentFileItem> prefix)? onNarration,
     void Function(List<AgentFileItem> prefix)? onAudio,
-  }) async => result;
+  }) async {
+    if (narration.isNotEmpty) {
+      onNarration?.call(narration);
+      onProgress?.call('正在等待语音回复…');
+    }
+    if (hold != null) return hold!.future;
+    return result;
+  }
 }
+
+AgentFileItem _narrationAudio(String id) => AgentFileItem(
+  id: id,
+  createdAt: DateTime.utc(2026),
+  relativePath: 'reports/tts/narration_$id.wav',
+  fileName: 'narration_$id.wav',
+  displayName: '思考播报',
+  action: 'created',
+  ufsFileId: id,
+  mimeType: 'audio/wav',
+  ttsKind: TtsStreamKind.narration,
+);
 
 AgentFileItem _audio(String id) => AgentFileItem(
   id: id,
@@ -181,6 +207,8 @@ void main() {
     String? Function(String agentId)? agentNameOf,
     LoadAgentMedia? loadMedia,
     MediaPlaybackFactory? createPlayer,
+    List<AgentFileItem> narration = const [],
+    Completer<QuickCaptureVoiceReplyResult>? hold,
   }) => MaterialApp(
     home: MediaQuery(
       data: const MediaQueryData(disableAnimations: true),
@@ -198,7 +226,8 @@ void main() {
           requestIdFactory: () => 'req-assistant-${_reqSeq++}',
         ),
         handsFreeTtsEnabled: ttsEnabled,
-        createVoiceReply: () => _Reply(result),
+        createVoiceReply: () =>
+            _Reply(result, narration: narration, hold: hold),
         agentNameOf: agentNameOf,
         loadVoiceReplyMedia: loadMedia,
         createVoiceReplyPlayer: createPlayer,
@@ -527,5 +556,55 @@ void main() {
 
     expect(player.opened, ['reply-1.wav']);
     expect(_ttsGlyph(tester), Icons.volume_up);
+  });
+
+  testWidgets('思考旁白在播、回复语音未到时图标可辨且不可点', (tester) async {
+    createVoice();
+    final player = _Player();
+    final hold = Completer<QuickCaptureVoiceReplyResult>();
+    await tester.pumpWidget(
+      build(
+        ttsEnabled: true,
+        result: const QuickCaptureVoiceReplyResult(
+          text: '答案正文',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.completed,
+        ),
+        narration: [_narrationAudio('1')],
+        hold: hold,
+        loadMedia: (file, _) async => file.fileName,
+        createPlayer: () => player,
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+    await pumpFrames(tester);
+
+    // 播的是思考旁白：字形与「回复语音在播」不同（volume_up），且读屏说明
+    // 它是什么——否则用户以为答案已经开始，却半天听不到正文。
+    expect(player.opened, ['narration_1.wav']);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(_ttsGlyph(tester), Icons.record_voice_over);
+    final button = tester.widget<IconButton>(
+      find.byKey(const ValueKey('hands-free-replay-reply')),
+    );
+    expect(
+      button.onPressed,
+      isNull,
+      reason: '旁白阶段点「重播」会把队列换成还没到的正式回复（空队列），等于掐掉正在播的声音',
+    );
+    expect(button.tooltip, '正在播放思考旁白，正式回复随后开始');
+
+    // 正式回复语音一到就切回「正在播回复语音」，不再需要二次判断。
+    hold.complete(
+      const QuickCaptureVoiceReplyResult(
+        text: '答案正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.completed,
+      ),
+    );
+    await pumpFrames(tester);
   });
 }

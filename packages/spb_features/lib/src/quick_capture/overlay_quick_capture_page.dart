@@ -3548,6 +3548,14 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   /// 颜色不承担唯一语义——每种状态都有 tooltip 与语义标签。
   AssistantTtsState _ttsIconState() {
     final audio = _displayedReplyAudio;
+    // 思考旁白在播、正式回复语音未到。**必须排在 `audio.isEmpty` 前面**：
+    // [_displayedReplyAudio] 只看正式回复前缀，旁白阶段它是空的，否则会
+    // 被判成「正在准备语音回复」，用户以为答案还没开始出声。
+    if (_isReplyPlaying &&
+        _voiceReplyAudio.isEmpty &&
+        _voiceReplyPlaybackAudio.isNotEmpty) {
+      return AssistantTtsState.thinking;
+    }
     if (audio.isEmpty) {
       if (_voiceReplyLoading) return AssistantTtsState.preparing;
       final status = _selectedReply?.ttsStatus ?? _voiceReplyTtsStatus;

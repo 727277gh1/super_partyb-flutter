@@ -298,7 +298,30 @@ class _StatusMic extends StatelessWidget {
 /// | 不可用 | `volume_off` | 否 | 该群没开语音回复 |
 ///
 /// 颜色不承担唯一语义：每种状态都有 tooltip 与语义标签说明。
-enum AssistantTtsState { hidden, preparing, playing, ready, muted, unavailable }
+enum AssistantTtsState {
+  hidden,
+  preparing,
+
+  /// 正在播**思考旁白**（生成阶段的服务端填充语），正式回复语音还没到。
+  ///
+  /// 免手首播会把思考旁白与正式回复按到达顺序串成一条队列（§11.23），
+  /// 所以用户先听到的是「让我看一下…」这类话。它与回复语音同属播报族，
+  /// 但要能分辨：否则用户以为答案已经开始，却半天听不到正文。
+  ///
+  /// ## 判据是「正式回复语音还没到」，不是「当前段是旁白」
+  ///
+  /// 播放器当前段序号住在 `AgentMediaPreview` 内部（`playlistIndex` 只在
+  /// 原生列表模式可信，单段回退模式下恒为 0），页面拿不到。而旁白**只在**
+  /// 正式回复语音尚未到达时才被接入队列（`appendAudio` 丢弃迟到的旁白），
+  /// 所以「队列里有旁白 且 正式回复前缀仍是空」在语义上等价于「此刻出声的
+  /// 是旁白」。回复语音一到就切回 [playing]——那一刻起用户听到的会是正文，
+  /// 哪怕旁白还剩半句（这种重叠不做二次判断，状态不该比音频更细）。
+  thinking,
+  playing,
+  ready,
+  muted,
+  unavailable,
+}
 
 class AssistantTtsButton extends StatelessWidget {
   const AssistantTtsButton({
@@ -313,6 +336,7 @@ class AssistantTtsButton extends StatelessWidget {
   static String labelFor(AssistantTtsState state) => switch (state) {
     AssistantTtsState.hidden => '',
     AssistantTtsState.preparing => '正在准备语音回复',
+    AssistantTtsState.thinking => '正在播放思考旁白，正式回复随后开始',
     AssistantTtsState.playing => '正在播放回复语音，点按从头重播',
     AssistantTtsState.ready => '重播最近回复',
     AssistantTtsState.muted => '本次不自动播报，点按播放回复语音',
@@ -326,9 +350,13 @@ class AssistantTtsButton extends StatelessWidget {
     final enabled =
         state != AssistantTtsState.preparing &&
         state != AssistantTtsState.unavailable &&
+        // 思考旁白阶段不给可点入口：此刻「重播」会按 §11.23 的规则把队列
+        // 换成正式回复（还没到就是空队列），点了等于把正在播的声音掐掉。
+        state != AssistantTtsState.thinking &&
         onReplay != null;
     final icon = switch (state) {
       AssistantTtsState.preparing => Icons.volume_up,
+      AssistantTtsState.thinking => Icons.record_voice_over,
       AssistantTtsState.playing => Icons.volume_up,
       AssistantTtsState.ready => Icons.volume_up,
       AssistantTtsState.muted => Icons.volume_mute,
@@ -338,6 +366,7 @@ class AssistantTtsButton extends StatelessWidget {
     final color = switch (state) {
       AssistantTtsState.playing => scheme.primary,
       AssistantTtsState.preparing ||
+      AssistantTtsState.thinking ||
       AssistantTtsState.unavailable => scheme.onSurfaceVariant,
       _ => scheme.onSurface,
     };
