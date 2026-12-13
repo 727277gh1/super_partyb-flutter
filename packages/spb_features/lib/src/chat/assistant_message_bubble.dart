@@ -185,9 +185,8 @@ class _AssistantMessageBubbleState extends State<AssistantMessageBubble>
           if (widget.interrupted)
             Text(
               '已中断',
-              style: textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
+              style: SpbType.listMeta(textTheme)
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
           Container(
             padding: SpbSpacing.bubblePadding,
