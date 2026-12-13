@@ -479,6 +479,9 @@ class VoiceActivationController extends ChangeNotifier {
   int _cooldown = 0;
   double _noiseFloor = _initialNoiseFloor;
 
+  /// 连续低于 [_nearSilentRms] 的帧数，只用于区分待机与采集异常。
+  int _silentRun = 0;
+
   // 输入增益因设备而异，不能用固定 0.008 RMS 挡住已能匹配模板的正常语音。
   // 保留 [_voicedFloorRms] 下限和噪声比值，同时限制估计上浮；
   // 最终唤醒仍需 DTW/KWS 命中。
@@ -496,6 +499,14 @@ class VoiceActivationController extends ChangeNotifier {
 
   /// 低于此 RMS 视为数字静音/量化噪声：既不参与有声判定，也不做周期性匹配。
   static const double _voicedFloorRms = 0.0005;
+
+  /// 低于此 RMS 视为采集链路近乎静音（约 -74 dBFS）。正常麦克风在安静房间的
+  /// 自噪声也在 0.0003 以上，而实测失效链路只有 0.0001 左右，用它把
+  /// 「安静待机」和「没有信号」分开。
+  static const double _nearSilentRms = 0.0002;
+
+  /// 连续 2 秒低于 [_nearSilentRms] 才提示采集异常，避免安静房间误报。
+  static const int _nearSilentFrames = 100;
 
   final ValueNotifier<VoiceActivationDiagnostics> diagnostics = ValueNotifier(
     const VoiceActivationDiagnostics(),
@@ -886,6 +897,7 @@ class VoiceActivationController extends ChangeNotifier {
     _lastAudio = null;
     _rms = 0;
     _speech = false;
+    _silentRun = 0;
     _bestDistance = null;
     _decision = '等待有效音频帧';
     _diagnosticEvent(
@@ -1006,6 +1018,7 @@ class VoiceActivationController extends ChangeNotifier {
     _command = BytesBuilder(copy: false);
     _frames = _silence = _speechFrames = _candidateHits = _cooldown = 0;
     _noiseFloor = _initialNoiseFloor;
+    _silentRun = 0;
     _distance = null;
   }
 
@@ -1152,9 +1165,16 @@ class VoiceActivationController extends ChangeNotifier {
     if (speech && distance.isFinite) {
       _bestDistance = math.min(_bestDistance ?? double.infinity, distance);
     }
+    _silentRun = rms < _nearSilentRms ? _silentRun + 1 : 0;
     _candidateHits = speech && match != null ? _candidateHits + 1 : 0;
+    // 待机时绝大多数帧是静音：把「安静待机」和「采集近乎静音」分开，否则
+    // 面板会长期挂着一条看起来像报错的判定，把用户引向无用的灵敏度调整。
     _decision = !speech
-        ? (energy == 0 ? '输入为全零帧，请检查麦克风或系统隐私开关' : '声音未超过能量门槛')
+        ? (energy == 0
+              ? '输入为全零帧，请检查麦克风或系统隐私开关'
+              : _silentRun >= _nearSilentFrames
+              ? '麦克风输入近乎静音，请检查输入路由、系统麦克风开关或其他应用占用'
+              : '待机中，等待唤醒词')
         : match == null
         ? (distance.isFinite ? '模板距离未通过阈值' : '等待完整短语的有效匹配路径')
         : '模板已匹配，正在确认';

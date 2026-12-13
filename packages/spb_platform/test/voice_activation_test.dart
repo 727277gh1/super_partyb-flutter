@@ -360,6 +360,26 @@ void main() {
     expect(controller.phase, VoiceActivationPhase.recording);
   });
 
+  test('待机静音只报待机，采集近乎静音才提示检查输入', () async {
+    await controller.setEnabled(true);
+    final random = math.Random(7);
+    Uint8List noise(double amplitude) => encode(
+      List.generate(320, (_) => (random.nextDouble() - .5) * amplitude),
+    );
+
+    // 安静房间的正常底噪（RMS ≈ 0.0006）：停嘴只是待机，不能当成故障。
+    source.feed(List.generate(120, (_) => noise(.002)));
+    final standby = controller.diagnosticSnapshot();
+    expect(standby.reason, '待机中，等待唤醒词', reason: standby.report);
+    expect(standby.speech, isFalse);
+
+    // 采集链路近乎静音（RMS ≈ 0.00009）：连续 2 秒后给出可操作提示。
+    source.feed(List.generate(120, (_) => noise(.0003)));
+    final silent = controller.diagnosticSnapshot();
+    expect(silent.rms, lessThan(.0002), reason: silent.report);
+    expect(silent.reason, contains('近乎静音'), reason: silent.report);
+  });
+
   test('载入模板不打开麦克风，待机与反序短语不上传', () async {
     await controller.initialize();
     expect(controller.templates, hasLength(3));
