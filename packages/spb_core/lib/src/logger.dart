@@ -390,6 +390,7 @@ String buildDiagnosticsReport({
   List<LogRecord>? logs,
   List<String>? timeline,
   List<String>? memory,
+  List<String>? media,
   DateTime? generatedAt,
 }) {
   final entries = logs ?? SpbLog.recentLogs;
@@ -427,6 +428,17 @@ String buildDiagnosticsReport({
       ..writeln()
       ..writeln('## 内存采样');
     for (final line in memory) {
+      buf.writeln(_escapeNewlines(line));
+    }
+  }
+
+  // 媒体播放同理：语音「只播了第一段」时，判断是队列没收到后续分段、
+  // 还是收到了没下载成功，靠日志里的播放器调用是看不出来的。
+  if (media != null && media.isNotEmpty) {
+    buf
+      ..writeln()
+      ..writeln('## 媒体播放');
+    for (final line in media) {
       buf.writeln(_escapeNewlines(line));
     }
   }

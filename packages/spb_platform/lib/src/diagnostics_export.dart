@@ -273,6 +273,7 @@ Future<DiagnosticsExportOutcome> exportDiagnosticsReport(
   DateTime? now,
   List<String>? timeline,
   List<String>? memory,
+  List<String>? media,
 }) {
   final at = now ?? DateTime.now();
   // 采样器未安装（移动端不装、或单元测试）：保持 null，报告里整个小节省略。
@@ -313,6 +314,8 @@ Future<DiagnosticsExportOutcome> exportDiagnosticsReport(
     environment: diagnosticsEnvironment(),
     timeline: timeline ?? TimelineProbe.latest?.toReportLines(),
     memory: memoryLines,
+    // 媒体播放只记最近若干次跃迁（计数/布尔/固定短名），没播过就整个小节省略。
+    media: media ?? MediaPlaybackTrace.reportLines(),
     generatedAt: at,
   );
   return capabilities.saveDiagnostics(

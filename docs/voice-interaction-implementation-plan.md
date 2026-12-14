@@ -587,6 +587,14 @@ Android APK 位于 `apps/spb_mobile/build/app/outputs/flutter-apk/app-debug.apk`
 上一段/下一段按钮改为列表内 `jump`；晚到分段仍走追加，追加发生在列表播完之后才跳到新段。
 普通单段音频与视频保持原有单文件打开。
 
+「只播了第一段」的现场判据（后续补充）：原生列表模式下段号标签会追加
+「· 已加载 n」，落后于总段数即表示后续分段还没下载/追加成功；
+`MediaPlaybackTrace`（进程级静态，与 `TimelineProbe` 同一取舍——导出时播放页已卸载）
+记录最近 12 次跃迁的 `queue` / `appended` / `index` / `playlist` / `outcome`，
+**不含路径、文件名或原生错误正文**，由 `exportDiagnosticsReport` 渲染成
+`## 媒体播放` 小节放在日志之前。移动端没有导出入口（`saveDiagnostics` 走 Noop），
+故现场只能看标签与错误文案。
+
 本次在仓库根实际执行：
 
 - `(cd packages/spb_features && flutter test)` → **2017 pass**；

@@ -128,6 +128,19 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
   String _cacheKey(AgentFileItem file) =>
       '${file.ufsFileId}:${file.contentRevision}';
 
+  /// 把当前分段串联状态写进诊断探针。
+  ///
+  /// 非播放列表模式不维护 `_appended`，用「已加载到第几段」代替，
+  /// 否则报告里恒为 0 会被误读成「一段都没加载」。
+  void _trace(String stage, {String? outcome}) => MediaPlaybackTrace.record(
+    stage: stage,
+    queue: _queue.length,
+    appended: _playlist ? _appended : _index + 1,
+    index: _index,
+    playlist: _playlist,
+    outcome: outcome,
+  );
+
   @override
   void initState() {
     super.initState();
@@ -152,6 +165,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       _player!.setHandsFreeReply(widget.beforePlayback != null);
       _interruptionRevision = _player!.interruptionRevision;
       _updates = widget.siblingUpdates?.listen(_updateQueue);
+      _trace('初始化');
       unawaited(_open(0));
     } catch (_) {
       // 初始化错误转换为页面提示，底层路径与平台错误不直接展示。
@@ -203,6 +217,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     }
     _endEpoch = epoch;
     _autoAdvance = false;
+    _trace('结束', outcome: outcome.name);
     final callback = _endedCallback;
     try {
       await _serial(() async {
@@ -229,6 +244,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       _queue = updated;
       _index = index;
     });
+    _trace('队列更新');
     _prefetch();
     if (_playlist && _opened && !_loading && _autoAdvance && _canPlay) {
       // 当前段仍在播放时就追加晚到分段；已经到列表末尾则等追加结果再判终态。
@@ -304,6 +320,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
           }
           _opened = true;
           _completionHandled = false;
+          _trace('起播');
         });
       }
       if (!mounted || epoch != _epoch) return;
@@ -312,6 +329,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       if (_playlist) unawaited(_appendAhead(epoch));
     } catch (error) {
       if (!mounted || epoch != _epoch) return;
+      _trace('起播失败', outcome: 'failed');
       setState(() {
         _loading = false;
         _error = error is MediaCacheLimitException
@@ -383,6 +401,9 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
         });
         if (!mounted || epoch != _epoch) return;
         _appended++;
+        _trace('追加');
+        // 段号标签要立刻反映「后续段已就位」；不能等播放器下一次状态回调。
+        setState(() {});
         final player = _player!;
         if (player.completed && _autoAdvance && _canPlay) {
           await _serial(() async {
@@ -401,6 +422,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       }
     } catch (error) {
       if (!mounted || epoch != _epoch) return;
+      _trace('追加失败', outcome: 'failed');
       // 当前段可以继续出声；播到列表末尾后由 _finishPlaylist 上报失败，
       // 不能因未追加的段不存在于原生列表，就误报整轮播放完成。
       setState(() {
@@ -419,6 +441,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
       return;
     }
     final complete = _appended == _queue.length && _error == null;
+    _trace('播完', outcome: complete ? 'completed' : 'failed');
     if (complete && widget.awaitingAudio) return;
     if (!complete) {
       setState(() => _error ??= '后续语音加载或播放失败，请重试');
@@ -438,6 +461,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     _autoAdvance = true;
     _completionHandled = true;
     setState(() => _index = index);
+    _trace('跳段');
     unawaited(
       _command(() async {
         if (!mounted || epoch != _epoch || !_canPlay) return;
@@ -627,7 +651,15 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          if (_queue.length > 1) Text('第 ${_index + 1} / ${_queue.length} 段'),
+          if (_queue.length > 1)
+            Text(
+              // 「已加载」只在原生列表下有意义：它落后于总段数时，说明后续
+              // 分段还没下载/追加成功，这正是「只播了第一段」的现场证据。
+              _playlist && _appended < _queue.length
+                  ? '第 ${_index + 1} / ${_queue.length} 段 · 已加载 $_appended'
+                  : '第 ${_index + 1} / ${_queue.length} 段',
+              key: const ValueKey('media-segment-label'),
+            ),
           Slider(
             key: const ValueKey('media-seek'),
             value: maximum > 0

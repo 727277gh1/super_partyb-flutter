@@ -78,6 +78,41 @@ class _Player extends MediaPlayback {
   }
 }
 
+/// 原生播放列表模式的假播放器（mpv gapless 路径）。
+class _PlaylistPlayer extends _Player {
+  final playlist = <String>[];
+  int index = 0;
+
+  @override
+  bool get supportsPlaylist => true;
+  @override
+  int get playlistIndex => index;
+
+  @override
+  Future<void> openPlaylist(List<String> localPaths) async {
+    playlist
+      ..clear()
+      ..addAll(localPaths);
+    index = 0;
+    opened.addAll(localPaths);
+    playing = true;
+    completed = false;
+    notifyListeners();
+  }
+
+  @override
+  Future<void> appendToPlaylist(String localPath) async {
+    playlist.add(localPath);
+  }
+
+  @override
+  Future<void> jump(int value) async {
+    index = value;
+    completed = false;
+    notifyListeners();
+  }
+}
+
 AgentFileItem _file(String path, {TtsStreamKind? tts}) => AgentFileItem(
   id: path,
   createdAt: DateTime.utc(2026),
@@ -290,6 +325,51 @@ void main() {
     await _pump(tester);
     expect(player.opened, isEmpty);
     expect(player.closed, isTrue);
+  });
+
+  testWidgets('分段标签显示已加载段数，追加完成后收起', (tester) async {
+    MediaPlaybackTrace.reset();
+    addTearDown(MediaPlaybackTrace.reset);
+    final player = _PlaylistPlayer();
+    final second = Completer<String?>();
+    final first = _file(
+      'reports/tts/t1/speech_t1_1.mp3',
+      tts: TtsStreamKind.reply,
+    );
+    final two = _file(
+      'reports/tts/t1/speech_t1_2.mp3',
+      tts: TtsStreamKind.reply,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [first, two],
+            load: (file, _) => file.fileName == 'speech_t1_2.mp3'
+                ? second.future
+                : Future.value(file.fileName),
+            createPlayer: () => player,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    // 后续分段还在下载：标签必须露出「已加载 1」，这就是「只播了第一段」的现场。
+    expect(find.text('第 1 / 2 段 · 已加载 1'), findsOneWidget);
+    expect(
+      MediaPlaybackTrace.reportLines().last,
+      contains('起播 queue=2 appended=1 index=0 playlist=true'),
+    );
+
+    second.complete('speech_t1_2.mp3');
+    await _pump(tester);
+    expect(find.text('第 1 / 2 段'), findsOneWidget);
+    expect(player.playlist, ['speech_t1_1.mp3', 'speech_t1_2.mp3']);
+    expect(MediaPlaybackTrace.reportLines().last, contains('追加'));
+
+    await tester.pumpWidget(const SizedBox());
+    await _pump(tester);
   });
 
   testWidgets('失败可重试，窄屏布局不溢出', (tester) async {

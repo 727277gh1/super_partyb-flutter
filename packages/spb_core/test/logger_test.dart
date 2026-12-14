@@ -620,6 +620,24 @@ void _diagnosticsReportTests() {
       expect(report, contains('上限 ${SpbLog.recentLogCapacity}'));
     });
 
+    test('媒体播放小节按顺序输出，未播放时整节省略', () {
+      final withMedia = buildDiagnosticsReport(
+        environment: const {'app': 'x'},
+        logs: const [],
+        media: const [
+          '21:03:44.007 初始化 queue=3 appended=1 index=0 playlist=true',
+        ],
+      );
+      expect(withMedia, contains('## 媒体播放'));
+      expect(withMedia, contains('appended=1 index=0 playlist=true'));
+
+      final without = buildDiagnosticsReport(
+        environment: const {'app': 'x'},
+        logs: const [],
+      );
+      expect(without, isNot(contains('## 媒体播放')));
+    });
+
     test('环境信息为空时如实说明（而不是留白）', () {
       final report = buildDiagnosticsReport(environment: const {});
       expect(report, contains('（未提供）'));
