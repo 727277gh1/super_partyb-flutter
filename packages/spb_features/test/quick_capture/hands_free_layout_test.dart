@@ -259,6 +259,32 @@ void main() {
     (size: const Size(640, 360), scale: 2.0, keyboard: 120.0),
     (size: const Size(360, 640), scale: 3.0, keyboard: 0.0),
   ]) {
+    testWidgets('$scenario 慢转写时等待提示与取消本句可用', (tester) async {
+      final f = _Layout(tester);
+      await f.mount(
+        scenario.size,
+        scale: scenario.scale,
+        keyboard: scenario.keyboard,
+      );
+      f.voice
+        ..phase = VoiceActivationPhase.transcribing
+        ..notifyListeners();
+      await f.pump();
+      for (var i = 0; i < 6; i++) {
+        f.source.stream!.add(Uint8List(640));
+        await tester.pump(const Duration(seconds: 2));
+      }
+      expect(find.textContaining('已等 12 秒'), findsOneWidget);
+      expect(
+        tester.getSize(find.byKey(const ValueKey('hands-free-scroll'))).height,
+        greaterThan(0),
+      );
+      await f.tap('hands-free-cancel-transcription');
+      expect(f.voice.phase, VoiceActivationPhase.listening);
+      expect(find.textContaining('已等'), findsNothing);
+      await f.close();
+    });
+
     testWidgets('$scenario 长草稿/正文/两段TTS可滚动，关闭/发送/重播/恢复可执行', (tester) async {
       final f = _Layout(tester);
       await f.mount(

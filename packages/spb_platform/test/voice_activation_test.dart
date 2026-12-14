@@ -843,6 +843,27 @@ void main() {
     expect(controller.phase, VoiceActivationPhase.transcribing);
   }
 
+  test('暂停连续听写会取消接管中的 ASR，恢复后不消费旧结果', () async {
+    final signals = <CancelSignal>[];
+    final pending = Completer<String>();
+    controller = cancellableController(signals, pending);
+    await controller.initialize();
+    await startTranscribing();
+    await controller.startContinuousListening();
+    await controller.pauseContinuous();
+    expect(signals.single.isCancelled, isTrue);
+    expect(controller.phase, VoiceActivationPhase.paused);
+    expect(source.active, isFalse);
+
+    await controller.resumeContinuous();
+    pending.complete('发送');
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(controller.transcript, isNull);
+    await controller.retryTranscription();
+    expect(signals, hasLength(1), reason: '暂停丢弃的录音不能再被重试');
+  });
+
   test('停止采集取消在途转写，迟到结果不生效', () async {
     final signals = <CancelSignal>[];
     final pending = Completer<String>();

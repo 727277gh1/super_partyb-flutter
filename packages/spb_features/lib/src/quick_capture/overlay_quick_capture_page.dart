@@ -3711,6 +3711,13 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       return;
     }
     final voice = widget.voiceActivation;
+    if (widget.handsFree &&
+        _continuousActive &&
+        (voice?.phase == VoiceActivationPhase.transcribing ||
+            voice?.canRetry == true)) {
+      _discardTranscription(_continuousSession.pendingToken);
+      return;
+    }
     if (voice?.phase == VoiceActivationPhase.recording ||
         voice?.canRetry == true) {
       voice!.cancelRecording();
@@ -4012,19 +4019,22 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     unawaited(SemanticsService.sendAnnouncement(view, message, direction));
   }
 
-  /// 「重说这一句」：丢掉这段没转出文字的录音，回到监听。
-  ///
-  /// 与「重试转写」的区别是**不重发同一段音频**：失败常常出在录音本身（杂音、
-  /// 说话太轻、断续），重试只会重犯同样的错。`cancelRecording` 在连续会话里
-  /// 只把相位退回监听，既不结束会话也不碰草稿与附件。
-  void _rerecordFailedUtterance() {
+  /// 取消转写与失败后重说都要释放本句。只取消采集会让领域会话还在等旧结果。
+  void _discardTranscription(VoiceUtteranceToken? pending) {
     final voice = widget.voiceActivation;
-    if (voice == null || _busy || _fillBusy || !_pageActive) return;
-    final keepListening = voice.continuousMode || _continuousActive;
+    if (voice == null ||
+        _busy ||
+        _fillBusy ||
+        !_pageActive ||
+        _handsFreeManaged ||
+        !identical(pending, _continuousSession.pendingToken) ||
+        (voice.phase != VoiceActivationPhase.transcribing && !voice.canRetry)) {
+      return;
+    }
+    if (pending != null) _continuousSession.discardUtterance(pending);
+    final keepListening = voice.continuousMode;
     _logHandsFree('丢掉录音重说');
     voice.cancelRecording();
-    // 失败结果若已落地（复核相位），也要清掉，避免被当成下一句正文追加。
-    voice.discardTranscript();
     setState(
       () => _hint = Hint(
         keepListening ? '已丢掉这段录音，请再说一次；草稿没有变化' : '已丢掉这段录音；采集已结束，点“开始听”再重说',
@@ -4438,6 +4448,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final theme = Theme.of(context);
     final textTheme = theme.textTheme;
     final voice = widget.voiceActivation;
+    final pending = _continuousSession.pendingToken;
     final status = _handsFreeStatus(voice);
     final visual = _handsFreeStatusVisual(voice);
     final statusColor = _handsFreeStatusColor(visual.tone, scheme);
@@ -4531,7 +4542,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                         key: const ValueKey('hands-free-rerecord-utterance'),
                         onPressed: _busy || _fillBusy
                             ? null
-                            : _rerecordFailedUtterance,
+                            : () => _discardTranscription(pending),
                         icon: const Icon(Icons.mic),
                         label: const Text('重说这一句'),
                       ),
@@ -4635,16 +4646,21 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
 
   /// 免手页固定操作条：只放对「草稿与采集」生效的动作。
   ///
-  /// 针对回复本身的两个动作（跳过播放、播完不再听）已移到回复区，操作条
-  /// 不再随回复状态长短不一地增减按钮（§6.125 §11.14）。按钮数固定为
-  /// 「开始/结束听写 + 暂停 + 发送」，只有未听清的那句会临时多一个「跳过这句」
-  /// 因为它就是解开发送门控的那一个动作。
+  /// 播放控件留在回复区。转写时把等待与取消入口放在一起，顶栏滚出屏幕也能操作。
   Widget _buildHandsFreeActions() {
     final voice = widget.voiceActivation;
+    final pending = _continuousSession.pendingToken;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_hint == null)
+        if (pending != null &&
+            !_handsFreeManaged &&
+            voice?.phase == VoiceActivationPhase.transcribing)
+          _TranscriptionWait(
+            key: ObjectKey(pending),
+            onCancel: () => _discardTranscription(pending),
+          )
+        else if (_hint == null)
           if (_submitBlockedReason() case final reason?)
             Padding(
               padding: const EdgeInsets.only(bottom: SpbSpacing.xs),
@@ -4723,7 +4739,16 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (_canSubmit && !_hasOversizedAttachment) return null;
     if (_busy || _fillBusy || !_pageActive) return null;
     if (_loadingInitialFiles) return '正在导入附件…';
-    if (widget.voiceActivation?.busy ?? false) return '正在转写上一句…';
+    final voice = widget.voiceActivation;
+    if (voice != null && voice.busy) {
+      return switch (voice.phase) {
+        VoiceActivationPhase.recording => '正在录音，说完请停顿',
+        VoiceActivationPhase.starting => '正在打开麦克风…',
+        VoiceActivationPhase.enrolling => '正在录制唤醒词…',
+        VoiceActivationPhase.transcribing => '正在转写上一句…',
+        _ => '正在更新唤醒词…',
+      };
+    }
     // 下面四条与 [_continuousStatus] 的来源重合（见参数说明）。
     if (!continuousStatusVisible) {
       if (_continuousSession.isProcessing) return '上一句还在处理，稍后再发';
@@ -4763,6 +4788,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (_fillBusy) return '正在生成…';
     if (_decideBusy) return '正在听懂这句话…';
     if (_editBusy) return '正在修改草稿…';
+    if (voice?.phase == VoiceActivationPhase.transcribing) {
+      return '正在转写，请稍候再说';
+    }
     if (_handsFreeNotice != null) return _handsFreeNotice!;
     if (voice?.phase == VoiceActivationPhase.error) {
       return voice?.error ?? '语音采集失败，请重试';
@@ -4780,7 +4808,6 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           ? '正在听，说完停一下'
           : '正在听，可以直接说话';
     }
-    if (voice?.phase == VoiceActivationPhase.transcribing) return '正在转写…';
     return '免手模式：点“开始听”后直接说话';
   }
 
@@ -5198,6 +5225,60 @@ ThemeData _touchTargetTheme(ThemeData theme) => theme.copyWith(
   textButtonTheme: const TextButtonThemeData(style: _kTouchTarget),
   iconButtonTheme: const IconButtonThemeData(style: _kTouchTarget),
 );
+
+/// 每秒只更新等待行，避免反复构建回复正文或让读屏逐秒播报。
+class _TranscriptionWait extends StatefulWidget {
+  const _TranscriptionWait({super.key, required this.onCancel});
+
+  final VoidCallback onCancel;
+
+  @override
+  State<_TranscriptionWait> createState() => _TranscriptionWaitState();
+}
+
+class _TranscriptionWaitState extends State<_TranscriptionWait> {
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final elapsed = _timer.tick;
+    return SizedBox(
+      width: double.infinity,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: SpbSpacing.sm,
+        children: [
+          Text(
+            '${elapsed == 0 ? '正在转写…' : '转写已等 $elapsed 秒'}\n暂不接收下一句',
+            semanticsLabel: '正在转写，暂不接收下一句',
+            style: theme.textTheme.titleMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          TextButton(
+            key: const ValueKey('hands-free-cancel-transcription'),
+            onPressed: widget.onCancel,
+            child: const Text('取消本句'),
+          ),
+        ],
+      ),
+    );
+  }
+}
 
 /// 把内容自然高度上报给宿主（桌面悬浮窗据此把窗口贴合内容）。
 ///

@@ -273,7 +273,10 @@ void main() {
 
   /// 必须在 testWidgets 内创建：setUp 属于真实异步 zone，widget 测试的 fake
   /// async 等待那里的 Future 会永远挂起（采集启动不了）。
-  void createVoice({Future<String> Function(VoiceRecording)? transcribe}) {
+  void createVoice({
+    Future<String> Function(VoiceRecording)? transcribe,
+    VoiceTranscribeCancellable? transcribeCancellable,
+  }) {
     source = _FakeSource();
     submit = _FakeSubmit();
     decide = _FakeDecide();
@@ -282,6 +285,7 @@ void main() {
       loadTemplates: () async => null,
       saveTemplates: (_) async {},
       transcribe: transcribe ?? (_) async => '',
+      transcribeCancellable: transcribeCancellable,
       onWake: () async {},
     );
     addTearDown(voice.dispose);
@@ -456,20 +460,7 @@ void main() {
     await tester.pumpAndSettle();
   });
 
-  testWidgets('转写失败保稿且可用原录音显式重试，首句只交 Jev 一次', (tester) async {
-    final uploads = <VoiceRecording>[];
-    createVoice(
-      transcribe: (recording) async {
-        uploads.add(recording);
-        if (uploads.length == 1) throw StateError('暂时断网');
-        return '补充一句';
-      },
-    );
-    await tester.binding.setSurfaceSize(const Size(1000, 1000));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(build(initialText: '原稿'));
-    await tester.pumpAndSettle();
-    // 实际投喂 PCM，失败音频由控制器保存，页面不伪造 canRetry。
+  void recordUtterance() {
     for (var frame = 0; frame < 20; frame++) {
       final bytes = Uint8List(640);
       final pcm = ByteData.sublistView(bytes);
@@ -485,6 +476,108 @@ void main() {
     }
     expect(voice.phase, VoiceActivationPhase.recording);
     unawaited(voice.finishRecording());
+  }
+
+  testWidgets('慢转写可取消本句并立即重说，迟到的发送不影响新一句', (tester) async {
+    final requests = <Completer<String>>[];
+    final signals = <CancelSignal>[];
+    createVoice(
+      transcribeCancellable: (_, signal) {
+        signals.add(signal);
+        final request = Completer<String>();
+        requests.add(request);
+        return request.future;
+      },
+    );
+    await tester.binding.setSurfaceSize(const Size(375, 667));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(build(initialText: '保留草稿', voiceSendEnabled: true));
+    await tester.pumpAndSettle();
+    recordUtterance();
+    await tester.pumpAndSettle();
+    final cancel = find.text('取消本句');
+    expect(cancel, findsOneWidget);
+    expect(find.textContaining('暂不接收下一句'), findsOneWidget);
+    // 转写时真实设备仍有静音帧，不能让断流看门狗干扰慢请求。
+    for (var i = 0; i < 4; i++) {
+      source.stream!.add(Uint8List(640));
+      await tester.pump(const Duration(seconds: 2));
+    }
+    expect(find.textContaining('已等 8 秒'), findsOneWidget);
+    final send = find.byKey(const ValueKey('overlay-submit'));
+    expect(tester.widget<FilledButton>(send).onPressed, isNull);
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(signals.single.isCancelled, isTrue);
+    expect(voice.phase, VoiceActivationPhase.listening);
+    expect(voice.continuousMode, isTrue);
+    expect(cancel, findsNothing);
+    expect(draftText(tester), '保留草稿');
+    expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+
+    recordUtterance();
+    await tester.pumpAndSettle();
+    requests.first.complete('发送');
+    await tester.pumpAndSettle();
+    expect(cancel, findsOneWidget);
+    expect(find.textContaining('已等 8 秒'), findsNothing);
+    expect(signals.last.isCancelled, isFalse);
+    expect(decide.calls, 0);
+    requests.last.complete('新一句');
+    await tester.pumpAndSettle();
+    expect(draftText(tester), '保留草稿\n新一句');
+    expect(decide.calls, 1);
+    expect(submit.calls, isEmpty);
+    expect(source.starts, 1);
+    expect(cancel, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('助手页按 Esc 取消等待中的转写，保留手动编辑的草稿并继续听', (tester) async {
+    final request = Completer<String>();
+    late CancelSignal signal;
+    createVoice(
+      transcribeCancellable: (_, cancel) {
+        signal = cancel;
+        return request.future;
+      },
+    );
+    await tester.pumpWidget(build(initialText: '原稿'));
+    await tester.pumpAndSettle();
+    recordUtterance();
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '手动修改');
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(signal.isCancelled, isTrue);
+    expect(voice.phase, VoiceActivationPhase.listening);
+    expect(find.text('取消本句'), findsNothing);
+    request.complete('旧转写');
+    await tester.pumpAndSettle();
+    expect(draftText(tester), '手动修改');
+    expect(decide.calls, 0);
+    expect(submit.calls, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('转写失败保稿且可用原录音显式重试，首句只交 Jev 一次', (tester) async {
+    final uploads = <VoiceRecording>[];
+    createVoice(
+      transcribe: (recording) async {
+        uploads.add(recording);
+        if (uploads.length == 1) throw StateError('暂时断网');
+        return '补充一句';
+      },
+    );
+    await tester.binding.setSurfaceSize(const Size(1000, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(build(initialText: '原稿'));
+    await tester.pumpAndSettle();
+    // 实际投喂 PCM，失败音频由控制器保存，页面不伪造 canRetry。
+    recordUtterance();
     await tester.pumpAndSettle();
     expect(voice.canRetry, isTrue);
     expect(draftText(tester), '原稿');
@@ -519,20 +612,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(build(initialText: '原稿'));
     await tester.pumpAndSettle();
-    for (var frame = 0; frame < 20; frame++) {
-      final bytes = Uint8List(640);
-      final pcm = ByteData.sublistView(bytes);
-      for (var i = 0; i < 320; i++) {
-        final t = (i + frame * 320) / 16000;
-        pcm.setInt16(
-          i * 2,
-          (6000 * math.sin(2 * math.pi * 440 * t)).round(),
-          Endian.little,
-        );
-      }
-      source.stream!.add(bytes);
-    }
-    unawaited(voice.finishRecording());
+    recordUtterance();
     await tester.pumpAndSettle();
     expect(voice.canRetry, isTrue);
     expect(
@@ -552,6 +632,13 @@ void main() {
       find.textContaining('请再说一次'),
       findsWidgets,
       reason: '丢掉录音后要明确告诉用户接着说什么',
+    );
+    expect(find.text('正在听，可以直接说话'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('overlay-submit')))
+          .onPressed,
+      isNotNull,
     );
     expect(submit.calls, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());

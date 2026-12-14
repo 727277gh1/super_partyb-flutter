@@ -818,6 +818,9 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> pauseContinuous({String? message}) async {
     if (!_continuous) return;
     _epoch++;
+    // 暂停时本句已作废。立即通知传输层中止，恢复时不再重试这段录音。
+    _cancelTranscribe('暂停连续听写');
+    _retryAudio = null;
     _continuousIdle = true;
     phase = VoiceActivationPhase.paused;
     error = message ?? '已暂停连续听写；草稿已保留';
