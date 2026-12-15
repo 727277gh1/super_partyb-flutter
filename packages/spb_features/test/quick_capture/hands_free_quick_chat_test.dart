@@ -265,11 +265,7 @@ IconData? statusIcon(WidgetTester tester) => tester
     .widget<Icon>(find.byKey(const ValueKey('hands-free-status-icon')))
     .icon;
 
-/// 顶栏的采集开关（开始听 / 结束听写）。
-///
-/// 它从底部按钮条搬到顶栏后只剩图标，可点性与文案语义都由 `tooltip`
-/// 承载（图标不单独承担语义，§11.24 §11.27）。
-IconButton captureToggle(WidgetTester tester) => tester.widget<IconButton>(
+TextButton captureToggle(WidgetTester tester) => tester.widget<TextButton>(
   find.byKey(const ValueKey('overlay-continuous-voice')),
 );
 
@@ -363,6 +359,13 @@ void main() {
     return MaterialApp(home: home);
   }
 
+  Future<void> endCapture(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('结束听写'));
+    await tester.pumpAndSettle();
+  }
+
   /// 用「已发生的回复」拼出 group 里的轮次——助手页的历史源就是它（§11.29）。
   HandsFreeTurnsLoader turnsOf(
     List<QuickCaptureVoiceReplyResult> results,
@@ -430,10 +433,7 @@ void main() {
         final originalInput = tester
             .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
             .controller;
-        await tester.tap(
-          find.byKey(const ValueKey('overlay-continuous-voice')),
-        );
-        await tester.pumpAndSettle();
+        await endCapture(tester);
         await voice.startVoiceCommand();
         final starts = source.starts;
         decide.intent = intent;
@@ -483,15 +483,15 @@ void main() {
     createVoice();
     await tester.pumpWidget(build(initialText: '保留草稿'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.tap(find.text('暂停'));
     await tester.pumpAndSettle();
     expect(source.stream, isNull);
     expect(find.textContaining('说“继续”'), findsNothing);
     expect(find.text('已暂停（草稿已保留）'), findsOneWidget);
     source.failStart = true;
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.tap(find.text('继续'));
     await tester.pumpAndSettle();
-    expect(captureToggle(tester).tooltip, '开始听');
+    expect(find.text('开始听'), findsOneWidget);
     expect(captureToggle(tester).onPressed, isNotNull);
     final status = tester.widget<Text>(
       find.byKey(const ValueKey('hands-free-status')),
@@ -503,9 +503,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
     await tester.pumpAndSettle();
     expect(voice.phase, VoiceActivationPhase.listening);
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.tap(find.text('暂停'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    await tester.tap(find.text('继续'));
     await tester.pumpAndSettle();
     expect(voice.phase, VoiceActivationPhase.listening);
     expect(draftText(tester), '保留草稿');
@@ -707,7 +707,7 @@ void main() {
     await tester.pump();
     await voice.pauseForManualRecording();
     await tester.pumpAndSettle();
-    expect(captureToggle(tester).tooltip, '开始听');
+    expect(find.text('开始听'), findsOneWidget);
     expect(find.textContaining('麦克风'), findsWidgets);
     expect(draftText(tester), '草稿');
     expect(decide.calls, 0);
@@ -1481,9 +1481,20 @@ void main() {
     expect(reply.runs, 1);
     expect(closed, isFalse);
     expect(find.text('静默回复正文'), findsOneWidget);
-    expect(find.text('回复语音已保留，本次不会自动播报'), findsOneWidget);
+    expect(find.textContaining('本次不会自动播报'), findsOneWidget);
     expect(players, 0);
-    await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
+    await tester.pumpWidget(
+      build(
+        autoStartVoice: false,
+        ttsEnabled: true,
+        replyFactory: () => reply,
+        loadMedia: (_, _) async => '/tmp/reply.wav',
+        createPlayer: () {
+          players++;
+          return _Player();
+        },
+      ),
+    );
     await pumpFrames(tester);
     expect(players, 0, reason: '开关只授权之后的新回复');
   });
@@ -1516,10 +1527,21 @@ void main() {
     await pumpFrames(tester);
     reply.replyText?.call('先到的正文');
     await pumpFrames(tester);
-    await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
-    await pumpFrames(tester);
-    await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
-    await pumpFrames(tester);
+    for (final enabled in [false, true]) {
+      await tester.pumpWidget(
+        build(
+          autoStartVoice: false,
+          ttsEnabled: enabled,
+          replyFactory: () => reply,
+          loadMedia: (_, _) async => '/tmp/reply.wav',
+          createPlayer: () {
+            players++;
+            return _Player();
+          },
+        ),
+      );
+      await pumpFrames(tester);
+    }
     pending.complete(
       QuickCaptureVoiceReplyResult(
         text: '先到的正文',
@@ -1569,7 +1591,16 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('overlay-submit')));
       await pumpFrames(tester);
       expect(player.playing, !delayed);
-      await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
+      await tester.pumpWidget(
+        build(
+          autoStartVoice: false,
+          ttsEnabled: false,
+          replyFactory: () => reply,
+          loadMedia: (_, _) async =>
+              delayed ? download.future : '/tmp/reply.wav',
+          createPlayer: () => player,
+        ),
+      );
       await pumpFrames(tester);
       if (delayed) download.complete('/tmp/reply.wav');
       await pumpFrames(tester);
@@ -1781,7 +1812,9 @@ void main() {
     expect(reply.runs, 1);
     expect(submit.calls, ['问题']);
     expect(
-      tester.widget<Switch>(find.byKey(const ValueKey('hands-free-tts'))).value,
+      tester
+          .widget<AssistantPage>(find.byType(AssistantPage))
+          .handsFreeTtsEnabled,
       isFalse,
     );
     await tester.pumpWidget(const SizedBox.shrink());
@@ -1837,7 +1870,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
     await pumpFrames(tester);
     expect(find.textContaining('播放失败；回复已保留'), findsOneWidget);
-    expect(captureToggle(tester).tooltip, '开始听');
+    expect(find.text('开始听'), findsOneWidget);
     expect(captureToggle(tester).onPressed, isNotNull);
     expect(find.text('正文还在'), findsOneWidget);
     expect(draftText(tester), '原稿');
@@ -1860,7 +1893,7 @@ void main() {
     expect(submit.calls, isEmpty);
   });
 
-  testWidgets('免手页可切换“发送后自动播报回复”', (tester) async {
+  testWidgets('长期播报偏好只在设置页提供，助手页不显示开关和说明', (tester) async {
     createVoice();
     bool? saved;
     await tester.pumpWidget(
@@ -1868,10 +1901,9 @@ void main() {
     );
     await tester.pumpAndSettle();
     final toggle = find.byKey(const ValueKey('hands-free-tts'));
-    expect(toggle, findsOneWidget);
-    await tester.tap(toggle);
-    await tester.pumpAndSettle();
-    expect(saved, isTrue);
+    expect(toggle, findsNothing);
+    expect(find.textContaining('发送后自动播报回复'), findsNothing);
+    expect(saved, isNull);
   });
 
   testWidgets('在听时提交：等回复期间不关麦，只跑口令', (tester) async {
@@ -1897,7 +1929,7 @@ void main() {
     // 全程监听（§11.30）：提交不关麦，而是切成只跑离线口令的监听。
     expect(voice.monitoringReply, isTrue);
     expect(voice.continuousMode, isFalse, reason: '不是在听写，只在听口令');
-    expect(find.text('正在等回复，可说“算了”'), findsOneWidget);
+    expect(find.text('只听口令：“算了”'), findsOneWidget);
     expect(statusIcon(tester), Icons.mic, reason: '麦克风开着就不能挂 mic_off');
   });
 
@@ -1918,13 +1950,13 @@ void main() {
       ),
     );
     await pumpFrames(tester);
-    // 用户主动结束听写后再发送：不能把刚结束的会话重新拉起来。
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await endCapture(tester);
     await pumpFrames(tester);
     await tester.tap(find.byKey(const ValueKey('overlay-submit')));
     await pumpFrames(tester);
     expect(voice.monitoringReply, isFalse);
-    expect(find.text('等待回复，麦克风已暂停'), findsOneWidget);
+    expect(find.text('麦克风未开启'), findsOneWidget);
+    expect(find.textContaining('只听口令'), findsNothing);
   });
 
   testWidgets('状态图标与色调随真实相位，错误不当正常态画', (tester) async {
@@ -1967,13 +1999,12 @@ void main() {
       ..error = null;
     voice.notifyListeners();
     await pumpFrames(tester);
-    // 用户主动结束听写：提交也不能把刚关的麦克风重新打开。
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await endCapture(tester);
     await pumpFrames(tester);
     await tester.tap(find.byKey(const ValueKey('overlay-submit')));
     await pumpFrames(tester);
     expect(voice.monitoringReply, isFalse);
-    expect(find.text('等待回复，麦克风已暂停'), findsOneWidget);
+    expect(find.text('麦克风未开启'), findsOneWidget);
     expect(statusIcon(tester), Icons.mic_off, reason: '麦克风已暂停就不能挂声波图标');
     for (final phase in [
       QuickCaptureReplyTask.thinkingStatus,
@@ -2564,19 +2595,12 @@ void main() {
         find.byKey(const ValueKey('hands-free-stop-waiting')),
         findsNothing,
       );
-      if (!timeout) {
-        await tester.tap(
-          find.byKey(const ValueKey('hands-free-reply-history')),
-        );
-        await pumpFrames(tester);
-        expect(find.text('回复2'), findsOneWidget);
-        await tester.tap(
-          find.byKey(const ValueKey('hands-free-reply-history-0')),
-        );
-        await pumpFrames(tester);
-        expect(find.text('回复2'), findsOneWidget);
-        expect(find.text('回复1'), findsNothing);
-      }
+      expect(find.text('正在回看'), findsOneWidget);
+      await tester.tap(find.text('回到最新'));
+      await pumpFrames(tester);
+      expect(find.text(timeout ? '本轮正文已到达' : '回复2'), findsOneWidget);
+      expect(find.text('回复1'), findsNothing);
+      expect(waiting.runs, 1);
       await tester.pumpWidget(const SizedBox.shrink());
       await pumpFrames(tester);
     });

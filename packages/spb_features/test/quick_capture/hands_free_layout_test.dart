@@ -303,12 +303,9 @@ void main() {
       final viewport = tester.getRect(
         find.byKey(const ValueKey('hands-free-scroll')),
       );
-      await tester.tapAt(
-        Offset(
-          inputRect.left + 24,
-          inputRect.top.clamp(viewport.top, viewport.bottom - 48) + 24,
-        ),
-      );
+      expect(inputRect.top, greaterThanOrEqualTo(viewport.bottom));
+      expect(input.hitTestable(), findsOneWidget);
+      await tester.tap(input);
       await f.pump();
       expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
       await tester.enterText(input, '手动编辑后发送');
@@ -320,10 +317,18 @@ void main() {
         reason:
             'status=${tester.widget<Text>(find.byKey(const ValueKey("hands-free-status"))).data} feedback=${find.byKey(const ValueKey("hands-free-feedback")).evaluate().map((e) => (e.widget as Text).data).toList()}',
       );
-      expect(find.text('正在等回复，可说“算了”'), findsOneWidget);
+      expect(find.text('只听口令：“算了”'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('hands-free-utterance')),
+        findsOneWidget,
+      );
       f.respond();
       await f.pump();
-      expect(find.text('正在播放回复，可说“跳过”或“停止”'), findsOneWidget);
+      expect(find.text('只听口令：“跳过”或“停止”'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('hands-free-skip-playback')).hitTestable(),
+        findsOneWidget,
+      );
       await f.tap('hands-free-replay-reply');
       await f.tap('media-play-pause');
       expect(find.textContaining('播放已暂停或设备被占用'), findsWidgets);
@@ -340,11 +345,13 @@ void main() {
       await f.pump();
       f.players.last.finish();
       await f.pump();
-      expect(find.text('回复播放完成，已恢复监听'), findsOneWidget);
+      expect(find.text('正在听，可以直接说话'), findsOneWidget);
       expect(f.source.stream, isNotNull);
-      await f.tap('overlay-continuous-pause');
-      expect(f.source.stream, isNull);
       await f.tap('overlay-continuous-voice');
+      expect(f.source.stream, isNull);
+      await f.tap('hands-free-more');
+      await tester.pumpAndSettle();
+      await f.tap('hands-free-end-capture');
       await f.tap('hands-free-replay-reply');
       f.players.last.finish();
       await f.pump();
@@ -370,7 +377,9 @@ void main() {
     f.respond();
     await f.pump();
     expect(f.players, isEmpty);
-    await f.tap('overlay-continuous-voice');
+    await f.tap('hands-free-more');
+    await tester.pumpAndSettle();
+    await f.tap('hands-free-end-capture');
     expect(find.text('已结束采集'), findsOneWidget);
     await f.close();
   });
@@ -425,7 +434,7 @@ void main() {
     await f.close();
   });
 
-  testWidgets('长回复之后语音追加草稿，会把草稿带回可见区', (tester) async {
+  testWidgets('滚动长回复不移动监听和草稿控件，语音追加后仍可直接编辑', (tester) async {
     final f = _Layout(tester);
     await f.mount(const Size(360, 640));
     await f.tap('overlay-submit');
@@ -436,17 +445,16 @@ void main() {
       f.players.last.finish();
       await f.pump();
     }
-    expect(find.text('回复播放完成，已恢复监听'), findsOneWidget);
-
-    final viewport = tester.getRect(
-      find.byKey(const ValueKey('hands-free-scroll')),
-    );
+    expect(find.text('正在听，可以直接说话'), findsOneWidget);
+    final flow = find.byKey(const ValueKey('hands-free-scroll'));
+    final mic = find.byKey(const ValueKey('overlay-continuous-voice'));
     final input = find.byKey(const ValueKey('overlay-input'));
-    expect(
-      tester.getRect(input).bottom,
-      greaterThan(viewport.bottom),
-      reason: '前置条件：长回复把草稿顶到了折叠线以下',
-    );
+    final before = tester.getRect(input);
+    final micBefore = tester.getRect(mic);
+    await tester.drag(flow, const Offset(0, -250));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(mic), micBefore);
+    expect(tester.getRect(input), before);
 
     // 用户继续口述一句：草稿必须被带回可见区，否则「说了半天屏幕没反应」。
     f.voice
@@ -462,13 +470,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 250));
     await tester.pump(const Duration(milliseconds: 250));
 
-    final after = tester.getRect(input);
-    expect(
-      after.top,
-      greaterThanOrEqualTo(viewport.top - 1.0),
-      reason: '不能把草稿开头滚到视口之上',
-    );
-    expect(after.top, lessThan(viewport.bottom - 48), reason: '追加后草稿要重新出现在可见区');
+    expect(tester.getRect(input), before);
+    expect(input.hitTestable(), findsOneWidget);
+    expect(tester.widget<TextField>(input).controller!.text, '下一句');
+    expect(find.byKey(const ValueKey('hands-free-heard')), findsNothing);
     await f.close();
   });
 
@@ -479,7 +484,7 @@ void main() {
     f.respond();
     await f.pump();
     expect(f.players, isNotEmpty, reason: '已自动播报');
-    expect(find.text('正在播放回复，可说“跳过”或“停止”'), findsOneWidget, reason: '阶段应为播放');
+    expect(find.text('只听口令：“跳过”或“停止”'), findsOneWidget, reason: '阶段应为播放');
     expect(find.byKey(const ValueKey('overlay-discard-dialog')), findsNothing);
     await f.tap('hands-free-close');
     expect(

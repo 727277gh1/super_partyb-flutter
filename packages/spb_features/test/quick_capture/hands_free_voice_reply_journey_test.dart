@@ -452,6 +452,49 @@ void main() {
     });
   }
 
+  testWidgets('紧凑播放条调速不重建播放器、不中断本轮口令监听', (tester) async {
+    final j = _Journey(tester);
+    await j.mount();
+    await j.send();
+    await j.respond();
+    final player = j.players.single;
+    final stream = j.source.stream;
+    await tester.tap(find.byTooltip('分段与播放速度'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('第 1 / 2 段'), findsOneWidget);
+    await tester.tap(find.text('1.5×'));
+    await tester.pumpAndSettle();
+    expect(j.players.single, same(player));
+    expect(player.rate, 1.5);
+    expect(player.playing, isTrue);
+    expect(j.voice.monitoringReply, isTrue);
+    expect(j.source.stream, same(stream));
+    await j.close();
+  });
+
+  testWidgets('分段播放中撤销本轮播报，先恢复等待口令，再在完整正文后恢复听写', (tester) async {
+    final j = _Journey(tester);
+    await j.mount();
+    await j.send();
+    j.reply.deliverDelta!('生成中');
+    j.reply.deliverAudio!([_audio(1)]);
+    await j.pump();
+    expect(j.players.single.playing, isTrue);
+    await tester.tap(find.byTooltip('本次不播报'));
+    await j.pump();
+    expect(j.players.single.playing, isFalse);
+    expect(find.text('只听口令：“算了”'), findsOneWidget);
+    expect(j.voice.monitoringReply, isTrue);
+    j.reply.deliverText!('回复正文');
+    await j.pump();
+    expect(j.voice.monitoringReply, isFalse);
+    expect(j.voice.continuousMode, isTrue);
+    await j.respond();
+    expect(j.players, hasLength(1));
+    expect(j.enqueues, 1);
+    await j.close();
+  });
+
   testWidgets('静音回复增量可阅读，完整正文到达后才恢复收音', (tester) async {
     final j = _Journey(tester)..autoPlay = false;
     await j.mount();
@@ -488,14 +531,14 @@ void main() {
     expect(j.uploads, 0, reason: '播报监听不能触发转写或发送');
     expect(j.enqueues, 1);
     expect(j.draft, isEmpty);
-    expect(find.text('正在播放回复，可说“跳过”或“停止”'), findsOneWidget);
+    expect(find.text('只听口令：“跳过”或“停止”'), findsOneWidget);
     p.finish();
     await j.pump();
     expect(
       p.opened,
       ['speech_t_1.mp3', 'speech_t_2.mp3'],
       reason:
-          'phase=${j.voice.phase} suspended=${j.voice.replySuspended} status=${tester.widget<Text>(find.byKey(const ValueKey("hands-free-voice-reply-status"))).data}',
+          'phase=${j.voice.phase} suspended=${j.voice.replySuspended} status=${tester.widget<Text>(find.byKey(const ValueKey("hands-free-status"))).data}',
     );
     expect(j.source.starts, 2, reason: '分段复用播报监听流');
     expect(j.source.stream, same(monitorStream));
@@ -771,7 +814,7 @@ void main() {
     expect(find.textContaining('无法暂停麦克风'), findsOneWidget);
     expect(
       tester
-          .widget<IconButton>(
+          .widget<TextButton>(
             find.byKey(const ValueKey('overlay-continuous-voice')),
           )
           .onPressed,
@@ -890,20 +933,22 @@ void main() {
     await j.send(monitoring: false);
     expect(j.enqueues, 1);
     expect(j.source.active, isFalse);
+    expect(find.text('无法开麦'), findsOneWidget);
     expect(
       tester
-          .widget<IconButton>(
+          .widget<TextButton>(
             find.byKey(const ValueKey('overlay-continuous-voice')),
           )
-          .tooltip,
-      '开始听',
+          .onPressed,
+      isNull,
+      reason: '本轮命令监听没建立，等待/播报期间不能假装能重开',
     );
     j.source.failStart = false;
     await j.respond();
     expect(find.text('回复正文'), findsOneWidget);
     expect(
       tester.widget<Text>(find.byKey(const ValueKey('hands-free-status'))).data,
-      '正在播放回复，麦克风未开启',
+      '麦克风未开启',
       reason: '本轮没有命令监听：状态行必须说真话',
     );
     expect(j.players.single.playing, isTrue, reason: '仍然要播报');
@@ -994,12 +1039,10 @@ void main() {
       }
       final starts = j.source.starts;
       expect(j.source.active, isFalse);
-      // 采集开关搬到顶栏后是图标按钮：可点性与语义由 tooltip 承载
-      // （图标不单独承担语义，§11.24），不再有「开始听」文字标签。
-      final toggle = tester.widget<IconButton>(
+      final toggle = tester.widget<TextButton>(
         find.byKey(const ValueKey('overlay-continuous-voice')),
       );
-      expect(toggle.tooltip, '开始听');
+      expect(find.text('开始听'), findsOneWidget);
       expect(toggle.onPressed, isNotNull);
       await j.pump();
       expect(j.source.starts, starts);

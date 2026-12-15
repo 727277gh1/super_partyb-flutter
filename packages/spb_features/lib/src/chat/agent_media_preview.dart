@@ -57,6 +57,7 @@ class AgentMediaPreview extends StatefulWidget {
     this.beforePlayback,
     this.onPlaybackEnded,
     this.compactAudio = false,
+    this.compactActions = const [],
     this.awaitingAudio = false,
     this.orderedTts = false,
   });
@@ -86,6 +87,7 @@ class AgentMediaPreview extends StatefulWidget {
   /// 音频可在窄屏滚动区域按内容长高，避免装饰图与固定播放器高度争抢空间。
   /// 普通媒体弹层及视频仍使用原有的有界布局。
   final bool compactAudio;
+  final List<Widget> compactActions;
 
   @override
   State<AgentMediaPreview> createState() => _AgentMediaPreviewState();
@@ -627,18 +629,101 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     final duration = player?.duration ?? Duration.zero;
     final position = player?.position ?? Duration.zero;
     final maximum = duration.inMilliseconds.toDouble();
+    if (compactAudio) {
+      final narration = _file.ttsKind == TtsStreamKind.narration;
+      final segment = _queue.length > 1
+          ? '第 ${_index + 1} / ${_queue.length} 段'
+          : '';
+      void jump(int index) {
+        if (!_jumpTo(index)) unawaited(_open(index));
+      }
+
+      return Row(
+        key: const ValueKey('agent-media-preview'),
+        children: [
+          IconButton(
+            key: const ValueKey('media-play-pause'),
+            tooltip: player?.playing == true ? '暂停播放' : '播放',
+            onPressed: _loading || player == null ? null : _toggle,
+            icon: Icon(
+              player?.playing == true ? Icons.pause : Icons.play_arrow,
+            ),
+          ),
+          Expanded(
+            child: _loading || player?.buffering == true
+                ? const LinearProgressIndicator()
+                : Slider(
+                    key: const ValueKey('media-seek'),
+                    semanticFormatterCallback: (value) =>
+                        '$segment ${_time(Duration(milliseconds: value.round()))}',
+                    value: maximum > 0
+                        ? position.inMilliseconds.toDouble().clamp(0, maximum)
+                        : 0,
+                    max: maximum > 0 ? maximum : 1,
+                    onChanged: _opened && maximum > 0
+                        ? (value) => unawaited(
+                            _command(
+                              () => player!.seek(
+                                Duration(milliseconds: value.round()),
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
+          ),
+          ...widget.compactActions,
+          MenuAnchor(
+            menuChildren: [
+              MenuItemButton(
+                onPressed: null,
+                child: Text(
+                  '${narration ? '思考旁白' : '回复语音'} $segment ${_time(position)} / ${_time(duration)}',
+                ),
+              ),
+              if (_queue.length > 1) ...[
+                MenuItemButton(
+                  key: const ValueKey('media-previous'),
+                  onPressed: !_loading && _index > 0
+                      ? () => jump(_index - 1)
+                      : null,
+                  child: const Text('上一段'),
+                ),
+                MenuItemButton(
+                  key: const ValueKey('media-next'),
+                  onPressed: !_loading && _index + 1 < _queue.length
+                      ? () => jump(_index + 1)
+                      : null,
+                  child: const Text('下一段'),
+                ),
+              ],
+              for (final rate in [0.75, 1.0, 1.25, 1.5, 2.0])
+                MenuItemButton(
+                  onPressed: player == null || _loading
+                      ? null
+                      : () => unawaited(_command(() => player.setRate(rate))),
+                  child: Text('$rate×'),
+                ),
+            ],
+            builder: (context, menu, _) => IconButton(
+              key: const ValueKey('media-rate'),
+              tooltip: '分段与播放速度',
+              icon: const Icon(Icons.tune),
+              onPressed: () => menu.isOpen ? menu.close() : menu.open(),
+            ),
+          ),
+        ],
+      );
+    }
     return Padding(
       key: const ValueKey('agent-media-preview'),
       padding: const EdgeInsets.all(SpbSpacing.lg),
       child: Column(
-        mainAxisSize: compactAudio ? MainAxisSize.min : MainAxisSize.max,
         children: [
-          if (!compactAudio)
-            Expanded(
-              child: video && player != null
-                  ? player.buildVideo()
-                  : const Center(child: Icon(Icons.graphic_eq, size: 72)),
-            ),
+          Expanded(
+            child: video && player != null
+                ? player.buildVideo()
+                : const Center(child: Icon(Icons.graphic_eq, size: 72)),
+          ),
           if (_loading || player?.buffering == true)
             const LinearProgressIndicator(),
           if (error != null)
@@ -726,29 +811,13 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
                   ),
                 ),
               ];
-              final buttons = compactAudio
-                  ? Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: controls
-                          .map(
-                            (control) => ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                minWidth: 48,
-                                minHeight: 48,
-                              ),
-                              child: control,
-                            ),
-                          )
-                          .toList(),
-                    )
-                  : Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      mainAxisSize: MainAxisSize.min,
-                      children: controls,
-                    );
+              final buttons = Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: controls,
+              );
               final time = Text('${_time(position)} / ${_time(duration)}');
-              return compact || compactAudio
+              return compact
                   ? Column(children: [time, buttons])
                   : Row(children: [time, const Spacer(), buttons]);
             },

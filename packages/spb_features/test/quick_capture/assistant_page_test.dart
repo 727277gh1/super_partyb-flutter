@@ -499,9 +499,35 @@ void main() {
     expect(_statusIcon(tester), Icons.mic);
     expect(source.stream, isNotNull, reason: '图标说「在听」时麦克风必须真的开着');
 
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
+    expect(find.text('暂停'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
     await pumpFrames(tester);
     expect(_statusIcon(tester), Icons.mic_off);
+    expect(find.text('继续'), findsOneWidget);
+  });
+
+  testWidgets('空白首屏只有听写引导，更多菜单不打断采集，结束后保留草稿', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(result: knownResult, initialText: '', autoStartVoice: true),
+    );
+    await pumpFrames(tester);
+    expect(find.text('说完停一下，先核对草稿'), findsOneWidget);
+    expect(find.byType(Switch), findsNothing);
+    expect(find.byIcon(Icons.mic), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '保留这句');
+    await pumpFrames(tester);
+    expect(find.text('说完停一下，先核对草稿'), findsNothing);
+    final recording = source.stream;
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pumpAndSettle();
+    expect(recording, isNotNull);
+    expect(source.stream, same(recording));
+    await tester.tap(find.text('结束听写'));
+    await tester.pumpAndSettle();
+    expect(source.stream, isNull);
+    expect(find.text('开始听'), findsOneWidget);
+    expect(find.text('保留这句'), findsOneWidget);
   });
 
   testWidgets('回复正文按 Markdown 渲染，不出现字面星号', (tester) async {
