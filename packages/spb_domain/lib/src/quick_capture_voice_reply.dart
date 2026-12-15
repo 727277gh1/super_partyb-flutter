@@ -16,6 +16,7 @@ class QuickCaptureVoiceReplyResult {
     this.groupId = '',
     this.groupTitle = '',
     this.agentId = '',
+    this.turnId = '',
   });
 
   /// 回复正文，与 TTS 可用性分别交付。
@@ -38,6 +39,12 @@ class QuickCaptureVoiceReplyResult {
 
   /// 回答这条消息的 agent id；SSE 事件里才有，纯轮询路径可能为空。
   final String agentId;
+
+  /// 这条消息落到的轮次 id；未绑定到轮次时为空。
+  ///
+  /// 只用于**排除**助手页历史里的当前轮（见 `handsFreeTurnsOf`）——同一 group
+  /// 的 turn 列表里就包含刚发出去的这一轮，不排掉它会与自己重复显示。
+  final String turnId;
 }
 
 /// 同一请求的正文、思考播报和回复音频并行等待。
@@ -173,6 +180,7 @@ class QuickCaptureVoiceReply {
         groupId: groupId,
         groupTitle: reply.groupTitle ?? '',
         agentId: reply.agentId,
+        turnId: turnId,
       );
     } on SpbError {
       rethrow;

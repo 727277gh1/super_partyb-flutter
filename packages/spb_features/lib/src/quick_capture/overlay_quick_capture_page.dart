@@ -83,6 +83,7 @@ class OverlayQuickCapturePage extends QuickCaptureHost {
     super.handsFreeTtsEnabled,
     super.onHandsFreeTtsChanged,
     super.createVoiceReply,
+    super.loadTurns,
     super.loadVoiceReplyMedia,
     super.createVoiceReplyPlayer,
     super.screenAwake,

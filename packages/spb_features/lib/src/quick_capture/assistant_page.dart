@@ -56,6 +56,7 @@ class AssistantPage extends QuickCaptureHost {
     super.handsFreeTtsEnabled,
     super.onHandsFreeTtsChanged,
     super.createVoiceReply,
+    super.loadTurns,
     super.loadVoiceReplyMedia,
     super.createVoiceReplyPlayer,
     super.screenAwake,
@@ -100,7 +101,9 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
   /// 播放器，最后才是自动播报偏好。不要把设置项放在回答前面：它属于设置页，
   /// 也可以在这里临时调，但不应占据首个视觉位置（§6.125 §11.14）。
   Widget _buildReplyPlayer() {
-    final audio = _selectedReply?.audio ?? _voiceReplyPlaybackAudio;
+    final audio = _selectedTurn != null
+        ? _displayedReplyAudio
+        : _voiceReplyPlaybackAudio;
     final load = widget.loadVoiceReplyMedia;
     final createPlayer = widget.createVoiceReplyPlayer;
     final activityEpoch = _pageActivityEpoch;
@@ -110,7 +113,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     final canPlay =
         (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
         _pageActive &&
-        account == (_selectedReply?.accountId ?? _voiceReplyAccountId) &&
+        account == _voiceReplyAccountId &&
         audio.isNotEmpty &&
         load != null &&
         createPlayer != null;
@@ -122,9 +125,9 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         key: const ValueKey('hands-free-voice-reply-player'),
         file: audio.first,
         siblings: audio,
-        awaitingAudio: _selectedReply == null && _voiceReplyLoading,
-        orderedTts: _selectedReply == null,
-        siblingUpdates: _selectedReply == null
+        awaitingAudio: _selectedTurn == null && _voiceReplyLoading,
+        orderedTts: _selectedTurn == null,
+        siblingUpdates: _selectedTurn == null
             ? _voiceReplyAudioUpdates.stream
             : null,
         load: load,
@@ -156,10 +159,10 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
       // 那条回复不在同一个位置，看起来像两条无关的 UI。
       _voiceReplyLoading ||
       // 展开回看时，流里要先放得下更早的几轮。
-      (_historyExpanded && _earlierReplies.isNotEmpty) ||
+      (_historyExpanded && _earlierTurns.isNotEmpty) ||
       // 思考填充语先于正文到达：语音已就绪就该能播（播放器在流里），
       // 也保住「锚点已存在」——正文首帧到达时的自动滚动依赖它。
-      (_selectedReply == null && _voiceReplyPlaybackAudio.isNotEmpty);
+      (_selectedTurn == null && _voiceReplyPlaybackAudio.isNotEmpty);
 
   /// 对话流：更早的轮次（展开时）+ 当前（或选中的历史）一问一答。
   ///
@@ -173,13 +176,13 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
   /// 一轮，避免在小屏上把输入区挤走。预览行不解析 Markdown（成本与长度
   /// 都不受控），点进去才在流里全量渲染。
   Widget _buildExchangeFlow() {
-    final selected = _selectedReply;
+    final selected = _selectedTurn;
     final identity = selected == null
         ? _currentIdentity
         : _identityOf(selected);
     final utterance = selected?.input ?? _voiceReplyInput;
-    final List<_HandsFreeReplyRecord> older = _historyExpanded
-        ? _earlierReplies
+    final List<HandsFreeTurn> older = _historyExpanded
+        ? _earlierTurns
         : const [];
     // 顶栏已经给出当前身份：同一条流里再给每轮加一条头像行是噪音。
     // 只有那一轮跟顶栏不是同一个助手时才标注（分类链可以换落点）。
@@ -189,14 +192,14 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     // 到达后卡片才出现，等待行退到它下面（「仍在生成」）——「停止等待」
     // 始终可达，否则流式卡住时用户没有自救入口。
     //
-    // 回看历史（`_selectedReply != null`）时等待行同样得在：那一轮仍在服务端
+    // 回看历史（`_selectedTurn != null`）时等待行同样得在：那一轮仍在服务端
     // 跑，用户只是暂时翻看旧回复（§11.22）。
     final waiting = _voiceReplyLoading;
     final hasExchangeContent =
         _displayedReplyText.trim().isNotEmpty ||
         _displayedReplyAudio.isNotEmpty ||
         _voiceReplyPlaybackAudio.isNotEmpty ||
-        _selectedReply != null;
+        _selectedTurn != null;
     final waitingForFirstToken = waiting && !hasExchangeContent;
     Widget thinking() => AssistantThinking(
       label: waitingForFirstToken ? '正在想…' : '仍在生成回复…',
@@ -208,22 +211,22 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final (index, record) in older.indexed)
+        for (final (index, turn) in older.indexed)
           Padding(
             padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
             child: AssistantExchange(
               selectKey: ValueKey('hands-free-reply-history-$index'),
-              utterance: record.input,
-              reply: record.text,
-              identity: _identityOf(record),
-              showIdentity: !_identityOf(record).sameAssistantAs(header),
+              utterance: turn.input,
+              reply: turn.reply,
+              identity: _identityOf(turn),
+              showIdentity: !_identityOf(turn).sameAssistantAs(header),
               ttsState: AssistantTtsState.hidden,
               onReplay: null,
               preview: true,
               selected: false,
               onSelect: _selectingReply || _busy || _fillBusy
                   ? null
-                  : () => _selectReplyFromHistory(record),
+                  : () => _selectTurnFromHistory(turn),
               textStyle: Theme.of(context).textTheme.titleMedium,
             ),
           ),
@@ -281,7 +284,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     }
     if (audio.isEmpty) {
       if (_voiceReplyLoading) return AssistantTtsState.preparing;
-      final status = _selectedReply?.ttsStatus ?? _voiceReplyTtsStatus;
+      final status = _voiceReplyTtsStatus;
       return switch (status) {
         null => AssistantTtsState.hidden,
         QuickCaptureTtsStatus.completed ||
@@ -393,7 +396,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
           ),
         // 之前的回复：展开后作为**预览行进入上方对话流**（见
         // [_buildExchangeFlow]），这里只留展开/收起入口。
-        if (_earlierReplies.isNotEmpty)
+        if (_earlierTurns.isNotEmpty)
           TextButton.icon(
             key: const ValueKey('hands-free-reply-history'),
             onPressed: () =>
@@ -401,19 +404,18 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
             icon: Icon(
               _historyExpanded ? Icons.expand_less : Icons.expand_more,
             ),
-            label: Text('之前的回复（${_earlierReplies.length}）'),
+            label: Text('更早的对话（${_earlierTurns.length}）'),
           ),
       ],
     );
   }
 
-  /// 除当前这条之外的回复（最近的在最前）。
-  List<_HandsFreeReplyRecord> get _earlierReplies => _replyHistory
-      .where(
-        (r) =>
-            r.accountId == (widget.submissionAccountId?.call() ?? '') &&
-            r.requestId != (_selectedReply?.requestId ?? _voiceReplyRequestId),
-      )
+  /// 该 group 里除当前这一轮之外的更早轮次（最近的在最前）。
+  ///
+  /// 内容源是 group 时间线（[HandsFreeTurnsLoader]），不是本页攒的副本：同一
+  /// 个对话在别的入口发过的话、别的设备上的轮次，这里同样看得到（§11.29）。
+  List<HandsFreeTurn> get _earlierTurns => _groupTurns
+      .where((turn) => turn.turnId != (_selectedTurn?.turnId ?? _replyTurnId))
       .toList()
       .reversed
       .toList();

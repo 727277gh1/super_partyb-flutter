@@ -315,6 +315,7 @@ void main() {
     String Function()? account,
     HandsFreeWakeIntent? wakeIntent,
     VoiceDraftEdit? voiceEdit,
+    HandsFreeTurnsLoader? loadTurns,
   }) {
     final home = handsFree
         ? AssistantPage(
@@ -332,6 +333,7 @@ void main() {
             voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
             onHandsFreeTtsChanged: onTtsChanged,
             createVoiceReply: replyFactory,
+            loadTurns: loadTurns,
             screenAwake: screenAwake,
             loadVoiceReplyMedia: loadMedia,
             createVoiceReplyPlayer: createPlayer,
@@ -352,6 +354,7 @@ void main() {
             voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
             onHandsFreeTtsChanged: onTtsChanged,
             createVoiceReply: replyFactory,
+            loadTurns: loadTurns,
             screenAwake: screenAwake,
             loadVoiceReplyMedia: loadMedia,
             createVoiceReplyPlayer: createPlayer,
@@ -359,6 +362,26 @@ void main() {
           );
     return MaterialApp(home: home);
   }
+
+  /// 用「已发生的回复」拼出 group 里的轮次——助手页的历史源就是它（§11.29）。
+  HandsFreeTurnsLoader turnsOf(
+    List<QuickCaptureVoiceReplyResult> results,
+    List<String> inputs, {
+    int Function()? count,
+    String groupId = 'g1',
+  }) => (requested) async {
+    if (requested != groupId) return const [];
+    final n = count?.call() ?? results.length;
+    return [
+      for (var i = 0; i < n && i < results.length; i++)
+        HandsFreeTurn(
+          turnId: results[i].turnId,
+          input: i < inputs.length ? inputs[i] : '',
+          reply: results[i].text,
+          agentId: results[i].agentId,
+        ),
+    ];
+  };
 
   Future<void> speak(WidgetTester tester, String text) async {
     voice
@@ -825,11 +848,15 @@ void main() {
         text: '第一条回复正文',
         audio: [],
         ttsStatus: QuickCaptureTtsStatus.disabled,
+        groupId: 'g1',
+        turnId: 't1',
       ),
       QuickCaptureVoiceReplyResult(
         text: '第二条回复正文',
         audio: [],
         ttsStatus: QuickCaptureTtsStatus.disabled,
+        groupId: 'g1',
+        turnId: 't2',
       ),
     ];
     var requests = 0;
@@ -842,6 +869,7 @@ void main() {
           requestIdFactory: () => 'history-${requests++}',
         ),
         replyFactory: () => _FakeVoiceReply(replies[served++]),
+        loadTurns: turnsOf(replies, const ['第一问', '第二问'], count: () => served),
       ),
     );
     await tester.pumpAndSettle();
@@ -851,7 +879,7 @@ void main() {
     expect(
       find.byKey(const ValueKey('hands-free-reply-history')),
       findsNothing,
-      reason: '只有一条回复时没有可回看的内容',
+      reason: 'group 里只有这一轮时没有可回看的内容',
     );
     await tester.enterText(find.byKey(const ValueKey('overlay-input')), '第二问');
     await tester.pumpAndSettle();
@@ -860,7 +888,7 @@ void main() {
     expect(find.text('第二条回复正文'), findsOneWidget);
     final history = find.byKey(const ValueKey('hands-free-reply-history'));
     expect(history, findsOneWidget);
-    expect(find.text('之前的回复（1）'), findsOneWidget);
+    expect(find.text('更早的对话（1）'), findsOneWidget);
     await tester.tap(history);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('hands-free-reply-history-0')));
@@ -2252,24 +2280,39 @@ void main() {
         store: SubmissionAttemptStore(
           requestIdFactory: () => 'history-play-${requests++}',
         ),
-        replyFactory: () => _FakeVoiceReply(
-          QuickCaptureVoiceReplyResult(
-            text: '回复${++served}',
-            audio: [
-              AgentFileItem(
-                id: 'history-audio-$served',
-                createdAt: DateTime.utc(2026),
-                relativePath: 'reports/tts/reply-$served.wav',
-                fileName: 'reply-$served.wav',
-                displayName: '回复语音$served',
-                action: 'created',
-                ufsFileId: 'history-ufs-$served',
-                mimeType: 'audio/wav',
-              ),
-            ],
-            ttsStatus: QuickCaptureTtsStatus.completed,
-          ),
-        ),
+        replyFactory: () {
+          final n = ++served;
+          return _FakeVoiceReply(
+            QuickCaptureVoiceReplyResult(
+              text: '回复$n',
+              audio: [
+                AgentFileItem(
+                  id: 'history-audio-$n',
+                  createdAt: DateTime.utc(2026),
+                  relativePath: 'reports/tts/reply-$n.wav',
+                  fileName: 'reply-$n.wav',
+                  displayName: '回复语音$n',
+                  action: 'created',
+                  ufsFileId: 'history-ufs-$n',
+                  mimeType: 'audio/wav',
+                ),
+              ],
+              ttsStatus: QuickCaptureTtsStatus.completed,
+              groupId: 'g1',
+              turnId: 't$n',
+            ),
+          );
+        },
+        loadTurns: (groupId) async => groupId != 'g1'
+            ? const []
+            : [
+                for (var i = 1; i <= served; i++)
+                  HandsFreeTurn(
+                    turnId: 't$i',
+                    input: i == 1 ? '第一问' : '第二问',
+                    reply: '回复$i',
+                  ),
+              ],
         loadMedia: (file, _) async => file.fileName,
         createPlayer: () {
           final player = _Player();
@@ -2314,19 +2357,35 @@ void main() {
     final store = SubmissionAttemptStore(
       requestIdFactory: () => 'account-history-${requests++}',
     );
-    QuickCaptureVoiceReply replyFactory() => _FakeVoiceReply(
-      QuickCaptureVoiceReplyResult(
-        text: 'A账号回复${++served}',
-        audio: [],
-        ttsStatus: QuickCaptureTtsStatus.disabled,
-      ),
-    );
+    QuickCaptureVoiceReply replyFactory() {
+      final n = ++served;
+      return _FakeVoiceReply(
+        QuickCaptureVoiceReplyResult(
+          text: 'A账号回复$n',
+          audio: [],
+          ttsStatus: QuickCaptureTtsStatus.disabled,
+          groupId: 'g1',
+          turnId: 't$n',
+        ),
+      );
+    }
+
     Widget mount() => build(
       initialText: '第一问',
       autoStartVoice: false,
       store: store,
       account: () => accountId,
       replyFactory: replyFactory,
+      loadTurns: (groupId) async => groupId != 'g1'
+          ? const []
+          : [
+              for (var i = 1; i <= served; i++)
+                HandsFreeTurn(
+                  turnId: 't$i',
+                  input: i == 1 ? '第一问' : '第二问',
+                  reply: 'A账号回复$i',
+                ),
+            ],
     );
     await tester.pumpWidget(mount());
     await pumpFrames(tester);
@@ -2363,6 +2422,7 @@ void main() {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       var requests = 0;
       var served = 0;
+      var groupTurns = 1;
       final waiting = _FakeVoiceReply(
         const QuickCaptureVoiceReplyResult(text: '', audio: []),
       )..pending = Completer<QuickCaptureVoiceReplyResult>();
@@ -2375,9 +2435,24 @@ void main() {
           ),
           replyFactory: () => served++ == 0
               ? _FakeVoiceReply(
-                  const QuickCaptureVoiceReplyResult(text: '回复1', audio: []),
+                  const QuickCaptureVoiceReplyResult(
+                    text: '回复1',
+                    audio: [],
+                    groupId: 'g1',
+                    turnId: 't1',
+                  ),
                 )
               : waiting,
+          loadTurns: (groupId) async => groupId != 'g1'
+              ? const []
+              : [
+                  for (var i = 1; i <= groupTurns; i++)
+                    HandsFreeTurn(
+                      turnId: 't$i',
+                      input: i == 1 ? '第一问' : '第二问',
+                      reply: '回复$i',
+                    ),
+                ],
         ),
       );
       await pumpFrames(tester);
@@ -2418,8 +2493,14 @@ void main() {
         expect(waiting.disposed, isTrue);
         expect(find.textContaining('等不到回复语音'), findsOneWidget);
       }
+      groupTurns = 2;
       waiting.pending!.complete(
-        const QuickCaptureVoiceReplyResult(text: '回复2', audio: []),
+        const QuickCaptureVoiceReplyResult(
+          text: '回复2',
+          audio: [],
+          groupId: 'g1',
+          turnId: 't2',
+        ),
       );
       await pumpFrames(tester);
       expect(find.text('回复1'), findsOneWidget);

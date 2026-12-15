@@ -94,6 +94,11 @@ const int kOverlayMaxAttachmentBytes = 50 * 1024 * 1024;
 /// 不再长高；超限或不可读的附件例外（见 `_attachmentsCollapsed`）。
 const int kOverlayMaxVisibleAttachments = 3;
 
+/// 读取某个 group 最近的几轮对话（旧 → 新）。
+typedef HandsFreeTurnsLoader = Future<List<HandsFreeTurn>> Function(
+  String groupId,
+);
+
 abstract class QuickCaptureHost extends StatefulWidget {
   const QuickCaptureHost({
     super.key,
@@ -129,6 +134,7 @@ abstract class QuickCaptureHost extends StatefulWidget {
     this.handsFreeTtsEnabled = false,
     this.onHandsFreeTtsChanged,
     this.createVoiceReply,
+    this.loadTurns,
     this.loadVoiceReplyMedia,
     this.createVoiceReplyPlayer,
     this.screenAwake,
@@ -219,6 +225,18 @@ abstract class QuickCaptureHost extends StatefulWidget {
 
   /// 每次自动播报创建一个等待器；null 表示宿主没有接入回复语音。
   final QuickCaptureVoiceReply Function()? createVoiceReply;
+
+  /// 读取某个 group 最近的几轮（助手页的「更早的对话」）。
+  ///
+  /// ## 为什么历史要读 group 而不是页面自己存
+  ///
+  /// 助手页没有自己的会话：内容是 group 的 turn，页面只是它的视图（§11.29）。
+  /// 页面自己攒一份回复列表，等于维护第二份会漂移的真相——切账号、换设备、
+  /// 从别的入口发同一句话，看到的历史都对不上。
+  ///
+  /// null 表示宿主没有接入历史源：助手页不显示历史入口（旧实现是页面自建的
+  /// 6 条内存环，已在 §11.29 移除）。
+  final HandsFreeTurnsLoader? loadTurns;
 
   /// 播放 TTS 文件所需的鉴权下载与播放器工厂。
   final LoadAgentMedia? loadVoiceReplyMedia;
@@ -591,7 +609,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   ) {
     if (!_replyRoundCurrent(round, account, activity)) return;
     if (end == AgentMediaPlaybackEnd.completed) {
-      if (_selectedReply == null && _voiceReplyLoading) return;
+      if (_selectedTurn == null && _voiceReplyLoading) return;
       unawaited(
         _settleReplyRound(round, account, activity, playbackCompleted: true),
       );
@@ -623,10 +641,23 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 草稿的滚动锚点（语音追加后把草稿带回可见区，见 [_revealDraft]）。
   final _draftAnchorKey = GlobalKey();
 
-  /// 本次会话内的回复存档（最近的在最后）与当前选中的请求。
+  /// 当前轮落到的 group 与轮次 id（由服务端判定，提交前为空）。
+  String _replyGroupId = '';
+  String _replyTurnId = '';
+
+  /// 该 group 最近的几轮（历史来自 group 时间线，不在本页攒副本，§11.29）。
+  List<HandsFreeTurn> _groupTurns = const [];
+
+  /// 历史加载的代号：换轮/换账号后旧响应必须作废。
+  int _turnsEpoch = 0;
+
+  /// 本轮回复音频的**会话内**缓存（turnId → 分段）。
   ///
-  /// 有界：免手场景要的是「刚才那句再说一遍」，不是可翻阅的消息历史。
-  final _replyHistory = <_HandsFreeReplyRecord>[];
+  /// 正文来自 group 时间线，音频不在时间线上：只有本次会话真的听过的那几轮
+  /// 能重播，其余历史轮只显示正文。这不是第二份历史——历史仍只有 group 一个
+  /// 真源，这里只记「这条语音文件在哪」（§11.29）。
+  final _replyAudioByTurn = <String, List<AgentFileItem>>{};
+  static const _replyAudioCacheLimit = 6;
 
   /// 等待回复正文的看门狗。
   ///
@@ -635,9 +666,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// （§6.125 §11.20）。
   Timer? _replyWatchdog;
   static const _replyWaitTimeout = Duration(seconds: 90);
-  static const _replyHistoryLimit = 6;
-  String? _voiceReplyRequestId;
-  _HandsFreeReplyRecord? _selectedReply;
+
+  /// 正在回看的那一轮；null 表示看当前轮（§11.29 起历史轮没有音频）。
+  HandsFreeTurn? _selectedTurn;
   bool _selectingReply = false;
   bool _historyExpanded = false;
 
@@ -663,20 +694,23 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     groupTitle: _replyGroupTitle,
   );
 
-  /// 选中历史回复时，身份跟着那一条走。
-  /// 选中历史回复时，身份跟着那一条走。
-  AssistantIdentity _identityOf(_HandsFreeReplyRecord record) =>
-      AssistantIdentity(
-        agentId: record.agentId,
-        agentName: record.agentId.isEmpty
-            ? ''
-            : (widget.agentNameOf?.call(record.agentId) ?? ''),
-        groupTitle: record.groupTitle,
-      );
+  /// 回看更早的轮次时，身份跟着那一轮走（group 标题仍是当前 group）。
+  AssistantIdentity _identityOf(HandsFreeTurn turn) => AssistantIdentity(
+    agentId: turn.agentId,
+    agentName: turn.agentId.isEmpty
+        ? ''
+        : (widget.agentNameOf?.call(turn.agentId) ?? ''),
+    groupTitle: _replyGroupTitle,
+  );
 
-  String get _displayedReplyText => _selectedReply?.text ?? _voiceReplyText;
-  List<AgentFileItem> get _displayedReplyAudio =>
-      _selectedReply?.audio ?? _voiceReplyAudio;
+  String get _displayedReplyText => _selectedTurn?.reply ?? _voiceReplyText;
+
+  /// 回看历史轮时的语音：只有本次会话听过的那几轮有（见 [_replyAudioByTurn]）。
+  List<AgentFileItem> get _displayedReplyAudio {
+    final turn = _selectedTurn;
+    if (turn == null) return _voiceReplyAudio;
+    return _replyAudioByTurn[turn.turnId] ?? const [];
+  }
 
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
@@ -874,7 +908,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _voiceReplyAccountId = null;
     _voiceReplyLoading = false;
     _voiceReplyText = '';
-    _selectedReply = null;
+    _selectedTurn = null;
     _voiceReplyTtsStatus = null;
     _voiceReplyAutoPlay = false;
     _voiceReplyManualPlay = false;
@@ -1851,9 +1885,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _reentry.clear();
     _rerecordPlan = null;
     _editSession.invalidate(reason);
-    _replyHistory.clear();
+    _groupTurns = const [];
+    _replyAudioByTurn.clear();
+    _turnsEpoch++;
     _historyExpanded = false;
-    _voiceReplyRequestId = null;
+    _replyGroupId = '';
+    _replyTurnId = '';
     _replyAgentId = '';
     _replyGroupTitle = '';
     _voiceReplyInput = '';
@@ -3025,12 +3062,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       _voiceReplyAutoPlay = _ttsEnabled;
       _voiceReplyManualPlay = false;
       _voiceReplyPlaybackEpoch++;
-      _voiceReplyRequestId = requestId;
       _voiceReplyInput = input;
       // 新一轮还没绑定轮次：上一轮的身份不能跟着新问题一起显示。
       _replyAgentId = '';
       _replyGroupTitle = '';
-      _selectedReply = null;
+      // 新一轮还没绑定轮次：上一轮的身份与「当前轮」标记都作废，但上一组
+      // 轮次仍留着——等待回复时用户还能回看刚才那几轮（§11.29）。
+      _replyTurnId = '';
+      _selectedTurn = null;
       _voiceReplyAudio = const [];
       _voiceReplyLoading = true;
       _voiceReplyHint = '已发送，等待回复正文…';
@@ -3044,13 +3083,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _voiceReplyTextComplete = complete;
       });
       if (text.trim().isEmpty) return;
-      _recordReply(
-        accountId: account,
-        requestId: requestId,
-        input: input,
-        text: text,
-        audio: _voiceReplyAudio,
-      );
       if (first) {
         _handsFreeCue(_HandsFreeCue.replyArrived);
         _revealReplyText();
@@ -3107,23 +3139,18 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           if (result.groupTitle.isNotEmpty) {
             _replyGroupTitle = result.groupTitle;
           }
+          // 落点与轮次：历史按 group 读，并排掉这一轮自己（§11.29）。
+          _replyGroupId = result.groupId;
+          _replyTurnId = result.turnId;
+          _rememberReplyAudio();
         });
+        unawaited(_loadGroupTurns());
         _voiceReplyAudioUpdates.add(_voiceReplyPlaybackAudio);
         _logHandsFree('回复完成', {
           'tts': result.ttsStatus.name,
           'audio': result.audio.length,
           'chars': result.text.length,
         });
-        if (_voiceReplyText.trim().isNotEmpty) {
-          _recordReply(
-            accountId: account,
-            requestId: requestId,
-            input: input,
-            text: _voiceReplyText,
-            audio: _voiceReplyAudio,
-            ttsStatus: result.ttsStatus,
-          );
-        }
         if (firstText && _voiceReplyText.trim().isNotEmpty) {
           _handsFreeCue(_HandsFreeCue.replyArrived);
           _revealReplyText();
@@ -3198,8 +3225,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     final account = widget.submissionAccountId?.call() ?? '';
-    if (account != (_selectedReply?.accountId ?? _voiceReplyAccountId) ||
-        _displayedReplyAudio.isEmpty) {
+    if (account != _voiceReplyAccountId || _displayedReplyAudio.isEmpty) {
       setState(() => _voiceReplyHint = '当前没有可重播的回复语音，不会重新生成或发送');
       return;
     }
@@ -3210,7 +3236,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     final alreadyPlaying = _voiceReplyAutoPlay || _voiceReplyManualPlay;
     final replaceNarration =
-        _selectedReply == null &&
+        _selectedTurn == null &&
         _voiceReplyPlaybackAudio.any(
           (file) => file.ttsKind == TtsStreamKind.narration,
         );
@@ -3530,46 +3556,47 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     unawaited(_settleReplyRound(round, account, activity));
   }
 
-  /// 存档一轮回复（有界、按请求去重）。
-  /// 存档一轮回复（有界、按请求去重）。
-  void _recordReply({
-    required String accountId,
-    required String requestId,
-    required String input,
-    required String text,
-    required List<AgentFileItem> audio,
-    QuickCaptureTtsStatus? ttsStatus,
-  }) {
-    final record = _HandsFreeReplyRecord(
-      accountId: accountId,
-      requestId: requestId,
-      input: input,
-      text: text,
-      audio: audio,
-      ttsStatus: ttsStatus,
-      groupTitle: _replyGroupTitle,
-      agentId: _replyAgentId,
-    );
-    _replyHistory.removeWhere((r) => r.requestId == requestId);
-    _replyHistory.add(record);
-    if (_selectedReply?.requestId == requestId &&
-        _selectedReply?.accountId == accountId) {
-      _selectedReply = record;
+  /// 记下这一轮的语音分段（有界）；回看历史时用来判断能否重播。
+  void _rememberReplyAudio() {
+    if (_replyTurnId.isEmpty || _voiceReplyAudio.isEmpty) return;
+    _replyAudioByTurn.remove(_replyTurnId);
+    _replyAudioByTurn[_replyTurnId] = _voiceReplyAudio;
+    while (_replyAudioByTurn.length > _replyAudioCacheLimit) {
+      _replyAudioByTurn.remove(_replyAudioByTurn.keys.first);
     }
-    if (_replyHistory.length > _replyHistoryLimit) {
-      _replyHistory.removeRange(0, _replyHistory.length - _replyHistoryLimit);
+  }
+
+  /// 读取当前 group 最近的几轮（历史入口的内容源）。
+  ///
+  /// 拉取失败不报错也不清空已有列表：历史是**回看**用的附加信息，拿不到时
+  /// 少一个入口，而不是给正在说话的用户弹一条与当下无关的错误（同
+  /// `ChatStreamController` 对 usage-summary 的处理）。
+  Future<void> _loadGroupTurns() async {
+    final load = widget.loadTurns;
+    final groupId = _replyGroupId;
+    if (load == null || groupId.isEmpty) return;
+    final epoch = ++_turnsEpoch;
+    final activity = _pageActivityEpoch;
+    final account = widget.submissionAccountId?.call() ?? '';
+    try {
+      final turns = await load(groupId);
+      if (!mounted ||
+          epoch != _turnsEpoch ||
+          activity != _pageActivityEpoch ||
+          account != (widget.submissionAccountId?.call() ?? '')) {
+        return;
+      }
+      setState(() => _groupTurns = turns);
+    } catch (_) {
+      // 静默降级：历史拿不到就不显示入口。
     }
   }
 
   /// 回看不改在途回复的身份、加载态和看门狗；旧播放先收尾再切换正文。
   /// 回看不改在途回复的身份、加载态和看门狗；旧播放先收尾再切换正文。
-  Future<void> _selectReplyFromHistory(_HandsFreeReplyRecord record) async {
+  Future<void> _selectTurnFromHistory(HandsFreeTurn turn) async {
     final account = widget.submissionAccountId?.call() ?? '';
-    if (!_pageActive ||
-        _busy ||
-        _fillBusy ||
-        _selectingReply ||
-        record.accountId != account) {
+    if (!_pageActive || _busy || _fillBusy || _selectingReply) {
       return;
     }
     final activity = _pageActivityEpoch;
@@ -3594,9 +3621,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         return;
       }
       setState(() {
-        _selectedReply = record;
+        _selectedTurn = turn;
         if (!_voiceReplyLoading) {
-          _voiceReplyHint = record.audio.isEmpty
+          _voiceReplyHint = _displayedReplyAudio.isEmpty
               ? '已切到更早的一次回复；这条没有语音'
               : '已切到更早的一次回复；重播会播这条';
         }
@@ -4021,36 +4048,6 @@ enum _HandsFreeTone { listening, busy, playing, paused, error, idle }
 ///
 /// 只分三级，不能用大量提示音：事件越多用户越分不清（§6.125 §11.14）。
 enum _HandsFreeCue { sent, replyArrived, needsRepeat }
-
-///
-/// 只留本次会话内的有界条数：这是让用户回头再听一遍，不是消息历史。
-class _HandsFreeReplyRecord {
-  const _HandsFreeReplyRecord({
-    required this.accountId,
-    required this.requestId,
-    required this.input,
-    required this.text,
-    required this.audio,
-    required this.ttsStatus,
-    this.groupTitle = '',
-    this.agentId = '',
-  });
-
-  final String accountId;
-  final String requestId;
-
-  /// 触发这次回复的那句话（列表里说明「这条是在回答什么」）。
-  final String input;
-  final String text;
-  final List<AgentFileItem> audio;
-  final QuickCaptureTtsStatus? ttsStatus;
-
-  /// 服务端判定的目标对话标题（展示用；未绑定到轮次时为空）。
-  final String groupTitle;
-
-  /// 回答这条消息的 agent id（展示用；名称由宿主注入的名称表解析）。
-  final String agentId;
-}
 
 /// 48 dp 触控下限：`Outlined`/`Filled`/`Text`/`Icon` 四类按钮统一。
 ///

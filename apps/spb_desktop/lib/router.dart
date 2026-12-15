@@ -3568,6 +3568,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
             .read(voiceSendPreferencesProvider.notifier)
             .setHandsFreeTtsEnabled(enabled),
         // 免手页始终观察已受理请求的正文；开启播报时随提交请求启用目标群 TTS。
+        loadTurns: HandsFreeTurnLoader(api: ref.read(chatApiProvider)).call,
         createVoiceReply: !handsFree || userId == null || userId.isEmpty
             ? null
             : () {
@@ -3683,6 +3684,7 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeTtsEnabled(enabled),
       // 免手页始终观察已受理请求的正文；开启播报时随提交请求启用目标群 TTS。
+      loadTurns: HandsFreeTurnLoader(api: ref.read(chatApiProvider)).call,
       createVoiceReply: !handsFree || userId == null || userId.isEmpty
           ? null
           : () {

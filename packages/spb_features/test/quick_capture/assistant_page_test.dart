@@ -209,6 +209,7 @@ void main() {
     MediaPlaybackFactory? createPlayer,
     List<AgentFileItem> narration = const [],
     Completer<QuickCaptureVoiceReplyResult>? hold,
+    HandsFreeTurnsLoader? loadTurns,
   }) => MaterialApp(
     home: MediaQuery(
       data: const MediaQueryData(disableAnimations: true),
@@ -227,6 +228,7 @@ void main() {
         handsFreeTtsEnabled: ttsEnabled,
         createVoiceReply: () =>
             _Reply(result, narration: narration, hold: hold),
+        loadTurns: loadTurns,
         agentNameOf: agentNameOf,
         loadVoiceReplyMedia: loadMedia,
         createVoiceReplyPlayer: createPlayer,
@@ -342,18 +344,25 @@ void main() {
 
   testWidgets('换 agent 的历史轮次才在流里标注身份', (tester) async {
     createVoice();
+    const turns = [
+      HandsFreeTurn(turnId: 't1', input: '第一问', reply: '第一轮回复', agentId: 'a1'),
+      HandsFreeTurn(turnId: 't2', input: '第二问', reply: '第二轮回复', agentId: 'a2'),
+    ];
     await tester.pumpWidget(
       build(
         result: const QuickCaptureVoiceReplyResult(
           text: '第一轮回复',
           audio: [],
           ttsStatus: QuickCaptureTtsStatus.disabled,
+          groupId: 'g1',
           groupTitle: '季度复盘',
           agentId: 'a1',
+          turnId: 't1',
         ),
         initialText: '第一问',
         autoStartVoice: false,
         agentNameOf: (id) => id == 'a1' ? '小 P' : '小 Q',
+        loadTurns: (_) async => turns,
       ),
     );
     await pumpFrames(tester);
@@ -366,12 +375,15 @@ void main() {
           text: '第二轮回复',
           audio: [],
           ttsStatus: QuickCaptureTtsStatus.disabled,
+          groupId: 'g1',
           groupTitle: '周会准备',
           agentId: 'a2',
+          turnId: 't2',
         ),
         initialText: '第二问',
         autoStartVoice: false,
         agentNameOf: (id) => id == 'a1' ? '小 P' : '小 Q',
+        loadTurns: (_) async => turns,
       ),
     );
     await pumpFrames(tester);
@@ -395,21 +407,29 @@ void main() {
   testWidgets('展开回看时更早的轮次按时间顺序进入同一条对话流', (tester) async {
     createVoice();
     var served = 0;
-    final results = [
-      const QuickCaptureVoiceReplyResult(
+    const results = [
+      QuickCaptureVoiceReplyResult(
         text: '第一轮回复',
         audio: [],
         ttsStatus: QuickCaptureTtsStatus.disabled,
+        groupId: 'g1',
         groupTitle: '季度复盘',
         agentId: 'a1',
+        turnId: 't1',
       ),
-      const QuickCaptureVoiceReplyResult(
+      QuickCaptureVoiceReplyResult(
         text: '第二轮回复',
         audio: [],
         ttsStatus: QuickCaptureTtsStatus.disabled,
+        groupId: 'g1',
         groupTitle: '季度复盘',
         agentId: 'a1',
+        turnId: 't2',
       ),
+    ];
+    const turns = [
+      HandsFreeTurn(turnId: 't1', input: '第一问', reply: '第一轮回复', agentId: 'a1'),
+      HandsFreeTurn(turnId: 't2', input: '第二问', reply: '第二轮回复', agentId: 'a1'),
     ];
     var question = '第一问';
     await tester.pumpWidget(
@@ -418,6 +438,7 @@ void main() {
         initialText: question,
         autoStartVoice: false,
         agentNameOf: (id) => '小 P',
+        loadTurns: (_) async => turns,
       ),
     );
     await pumpFrames(tester);
@@ -434,6 +455,7 @@ void main() {
         initialText: question,
         autoStartVoice: false,
         agentNameOf: (id) => '小 P',
+        loadTurns: (_) async => turns,
       ),
     );
     await pumpFrames(tester);

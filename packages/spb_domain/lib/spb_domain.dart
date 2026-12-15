@@ -103,6 +103,7 @@ export 'src/confirmation_notifier.dart';
 export 'src/notifications.dart';
 export 'src/notice_center.dart';
 export 'src/conversation_item.dart';
+export 'src/hands_free_turn.dart';
 export 'src/conversation_search.dart';
 export 'src/default_sync_root.dart';
 export 'src/downloaded_file_management.dart';
