@@ -2087,7 +2087,7 @@ void main() {
             onOpenWorks: () => calls.add('works'),
             onOpenHabits: () => calls.add('habits'),
             onOpenMemories: () => calls.add('memories'),
-            onOpenQuickCapture: () => calls.add('quick'),
+            onOpenAssistant: () => calls.add('assistant'),
             onOpenSettings: () => calls.add('settings'),
             onSearch: () => calls.add('search'),
             onOpenConfirmations: () => calls.add('confirmations'),
@@ -2130,7 +2130,7 @@ void main() {
       );
 
       expect(
-        find.byKey(const ValueKey('menu-group-list-quick-capture')),
+        find.byKey(const ValueKey('menu-group-list-assistant')),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const ValueKey('menu-group-list-habits')));

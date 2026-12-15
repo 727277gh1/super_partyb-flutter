@@ -1121,3 +1121,33 @@ desktop 313 项、mobile 282 项通过；`dart analyze .`、`dart format`、
 发送也会被阻塞。页面先核对并释放当前句的 `pendingToken`，再取消采集侧的转写。
 两端把 `CancelSignal` 传给 HTTP 请求，迟到的结果即使是「发送」也不会进入决策或提交。
 取消客户端请求无法保证服务端停止处理已收到的录音。
+
+### 11.25 列表页入口改为「个人助手」并直达 `/hands-free`（2026-12）
+
+用户诉求：Windows 上找不到个人助手页。页面其实早已存在（§11.24），但入口仍指向
+`/overlay`（带附件的快速输入窗），从列表进去还得再点一次「开始免手对话」才到得了；
+托盘与快捷键也都指向 `/overlay`，于是看起来「没有这个页面」。
+
+改了什么（两端各一行导航 + 三处文案，不动状态机）：
+
+| 位置 | 改动 |
+|---|---|
+| `GroupListPage.onOpenQuickCapture` | → `onOpenAssistant`；宽屏图标 `group-list-quick-capture` → `group-list-assistant`（`Icons.smart_toy_outlined`，与对话流里的助手/agent 同一字形） |
+| `≡` 菜单项 | `menu-group-list-quick-capture`「快速对话」 → `menu-group-list-assistant`「个人助手」 |
+| 工作概览空态按钮 | `onQuickCapture` → `onAssistant`，「快速对话」 → 「个人助手」 |
+| 两端 router | `context.push(SpbRoutes.overlay)` → `context.push(SpbRoutes.handsFree)` |
+
+**没有动 `/overlay` 与它的入口**：`Alt+Space`、托盘「快速输入」、Android 分享与
+快捷磁贴仍落 `/overlay`——那是**带附件**的输入窗，与「跟助手对话」不是同一件事
+（§6.113）。改的只是列表页那一个入口的语义。
+
+取舍：从列表进助手页会**自动开麦**（`autoStartVoice: handsFree`），这是助手页的
+定义行为而非回归；只想打字的用户仍有 `Alt+Space` / 系统分享两条带附件的路径。
+`/hands-free` 与 `/overlay` 的实现仍是同一个 `OverlayQuickCapturePage`（靠
+`handsFree` 布尔分档），类名与目录名是历史遗留，本轮不改名以免制造无谓 diff。
+
+自动化：features 2064（`group_list_page_test` 键名更新）、mobile 282
+（`router_list_test` 改为断言落 `/hands-free` 且渲染助手顶栏、`router_work_overview_test`
+按钮文案）、desktop 313；`dart analyze .` 与 `tools/check_*.sh` 全通过。
+
+未验证：真机上从列表进助手页的观感、未授予麦克风权限时自动开麦的提示文案。

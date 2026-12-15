@@ -626,7 +626,12 @@ class _HomePage extends ConsumerWidget {
         onOpenHabits: () => context.push(SpbRoutes.habits),
         // 记忆：与习惯并列，同用 `push`（从列表深入一层，返回保留滚动位置）。
         onOpenMemories: () => context.push(SpbRoutes.memories),
-        onOpenQuickCapture: () => context.push(SpbRoutes.overlay),
+        // 个人助手（§11.24）：独立整屏的对话页，进入后自动开麦。
+        //
+        // 曾经指向 `/overlay`（带附件的快速输入窗）：两个页面形态不同（悬浮窗
+        // vs 整屏助手页），从列表进去还得再点一下「开始免手对话」才到得了助手。
+        // 快速输入窗仍有入口（`Alt+Space` 与托盘「快速输入」）。
+        onOpenAssistant: () => context.push(SpbRoutes.handsFree),
         // 全局设置页（两个标签：通用 = 外观 / 通知 / 个人偏好 / 桌面集成 /
         // 账号；交付物同步 = 目录 / 范围 / 过滤 / 自动同步 / 立即同步 / 回传）。
         //

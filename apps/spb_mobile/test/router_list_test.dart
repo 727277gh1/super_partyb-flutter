@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import 'package:http_mock_adapter/http_mock_adapter.dart';
 
 import 'package:spb_api/spb_api.dart';
+import 'package:spb_features/spb_features.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 
@@ -266,26 +267,26 @@ void main() {
     );
   });
 
-  testWidgets('对话列表 ≡ 菜单进入 /overlay（无归属入口在移动端可达）', (tester) async {
+  testWidgets('对话列表 ≡ 菜单进入 /hands-free（个人助手在移动端可达）', (tester) async {
     // ## 本用例防的是什么
     //
-    // `/overlay` 路由、页面、provider 接线、甚至自己的用例此前**全都在**，
+    // 无归属入口的路由、页面、provider 接线此前**全都在**，
     // 但没有任何导航调用点：桌面端靠 Alt+Space 与托盘，而移动端既无快捷键
     // 也无托盘，于是这个功能在手机上完全不可达。光测「路由能渲染」抓不到
     // 这类缺口（那种用例直接 `router.go(...)`，绕过了入口），故本用例从
     // **首页的入口**出发。
     //
-    // ## 为什么没有 `/quick-capture` 的对应用例
+    // ## 为什么落点是 `/hands-free` 而不是 `/overlay`
     //
-    // 那条路由已删：它无任何导航调用点（≡ 菜单与桌面端的 Alt+Space / 托盘
-    // 都指向 `/overlay`），且走的是无附件的同步端点——纯文本场景两者等价，
-    // 保留功能更弱的那个反而误导用户。那个 quick-capture 路径常量也不存在
-    // 了——重加一条死路由会先在编译期报 `undefined_getter`。
+    // 入口的语义是「跟助手对话」，而助手页（§11.24）自己就是独立整屏页；
+    // 旧的 `/overlay` 是带附件的快速输入窗，从列表进它还得再点一次「开始免手
+    // 对话」才到得了助手页。快速输入窗仍有入口（系统分享 / 快捷磁贴），故
+    // 这一改不丢带附件的链路。
     //
     // ## 为什么这里要窄屏窗口
     //
     // `≡` 菜单只在窄屏（<720dp）渲染；默认测试窗口 800dp 走宽屏分支，
-    // 快速输入是常驻图标（`group-list-quick-capture`）。本用例验的是手机的
+    // 个人助手是常驻图标（`group-list-assistant`）。本用例验的是手机的
     // 真实路径，故显式设成 375×812。
     tester.view.physicalSize = const Size(375, 812);
     tester.view.devicePixelRatio = 1;
@@ -296,15 +297,14 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('group-list-overflow')));
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.byKey(const ValueKey('menu-group-list-quick-capture')),
-    );
+    await tester.tap(find.byKey(const ValueKey('menu-group-list-assistant')));
     await tester.pumpAndSettle();
 
-    // 到的是**带附件**那条链路（enqueue），不是无附件的 /quick-capture。
-    expect(h.router.state.uri.path, SpbRoutes.overlay);
-    expect(find.byKey(const ValueKey('overlay-input')), findsOneWidget);
-    expect(find.byKey(const ValueKey('overlay-attach')), findsOneWidget);
+    expect(h.router.state.uri.path, SpbRoutes.handsFree);
+    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    // 助手页的顶栏（身份 + 状态 + 关闭），而不是快速输入窗的悬浮形态。
+    expect(find.byKey(const ValueKey('hands-free-close')), findsOneWidget);
+    expect(find.byKey(const ValueKey('overlay-open-hands-free')), findsNothing);
     // 手机上没有 Enter/Shift+Enter/Esc 这些键：状态行不该出现桌面键盘说明
     // （用户会去找一个不存在的 Esc 键）。桌面端接线传 `showKeyboardHints: true`。
     expect(find.textContaining('Shift+Enter'), findsNothing);

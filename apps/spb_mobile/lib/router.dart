@@ -51,8 +51,8 @@ class SpbRoutes {
   /// ## 为什么没有「无附件的同步版」路由
   ///
   /// 本端曾并存一条 `/quick-capture`（走 `/me/quick-capture`，同步返回归属、
-  /// 无附件）。它已被删除：**无任何导航调用点**（唯一的入口
-  /// `onOpenQuickCapture` 指向本路由），而纯文本场景两者行为等价——保留功能
+  /// 无附件）。它已被删除：**无任何导航调用点**（当时唯一的入口指向本路由），
+  /// 而纯文本场景两者行为等价——保留功能
   /// 更弱的那个反而误导用户。桌面端已先做过同一删除（commit 1866b14）。
   static const overlay = '/overlay';
 
@@ -707,20 +707,24 @@ class _ConversationsTab extends ConsumerWidget {
         // 回落失效（而断网正是本功能要覆盖的场景）。
         cache: ref.watch(groupCacheStoreProvider),
         userId: ref.watch(cachedUserIdProvider).value,
-        // 无归属快速输入入口（带附件）。
+        // 无归属入口（§6.7）：个人助手页（§11.24），独立整屏、进入后自动开麦。
         //
         // ## 为什么移动端需要它
         //
         // 此前 `/overlay` 与 `/quick-capture` 两条路由都注册了、页面与测试也在，
         // 但**没有任何导航调用点**——用户碰不到（桌面端靠 Alt+Space 与托盘，
-        // 移动端没有快捷键也没有托盘）。移动端只能从列表页进入，故用 FAB。
+        // 移动端没有快捷键也没有托盘）。移动端只能从列表页进入。
         //
         // 后来 `/quick-capture` 那条被彻底删除（无导航点且功能是它的子集），
-        // 本 FAB 就是**唯一**入口。
+        // 本入口就是**唯一**导航入口。
         //
-        // 用 `push` 而非 `go`：悬浮窗是临时页，`go` 会把它替换进列表所在的
-        // 分支栈，返回时列表的滚动位置会丢。
-        onOpenQuickCapture: () => context.push(SpbRoutes.overlay),
+        // 曾经指向 `/overlay`（带附件的快速输入窗）：本入口的语义是「跟助手
+        // 对话」，而助手页自己就是整屏页，多绕一层悬浮窗只会让人以为没有这个
+        // 页面。快速输入窗仍有入口（系统分享 / 快捷磁贴）。
+        //
+        // 用 `push` 而非 `go`：整屏临时页，`go` 会把它替进列表所在的分支栈，
+        // 返回时列表的滚动位置会丢。
+        onOpenAssistant: () => context.push(SpbRoutes.handsFree),
         // 不需要 userId：身份来自网关注入的 `X-User-ID`，请求体里没有 user_id。
         onCreateGroup: (title) => api.createGroup(title: title),
         // 新建入口用 FAB（＋）：桌面端靠 AppBar 图标，移动端靠拇指可达的 FAB。

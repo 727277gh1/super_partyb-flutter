@@ -97,7 +97,7 @@ class GroupListPage extends StatefulWidget {
     this.onOpenWorks,
     this.onOpenHabits,
     this.onOpenMemories,
-    this.onOpenQuickCapture,
+    this.onOpenAssistant,
     this.onOpenSettings,
     this.onCreateGroup,
     this.createInFab = false,
@@ -238,18 +238,22 @@ class GroupListPage extends StatefulWidget {
   /// ## 挂在溢出菜单，不是 FAB
   ///
   /// FAB 让给了「新建对话」（`+`）：那是本页**最高频**的动作，应在拇指可达处；
-  /// 快速输入是低频兜底（真正的重度使用走桌面快捷键 / 移动端系统分享，
+  /// 个人助手是低频入口（真正的重度使用走桌面快捷键 / 移动端系统分享，
   /// 见 §6.113）。移动端没有底部标签栏之后，`≡` 菜单是唯一能同时承载
-  /// 工作台 / 习惯 / 记忆 / 快速对话 / 设置的位置。
+  /// 工作台 / 习惯 / 记忆 / 个人助手 / 设置的位置。
   ///
-  /// ## 为什么指向带附件的那条链路
+  /// ## 为什么直达 `/hands-free`（曾经指向 `/overlay`）
   ///
-  /// 目标路由是 `/overlay`（`POST /me/quick-capture/enqueue`）而非
-  /// `/quick-capture`（同步、**无附件**）：附件只能在 enqueue 那条链路上落地
-  /// （见 AGENTS.md §6.7）。纯文本场景两者等价，故不必再暴露一个功能更弱的入口。
+  /// 本入口的语义是「跟助手对话」，而助手页（§11.24）就是独立整屏的对话页：
+  /// 顶栏身份 + 对话流 + 播报图标，进入后自动开麦。旧的 `/overlay` 是**带附件的
+  /// 快速输入窗**（桌面端还会把窗口缩成 720 宽置顶悬浮窗），从列表进它还要再点
+  /// 「开始免手对话」才到助手页——多一层、且两个页面长得不一样。
+  ///
+  /// 快速输入窗本身**仍有入口**：桌面 `Alt+Space` 与托盘「快速输入」、移动端
+  /// 系统分享/快捷磁贴（`/overlay`），故这一改不丢失带附件的链路。
   ///
   /// 为 null 时不展示（保持「只读列表」用法，与其余可选入口一致）。
-  final VoidCallback? onOpenQuickCapture;
+  final VoidCallback? onOpenAssistant;
 
   /// 打开**设置页**（两个标签：通用 = 外观 / 个人偏好 / 桌面集成 / 账号；
   /// 交付物同步 = 目录 / 范围 / 过滤 / 自动同步 / 立即同步 / 回传）。
@@ -1143,13 +1147,13 @@ class _GroupListPageState extends State<GroupListPage> {
           tooltip: '记忆',
           onPressed: widget.onOpenMemories,
         ),
-      // 快速输入：宽屏常驻、窄屏进菜单（与上面三项同一分档）。
-      if (widget.onOpenQuickCapture != null)
+      // 个人助手：宽屏常驻、窄屏进菜单（与上面三项同一分档）。
+      if (widget.onOpenAssistant != null)
         IconButton(
-          key: const ValueKey('group-list-quick-capture'),
-          icon: const Icon(Icons.bolt),
-          tooltip: '快速对话',
-          onPressed: widget.onOpenQuickCapture,
+          key: const ValueKey('group-list-assistant'),
+          icon: const Icon(Icons.smart_toy_outlined),
+          tooltip: '个人助手',
+          onPressed: widget.onOpenAssistant,
         ),
       if (desktop)
         IconButton(
@@ -1212,12 +1216,12 @@ class _GroupListPageState extends State<GroupListPage> {
           '记忆',
           widget.onOpenMemories!,
         ),
-      if (widget.onOpenQuickCapture != null)
+      if (widget.onOpenAssistant != null)
         (
-          'menu-group-list-quick-capture',
-          Icons.bolt,
-          '快速对话',
-          widget.onOpenQuickCapture!,
+          'menu-group-list-assistant',
+          Icons.smart_toy_outlined,
+          '个人助手',
+          widget.onOpenAssistant!,
         ),
       if (desktop)
         (
@@ -1257,7 +1261,7 @@ class _GroupListPageState extends State<GroupListPage> {
         widget.onOpenWorkDetail != null &&
         widget.onOpenConversationList != null &&
         widget.onOpenOverviewConfirmations != null &&
-        widget.onOpenQuickCapture != null) {
+        widget.onOpenAssistant != null) {
       return WorkOverviewPage(
         groups: _groups,
         loading: _loading,
@@ -1273,7 +1277,7 @@ class _GroupListPageState extends State<GroupListPage> {
         onOpenWork: widget.onOpenWorkDetail!,
         onOpenConversations: widget.onOpenConversationList!,
         onOpenConfirmations: widget.onOpenOverviewConfirmations!,
-        onQuickCapture: widget.onOpenQuickCapture!,
+        onAssistant: widget.onOpenAssistant!,
         fileSummaryOf: widget.groupFileSummary,
         moreActions: {
           if (widget.onSearch case final action?) '搜索对话': action,

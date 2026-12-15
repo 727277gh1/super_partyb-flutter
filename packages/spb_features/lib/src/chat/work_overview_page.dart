@@ -32,7 +32,7 @@ class WorkOverviewPage extends StatefulWidget {
     required this.onOpenConversations,
     required this.onOpenConfirmations,
     required this.onOpenWork,
-    required this.onQuickCapture,
+    required this.onAssistant,
     this.fileSummaryOf,
     this.moreActions = const {},
     this.turnSummaries,
@@ -51,7 +51,7 @@ class WorkOverviewPage extends StatefulWidget {
   final VoidCallback onOpenConversations;
   final ValueChanged<ChatConfirmation?> onOpenConfirmations;
   final OpenWorkDetail onOpenWork;
-  final VoidCallback onQuickCapture;
+  final VoidCallback onAssistant;
   final GroupFileSummary? Function(String groupId)? fileSummaryOf;
   final Map<String, VoidCallback> moreActions;
   final Map<String, GroupTurnSummary>? turnSummaries;
@@ -205,11 +205,9 @@ class _WorkOverviewPageState extends State<WorkOverviewPage> {
                                 runSpacing: SpbSpacing.xs,
                                 children: [
                                   FilledButton.tonalIcon(
-                                    onPressed: widget.onQuickCapture,
-                                    icon: const Icon(
-                                      Icons.add_comment_outlined,
-                                    ),
-                                    label: const Text('快速对话'),
+                                    onPressed: widget.onAssistant,
+                                    icon: const Icon(Icons.smart_toy_outlined),
+                                    label: const Text('个人助手'),
                                   ),
                                   OutlinedButton.icon(
                                     onPressed: () =>

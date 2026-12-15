@@ -25,7 +25,7 @@ void main() {
     void expectPrimaryEntries() {
       expect(tester.takeException(), isNull);
       expect(find.byTooltip('对话').hitTestable(), findsOneWidget);
-      for (final label in ['快速对话', '待确认', '当前工作', '交付物']) {
+      for (final label in ['个人助手', '待确认', '当前工作', '交付物']) {
         expect(find.text(label).hitTestable(), findsWidgets);
       }
     }
