@@ -3463,6 +3463,9 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
   bool get _showExchangeFlow =>
       _displayedReplyText.trim().isNotEmpty ||
       _displayedReplyAudio.isNotEmpty ||
+      // 等回复时对话流要先把「正在想」那一块摆出来：否则等待与它要变成的
+      // 那条回复不在同一个位置，看起来像两条无关的 UI。
+      _voiceReplyLoading ||
       // 展开回看时，流里要先放得下更早的几轮。
       (_historyExpanded && _earlierReplies.isNotEmpty) ||
       // 思考填充语先于正文到达：语音已就绪就该能播（播放器在流里），
@@ -3492,6 +3495,26 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     // 顶栏已经给出当前身份：同一条流里再给每轮加一条头像行是噪音。
     // 只有那一轮跟顶栏不是同一个助手时才标注（分类链可以换落点）。
     final header = _currentIdentity;
+    // 等待回复：把等待放在助手那一侧（见 `AssistantThinking` 的类文档）。
+    // 正文还没到就只摆「正在想」，不要先摆一张空回复卡片；正文开始流式
+    // 到达后卡片才出现，等待行退到它下面（「仍在生成」）——「停止等待」
+    // 始终可达，否则流式卡住时用户没有自救入口。
+    //
+    // 回看历史（`_selectedReply != null`）时等待行同样得在：那一轮仍在服务端
+    // 跑，用户只是暂时翻看旧回复（§11.22）。
+    final waiting = _voiceReplyLoading;
+    final hasExchangeContent =
+        _displayedReplyText.trim().isNotEmpty ||
+        _displayedReplyAudio.isNotEmpty ||
+        _voiceReplyPlaybackAudio.isNotEmpty ||
+        _selectedReply != null;
+    final waitingForFirstToken = waiting && !hasExchangeContent;
+    Widget thinking() => AssistantThinking(
+      label: waitingForFirstToken ? '正在想…' : '仍在生成回复…',
+      actionLabel: '停止等待（不撤回消息）',
+      actionKey: const ValueKey('hands-free-stop-waiting'),
+      onAction: _stopVoiceReplyWaiting,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -3515,18 +3538,29 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
               textStyle: Theme.of(context).textTheme.titleMedium,
             ),
           ),
-        AssistantExchange(
-          bodyKey: _replyAnchorKey,
-          utterance: utterance,
-          reply: _displayedReplyText,
-          identity: identity,
-          showIdentity: !identity.sameAssistantAs(header),
-          ttsState: _ttsIconState(),
-          onReplay: _canReplayReply ? _replayVoiceReply : null,
-          streaming: selected == null && !_voiceReplyTextComplete,
-          selected: selected != null,
-          textStyle: Theme.of(context).textTheme.titleLarge,
-        ),
+        if (waitingForFirstToken)
+          Padding(
+            padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
+            child: thinking(),
+          )
+        else
+          AssistantExchange(
+            bodyKey: _replyAnchorKey,
+            utterance: utterance,
+            reply: _displayedReplyText,
+            identity: identity,
+            showIdentity: !identity.sameAssistantAs(header),
+            ttsState: _ttsIconState(),
+            onReplay: _canReplayReply ? _replayVoiceReply : null,
+            streaming: selected == null && !_voiceReplyTextComplete,
+            selected: selected != null,
+            textStyle: Theme.of(context).textTheme.titleLarge,
+          ),
+        if (waiting && !waitingForFirstToken)
+          Padding(
+            padding: const EdgeInsets.only(top: SpbSpacing.sm),
+            child: thinking(),
+          ),
         _buildReplyPlayer(),
         // 回复正文的到达提示：整段正文不挂 liveRegion（逐字变化会反复播报），
         // 只在这里宣告一次「回复已到达」。
@@ -3597,14 +3631,6 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       key: const ValueKey('hands-free-voice-reply'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_voiceReplyLoading) ...[
-          const LinearProgressIndicator(),
-          TextButton(
-            key: const ValueKey('hands-free-stop-waiting'),
-            onPressed: _stopVoiceReplyWaiting,
-            child: const Text('停止等待（不撤回消息）'),
-          ),
-        ],
         if (!_showReplyActivityInHeader &&
             _voiceReplyHint != null &&
             _voiceReplyHint!.isNotEmpty)
@@ -4454,34 +4480,50 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final statusColor = _handsFreeStatusColor(visual.tone, scheme);
     final hint = _hint;
     final heard = _handsFreeHeard();
-    // 草稿要有可见容器：免手页不能靠留白撑起「主要视觉元素」。
-    final draft = DecoratedBox(
+    // 草稿即「用户的下一条消息」：与对话流里的用户气泡同一套形态（右对齐、
+    // `secondaryContainer`、无边框），不再是页面顶部一个带边框的大输入框。
+    // 旧版用 `headlineMedium` + 空草稿占三行，在没回复时它就是首屏最大的
+    // 一块，看起来像一个与对话无关的表单（§11.26）。
+    final draft = Align(
       key: _draftAnchorKey,
-      decoration: BoxDecoration(
-        border: Border.all(color: scheme.outlineVariant),
-        borderRadius: SpbRadius.bubbleAll,
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: SpbSpacing.sm,
-          vertical: SpbSpacing.xs,
-        ),
-        child: TextField(
-          key: const ValueKey('overlay-input'),
-          controller: _controller,
-          focusNode: _focusNode,
-          autofocus: widget.autofocus && !widget.autoStartVoice,
-          enabled: !_busy && !_fillBusy,
-          minLines: _displayedReplyText.isEmpty ? 3 : 1,
-          maxLines: 8,
-          keyboardType: TextInputType.multiline,
-          style: textTheme.headlineMedium?.copyWith(height: 1.4),
-          textAlignVertical: TextAlignVertical.top,
-          decoration: InputDecoration(
-            // 正在听的时候不再邀请打字：提示语和「正在听」互相矛盾。
-            hintText: _continuousActive ? null : '说一句话，或直接在这里输入',
-            border: InputBorder.none,
-            isDense: true,
+      alignment: AlignmentDirectional.centerEnd,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: scheme.secondaryContainer,
+            borderRadius: SpbRadius.bubbleAll,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: SpbSpacing.md,
+              vertical: SpbSpacing.sm,
+            ),
+            child: TextField(
+              key: const ValueKey('overlay-input'),
+              controller: _controller,
+              focusNode: _focusNode,
+              autofocus: widget.autofocus && !widget.autoStartVoice,
+              enabled: !_busy && !_fillBusy,
+              // 单行起、随内容长高：空草稿不再预先占三行。
+              minLines: 1,
+              maxLines: 8,
+              keyboardType: TextInputType.multiline,
+              style: textTheme.headlineSmall?.copyWith(
+                height: 1.35,
+                color: scheme.onSecondaryContainer,
+              ),
+              textAlignVertical: TextAlignVertical.top,
+              decoration: InputDecoration(
+                // 正在听的时候不再邀请打字：提示语和「正在听」互相矛盾。
+                hintText: _continuousActive ? null : '说一句话，或直接在这里输入',
+                hintStyle: textTheme.headlineSmall?.copyWith(
+                  color: scheme.onSecondaryContainer.withValues(alpha: 0.6),
+                ),
+                border: InputBorder.none,
+                isDense: true,
+              ),
+            ),
           ),
         ),
       ),
@@ -4556,22 +4598,10 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                 ),
                 if (hint != null) ...[
                   const SizedBox(height: SpbSpacing.sm),
-                  Semantics(
-                    liveRegion: true,
-                    child: Text(
-                      hint.text,
-                      key: const ValueKey('hands-free-feedback'),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.titleLarge?.copyWith(
-                        color: switch (hint.kind) {
-                          HintKind.error => scheme.error,
-                          HintKind.warn => scheme.tertiary,
-                          HintKind.info => scheme.onSurfaceVariant,
-                        },
-                      ),
-                    ),
-                  ),
+                  // 提示不再是一行漂在页面上的大字：给它图标、容器与一档
+                  // 更小的字号，读起来是「一条系统提示」而不是又一块正文
+                  // （§11.26）。图标不单独承担语义：颜色 + 图标 + 文字同时变。
+                  _HandsFreeNotice(hint: hint),
                   // 三行以外的失败原因（服务端错误码、附件名清单）会被省略号
                   // 吃掉，而免手页恰恰不允许用户「凑近点看」。长错误给一个
                   // 展开入口，短错误不占位（§6.125 §11.16）。
@@ -5227,6 +5257,77 @@ ThemeData _touchTargetTheme(ThemeData theme) => theme.copyWith(
 );
 
 /// 每秒只更新等待行，避免反复构建回复正文或让读屏逐秒播报。
+/// 免手页的提示条：图标 + 文案 + 容器。
+///
+/// 提示旧版是一行裸的 `titleLarge` 彩色字：它既不像对话的一部分，也不像
+/// 表单校验，看上去是另一块与上下文无关的大字。给图标、容器和一档更小
+/// 的字号之后，它读作「一条系统提示」；语义靠图标 + 文字 + 颜色三重编码，
+/// 不只靠颜色（色觉障碍用户也能分辨）。
+class _HandsFreeNotice extends StatelessWidget {
+  const _HandsFreeNotice({required this.hint});
+
+  final Hint hint;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final (background, foreground, icon) = switch (hint.kind) {
+      HintKind.error => (
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+        Icons.error_outline,
+      ),
+      HintKind.warn => (
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
+        Icons.warning_amber_outlined,
+      ),
+      HintKind.info => (
+        scheme.surfaceContainerHighest,
+        scheme.onSurfaceVariant,
+        Icons.info_outline,
+      ),
+    };
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: SpbRadius.cardAll,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: SpbSpacing.sm,
+          vertical: SpbSpacing.xs,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(icon, size: 20, color: foreground),
+            ),
+            const SizedBox(width: SpbSpacing.xs),
+            Expanded(
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  hint.text,
+                  key: const ValueKey('hands-free-feedback'),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: foreground,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _TranscriptionWait extends StatefulWidget {
   const _TranscriptionWait({super.key, required this.onCancel});
 

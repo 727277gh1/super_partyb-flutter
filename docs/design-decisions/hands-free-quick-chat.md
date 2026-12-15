@@ -1151,3 +1151,32 @@ desktop 313 项、mobile 282 项通过；`dart analyze .`、`dart format`、
 按钮文案）、desktop 313；`dart analyze .` 与 `tools/check_*.sh` 全通过。
 
 未验证：真机上从列表进助手页的观感、未授予麦克风权限时自动开麦的提示文案。
+
+### 11.26 助手页的三块割裂 UI 收进对话（2026-12）
+
+用户反馈：顶部的**大输入框**、**大提示文本**和**加载组件**彼此割裂，看起来不像在
+跟一个助手说话。三者的共同根因是「各自独立于对话流」：
+
+| 旧形态 | 问题 | 现在 |
+|---|---|---|
+| 草稿是带边框的 `TextField`（`headlineMedium`、空草稿占 3 行） | 首屏最大的一块是个表单，不是「你的下一句」 | 右对齐的**用户气泡**（`secondaryContainer` + `SpbRadius.bubbleAll`，与对话流里的用户气泡同一套形态），`headlineSmall`、单行起、随内容长高 |
+| 提示是一行裸的 `titleLarge` 彩色字 | 既不像对话也不像校验，像另一块正文 | `_HandsFreeNotice`：图标 + 容器 + `titleMedium`，三档色调（error/warn/info）各自配 `on*Container` 前景；语义由图标 + 文字 + 颜色三重编码 |
+| 等待回复是页面底部（草稿与提示之后）的 `LinearProgressIndicator` + 「停止等待」 | 等待与它要变成的那条回复隔着一屏，看不出在等谁 | `AssistantThinking`：对话流里**助手那一侧**的卡片（三点 + 「正在想…」+ 次要动作「停止等待（不撤回消息）」） |
+
+具体判据（`_buildExchangeFlow`）：
+
+- 等待首字（无正文、无旁白音频、非回看历史）时**只摆** `AssistantThinking`，不再先摆
+  一张空回复卡片；
+- 正文开始流式到达后，`AssistantExchange` 才出现，等待行退到它下面并改说「仍在生成回复…」——
+  「停止等待」始终可达，否则流式卡住时用户没有自救入口；
+- 回看历史（`_selectedReply != null`）时等待行同样保留（那一轮仍在服务端跑）；
+- `_showExchangeFlow` 因此要包含 `_voiceReplyLoading`，否则等待时对话流根本不渲染。
+
+**不做循环动画**：三点是静态的（递减透明度）。无限动画会让 widget test 的
+`pumpAndSettle` 永不收敛（与 `_StatusMic` 的光环同一取舍）。
+
+自动化：features 2064（quick_capture 290）、mobile 282、desktop 313；`dart analyze .`、
+`dart format`、`tools/check_*.sh` 全通过。`hands_free_layout_test` 的 360×640 / 640×360、
+字号 2.0/3.0、软键盘 280 五种组合仍全部通过（触控下限 48 dp、可滚动、不溢出）。
+
+未验证：真机上的观感（气泡宽度在平板/桌面 720 宽窗下的比例、三点在深色主题下的对比度）。

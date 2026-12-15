@@ -990,11 +990,15 @@ void main() {
     await pumpFrames(tester);
     await tester.tap(find.byKey(const ValueKey('overlay-submit')));
     await pumpFrames(tester);
-    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-thinking')),
+      findsOneWidget,
+      reason: '等待反馈长在对话流里助手那一侧，而不是页面底部一条进度条',
+    );
     // 服务端不返回：看门狗到点必须收尾，免手用户没有别的自救途径。
     await tester.pump(const Duration(seconds: 91));
     await tester.pumpAndSettle();
-    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.byKey(const ValueKey('hands-free-thinking')), findsNothing);
     expect(find.textContaining('等待回复超时'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('hands-free-stop-waiting')),

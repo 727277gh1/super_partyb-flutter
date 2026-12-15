@@ -380,6 +380,121 @@ class AssistantTtsButton extends StatelessWidget {
   }
 }
 
+/// 助手「正在准备回复」：三点 + 文案 + 可选次要动作。
+///
+/// ## 为什么从页面底部的一条进度条挪到对话流里
+///
+/// 旧实现把 `LinearProgressIndicator` + 「停止等待」摆在 `_buildVoiceReplySection`
+/// （草稿、提示之后）——等待状态与它要变成的那条回复隔着一屏，用户看不出
+/// 「这是在等谁的回复」，看起来像页面另挂了一条与对话无关的进度条。
+/// 挪到助手那一侧之后，等待本身就是对话的一部分：谁在准备回答、准备到哪一步。
+///
+/// 三点是**静态**的（递减透明度），不做循环动画：无限动画会让 widget test 的
+/// `pumpAndSettle` 永不收敛（同 `_StatusMic` 的光环）。
+class AssistantThinking extends StatelessWidget {
+  const AssistantThinking({
+    super.key,
+    required this.label,
+    this.actionLabel,
+    this.actionKey,
+    this.onAction,
+  });
+
+  /// 状态文案（如「正在想…」）；同时作为读屏的 liveRegion 文本。
+  final String label;
+
+  final String? actionLabel;
+  final Key? actionKey;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: SpbRadius.cardAll,
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          SpbSpacing.md,
+          SpbSpacing.sm,
+          SpbSpacing.sm,
+          SpbSpacing.xs,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                _TypingDots(color: scheme.primary),
+                const SizedBox(width: SpbSpacing.sm),
+                Expanded(
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      label,
+                      key: const ValueKey('hands-free-thinking'),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            // 次要动作单独占一行：`停止等待（不撤回消息）` 在 360 dp +
+            // 系统字号 3.0 下与三点、文案挤在同一行会溢出（§11.14）。
+            if (onAction != null)
+              TextButton(
+                key: actionKey,
+                onPressed: onAction,
+                child: Text(actionLabel ?? ''),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 三个静态点（递减透明度）：表达「对方正在输入」而不引入循环动画。
+class _TypingDots extends StatelessWidget {
+  const _TypingDots({required this.color});
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      // 三点不携带信息（文案就在旁边），对读屏隐藏避免重复。
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final alpha in const [0.9, 0.55, 0.3])
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: color.withValues(alpha: alpha),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 一问一答：用户那句（右对齐气泡）+ 助手回复（头像 + Markdown 正文）。
 ///
 /// 用户侧用 `secondaryContainer` 气泡、助手侧不套气泡——对话流里两侧形态
