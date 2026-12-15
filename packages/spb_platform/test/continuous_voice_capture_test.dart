@@ -329,8 +329,9 @@ void main() {
     expect(uploads, hasLength(1));
   });
 
-  test('播报监听与播放共享采集，只更新音频活动且不转写，结束后原流续听', () async {
+  test('播报监听与播放共享采集：只听离线口令、不转写，结束后原流续听', () async {
     var commands = 0;
+    var ignored = 0;
     probe = (_) async {
       commands++;
       return LocalVoiceCommand.send;
@@ -343,7 +344,12 @@ void main() {
     );
     await controller.startContinuousListening();
     await controller.suspendForReply();
-    await controller.monitorDuringReply();
+    // 全程监听（§11.30）：播报期麦克风不关，但只跑口令；`send` 在本相位
+    // 不被页面接受，因此走「没命中」分支。
+    await controller.monitorDuringReply(
+      onLocalCommand: (_) => false,
+      onIgnoredUtterance: () => ignored++,
+    );
     final stream = source.stream;
     final starts = source.starts;
     final owner = Object();
@@ -357,8 +363,9 @@ void main() {
       await _flush();
       expect(controller.phase, VoiceActivationPhase.listening);
       expect(controller.transcript, isNull);
-      expect(uploads, isEmpty);
-      expect(commands, 0);
+      expect(uploads, isEmpty, reason: '外放回采不能进 ASR');
+      expect(commands, part + 1, reason: '播报期只跑本地口令');
+      expect(ignored, part + 1, reason: '未被消费的口令要交回页面提示');
       expect(
         await controller.resumeAfterReply(),
         isFalse,

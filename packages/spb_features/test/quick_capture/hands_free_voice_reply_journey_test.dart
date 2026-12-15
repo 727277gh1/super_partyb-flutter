@@ -82,10 +82,12 @@ class _Player extends MediaPlayback {
       _takenOver,
       handsFreeReply: reply,
       start: () async {
+        // 免手播报要么在专用监听里出声，要么麦克风已关；不能一边连续听写
+        // 一边外放（桌面端没有回声消除）。
         expectSync(
-          journey.voice.monitoringReply,
+          journey.voice.monitoringReply || !journey.source.active,
           isTrue,
-          reason: '免手播报必须在专用监听状态出声',
+          reason: '免手播报不能在可转写的连续听写中出声',
         );
         if (journey.source.active && !journey.voice.monitoringReply) {
           journey.source.overlap = true;
@@ -272,7 +274,7 @@ class _Journey {
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 1));
     }
-    expect(source.overlap, isFalse, reason: '发送期间关闭采集，播放仅与专用监听共享');
+    expect(source.overlap, isFalse, reason: '提交时若还在可转写的连续听写，外放的 TTS 就会被当成用户输入');
   }
 
   Widget page() => AssistantPage(
@@ -295,7 +297,9 @@ class _Journey {
           attempt,
           canEnqueue,
         }) async {
-          if (source.active) source.overlap = true;
+          // 全程监听（§11.30）：提交时麦克风可以开着，但必须已经切成只跑
+          // 离线口令的监听；仍在连续听写就等于把 TTS 采进草稿。
+          if (source.active && !voice.monitoringReply) source.overlap = true;
           enqueues++;
           return const QuickCaptureEnqueueResult(delivered: true);
         },
@@ -316,7 +320,7 @@ class _Journey {
     expect(source.active, isTrue);
   }
 
-  Future<void> send() async {
+  Future<void> send({bool monitoring = true}) async {
     await tester.tap(find.byKey(const ValueKey('overlay-submit')));
     await pump();
     expect(
@@ -326,7 +330,9 @@ class _Journey {
           'phase=${voice.phase}, source=${source.active}, draft=$draft, status=${tester.widget<Text>(find.byKey(const ValueKey("hands-free-status"))).data}',
     );
     expect(reply.runs, 1);
-    expect(source.active, isFalse);
+    if (monitoring) {
+      expect(voice.monitoringReply, isTrue, reason: '发送后麦克风不关，改成只跑离线口令的监听');
+    }
   }
 
   Future<void> respond({
@@ -453,7 +459,8 @@ void main() {
     j.reply.deliverDelta!('生成中的正文');
     await j.pump();
     expect(find.text('生成中的正文'), findsOneWidget);
-    expect(j.source.active, isFalse);
+    // 全程监听（§11.30）：等待期间麦克风不关，只跑离线口令。
+    expect(j.voice.monitoringReply, isTrue);
     j.reply.deliverText!('完整正文');
     await j.pump();
     expect(j.source.active, isTrue);
@@ -466,7 +473,7 @@ void main() {
     final j = _Journey(tester);
     await j.mount();
     await j.send();
-    expect(j.source.starts, 1);
+    expect(j.source.starts, 2, reason: '提交时就切成只听口令的监听');
     await j.respond();
     final p = j.players.single;
     expect(p.opened, ['speech_t_1.mp3']);
@@ -481,7 +488,7 @@ void main() {
     expect(j.uploads, 0, reason: '播报监听不能触发转写或发送');
     expect(j.enqueues, 1);
     expect(j.draft, isEmpty);
-    expect(find.text('正在播放回复，麦克风监听中'), findsOneWidget);
+    expect(find.text('正在播放回复，可说“跳过”或“停止”'), findsOneWidget);
     p.finish();
     await j.pump();
     expect(
@@ -534,7 +541,8 @@ void main() {
       j.reply.deliverText!('回复正文');
       await j.pump();
       if (initiallyEnabled) {
-        expect(j.source.active, isFalse);
+        // 等待期间麦克风不关：只听口令，不回填草稿（§11.30）。
+        expect(j.voice.monitoringReply, isTrue);
         await tester.tap(
           find.byKey(const ValueKey('hands-free-skip-tts-once')),
         );
@@ -598,8 +606,18 @@ void main() {
         case LocalVoiceCommand.skip:
           // 没有待重说句子，即使本地返回 skip 也要用原录音取正文。
           expect(j.draft, contains('普通话语'));
+        case LocalVoiceCommand.skipPlayback:
+        case LocalVoiceCommand.stopPlayback:
+        case LocalVoiceCommand.cancelWait:
+          // 不在回复轮次里：停止类口令不生效，仍走完整转写。
+          expect(j.draft, contains('普通话语'));
       }
-      expect(j.uploads, command == LocalVoiceCommand.skip ? 1 : 0);
+      final fallsThroughToAsr =
+          command == LocalVoiceCommand.skip ||
+          command == LocalVoiceCommand.skipPlayback ||
+          command == LocalVoiceCommand.stopPlayback ||
+          command == LocalVoiceCommand.cancelWait;
+      expect(j.uploads, fallsThroughToAsr ? 1 : 0);
       if (command == LocalVoiceCommand.replay ||
           command == LocalVoiceCommand.pause) {
         expect(j.draft, draft);
@@ -626,7 +644,7 @@ void main() {
     await j.close();
   });
 
-  for (final reason in ['用户撤销续听', '用户结束', '后台', '账号变化', '路由覆盖', '设备抢占']) {
+  for (final reason in ['用户结束', '后台', '账号变化', '路由覆盖', '设备抢占']) {
     for (final when in ['等待', '播放']) {
       testWidgets('$when 时$reason 撤销自动续听，旧完成通知不能恢复新会话', (tester) async {
         final j = _Journey(tester);
@@ -640,10 +658,6 @@ void main() {
             : null;
         final starts = j.source.starts;
         switch (reason) {
-          case '用户撤销续听':
-            await tester.tap(
-              find.byKey(const ValueKey('hands-free-revoke-continue')),
-            );
           case '用户结束':
             await tester.tap(
               find.byKey(const ValueKey('overlay-continuous-voice')),
@@ -692,31 +706,24 @@ void main() {
           );
           await j.pump();
         }
-        expect(
-          j.source.starts,
-          starts + (when == '等待' && reason == '用户撤销续听' ? 1 : 0),
-          reason: '撤销续听仍可播报，但旧完成通知不能重开听写',
-        );
+        expect(j.source.starts, starts, reason: '旧完成通知不能重开听写');
         expect(j.voice.continuousMode, isFalse);
-        if (when == '等待' && reason == '用户撤销续听') {
-          expect(j.source.active, isTrue, reason: '回复仍在播报，仅撤销播完续听');
-          expect(j.voice.monitoringReply, isTrue);
-        } else {
-          expect(j.source.active, isFalse);
-        }
+        expect(j.source.active, isFalse);
         await j.close();
       });
     }
   }
 
-  testWidgets('结束听写后手动重播遇到音频流错误，立即停播并释放监听', (tester) async {
+  testWidgets('重播遇到音频流错误，立即停播并释放监听', (tester) async {
     final j = _Journey(tester);
     await j.mount();
     await j.send();
     await j.respond();
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    j.players.last.finish();
     await j.pump();
-    expect(j.source.active, isFalse);
+    j.players.last.finish();
+    await j.pump();
+    expect(j.voice.continuousMode, isTrue, reason: '播完回到听写');
     await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
     await j.pump();
     expect(j.voice.monitoringReply, isTrue);
@@ -814,11 +821,8 @@ void main() {
     await j.close();
   });
 
-  for (final action in [
-    'hands-free-revoke-continue',
-    'overlay-continuous-voice',
-  ]) {
-    testWidgets('显式 $action 后按钮重播可出声，完成后仍保持关麦', (tester) async {
+  for (final action in ['overlay-continuous-voice']) {
+    testWidgets('显式 $action 结束听写后重播仍出声，但不再开麦', (tester) async {
       final j = _Journey(tester);
       await j.mount();
       await j.send();
@@ -829,16 +833,13 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
       await j.pump();
       expect(j.players.last.playing, isTrue);
+      expect(j.voice.monitoringReply, isFalse, reason: '用户刚让麦克风闭嘴，重播不能把它重新打开');
       j.players.last.finish();
       await j.pump();
       j.players.last.finish();
       await j.pump();
       expect(j.source.active, isFalse);
-      expect(
-        j.source.starts,
-        starts + (action == 'overlay-continuous-voice' ? 1 : 0),
-        reason: '仍在播报时复用监听，已结束后重播只开一次监听',
-      );
+      expect(j.source.starts, starts, reason: '重播全程不开麦');
       expect(j.enqueues, 1);
       await j.close();
     });
@@ -881,13 +882,111 @@ void main() {
     await j.close();
   });
 
-  for (final failure in ['下载', '播放器', '播报监听']) {
+  testWidgets('提交时开不了监听只降级成没有语音控制，不拦发送也不假装在听', (tester) async {
+    final j = _Journey(tester);
+    await j.mount();
+    // 全程监听下监听在提交时就打开：开不了只降级，不是发送失败（§11.30）。
+    j.source.failStart = true;
+    await j.send(monitoring: false);
+    expect(j.enqueues, 1);
+    expect(j.source.active, isFalse);
+    expect(
+      tester
+          .widget<IconButton>(
+            find.byKey(const ValueKey('overlay-continuous-voice')),
+          )
+          .tooltip,
+      '开始听',
+    );
+    j.source.failStart = false;
+    await j.respond();
+    expect(find.text('回复正文'), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.byKey(const ValueKey('hands-free-status'))).data,
+      '正在播放回复，麦克风未开启',
+      reason: '本轮没有命令监听：状态行必须说真话',
+    );
+    expect(j.players.single.playing, isTrue, reason: '仍然要播报');
+    j.players.single.finish();
+    await j.pump();
+    expect(j.source.active, isFalse, reason: '本轮没有语音控制，播完也不开麦');
+    expect(j.enqueues, 1);
+    await j.close();
+  });
+
+  // 全程监听（§11.30）：回复轮次里麦克风不关，只跑离线口令。
+  for (final (command, resumes) in [
+    (LocalVoiceCommand.skipPlayback, true),
+    (LocalVoiceCommand.stopPlayback, false),
+  ]) {
+    testWidgets('播报中说 ${command.name} 停掉播报（回到听=$resumes）', (tester) async {
+      final j = _Journey(tester, recognize: (_) async => command);
+      await j.mount();
+      await j.send();
+      await j.respond();
+      final player = j.players.single;
+      expect(player.playing, isTrue);
+      final stream = j.startPhrase();
+      for (var i = 0; i < 60; i++) {
+        stream.add(Uint8List(640));
+      }
+      await j.pump();
+      expect(j.uploads, 0, reason: '播报期只听口令，不上传音频');
+      expect(j.draft, isEmpty, reason: '播报期说的话不能进草稿');
+      expect(player.playing, isFalse, reason: '口令应停掉播报');
+      expect(j.voice.monitoringReply, isFalse);
+      expect(j.voice.continuousMode, resumes);
+      if (!resumes) {
+        expect(j.source.active, isFalse, reason: '「停止」同时暂停监听');
+      }
+      await j.close();
+    });
+  }
+
+  testWidgets('等待回复中说“算了”停止本地等待并继续听', (tester) async {
+    final j = _Journey(
+      tester,
+      recognize: (_) async => LocalVoiceCommand.cancelWait,
+    )..autoPlay = false;
+    await j.mount();
+    await j.send();
+    final stream = j.startPhrase();
+    for (var i = 0; i < 60; i++) {
+      stream.add(Uint8List(640));
+    }
+    await j.pump();
+    expect(j.uploads, 0);
+    expect(j.reply.runs, 1, reason: '已发出的消息不撤回');
+    expect(j.voice.continuousMode, isTrue, reason: '停止等待后接着听');
+    expect(find.textContaining('已停止本地等待'), findsOneWidget);
+    await j.close();
+  });
+
+  testWidgets('等待回复中说普通句子只回提示，不进草稿也不上传', (tester) async {
+    final j = _Journey(tester, transcript: '这句不该进草稿')..autoPlay = false;
+    await j.mount();
+    await j.send();
+    final stream = j.startPhrase();
+    for (var i = 0; i < 60; i++) {
+      stream.add(Uint8List(640));
+    }
+    await j.pump();
+    expect(j.uploads, 0, reason: '等待期不跑 ASR：否则只能等 TTS 回采进草稿');
+    expect(j.draft, isEmpty);
+    expect(
+      find.text('正在等回复，这句没有收；可以说“算了”'),
+      findsOneWidget,
+      reason: '不提示就会被当成“在排队”',
+    );
+    await j.close();
+  });
+
+  for (final failure in ['下载', '播放器']) {
     testWidgets('$failure 失败显示可执行恢复入口且不循环开麦', (tester) async {
       final j = _Journey(tester);
       await j.mount();
       await j.send();
       if (failure == '下载') j.downloadFails = true;
-      if (failure == '播报监听') j.source.failStart = true;
       await j.respond();
       if (failure == '播放器') {
         j.players.last.fail();

@@ -319,7 +319,6 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         _handsFreeManaged &&
         _handsFreeStage == _HandsFreeStage.playing &&
         (_voiceReplyAutoPlay || _voiceReplyManualPlay);
-    final canRevokeContinue = _handsFreeManaged && _handsFreeContinue;
     return Column(
       key: const ValueKey('hands-free-voice-reply'),
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -344,28 +343,19 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         // 它同时表达「准备中 / 播放中 / 可播 / 静音 / 不可用」五个状态，
         // 而一个占满宽度的「重播最近回复」大按钮只能表达「可点」一个状态，
         // 还会与固定的主按钮（发送）抢视线（§6.125 §11.16）。
-        // 针对回复本身的两个动作跟在播放器附近，不再挤进固定操作条：
-        // 它们只在播放阶段有意义，放在这里不增加草稿操作条的高度。
-        if (canSkipPlayback || canRevokeContinue)
-          Wrap(
-            spacing: SpbSpacing.md,
-            runSpacing: SpbSpacing.sm,
-            children: [
-              if (canSkipPlayback)
-                OutlinedButton.icon(
-                  key: const ValueKey('hands-free-skip-playback'),
-                  onPressed: _skipReplyPlayback,
-                  icon: const Icon(Icons.skip_next),
-                  label: const Text('跳过播放，继续听'),
-                ),
-              if (canRevokeContinue)
-                OutlinedButton.icon(
-                  key: const ValueKey('hands-free-revoke-continue'),
-                  onPressed: _revokeHandsFreeContinue,
-                  icon: const Icon(Icons.mic_off),
-                  label: const Text('播完不再听'),
-                ),
-            ],
+        // 针对回复本身的动作跟在播放器附近，不再挤进固定操作条：
+        // 它只在播放阶段有意义，放在这里不增加草稿操作条的高度。
+        // 「播完不再听」已删：全程监听下不存在「播完自动开麦」这个事件，
+        // 想让它闭嘴就说「停止」或点顶栏暂停监听（§11.30）。
+        if (canSkipPlayback)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: OutlinedButton.icon(
+              key: const ValueKey('hands-free-skip-playback'),
+              onPressed: _skipReplyPlayback,
+              icon: const Icon(Icons.skip_next),
+              label: const Text('跳过播放，继续听'),
+            ),
           ),
         const SizedBox(height: SpbSpacing.md),
         // 播报偏好放最后：设置页已有同一个开关，这里只做就地调整。
@@ -738,6 +728,9 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
           _voiceReplyHint == QuickCaptureReplyTask.executingStatus);
 
   String _handsFreeStatus(VoiceActivationController? voice) {
+    // 非提示性事件（“这句没被收”、“采集已停止”）优先于回复活动：它比
+    // “正在思考”更能解释当前状态（§11.30）。
+    if (_handsFreeNotice != null) return _handsFreeNotice!;
     if (_showReplyActivityInHeader) return _voiceReplyHint!;
     if (_handsFreeManaged) return _continuousStatus(voice);
     if (_busy) return '正在发送…';
@@ -747,7 +740,6 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     if (voice?.phase == VoiceActivationPhase.transcribing) {
       return '正在转写，请稍候再说';
     }
-    if (_handsFreeNotice != null) return _handsFreeNotice!;
     if (voice?.phase == VoiceActivationPhase.error) {
       return voice?.error ?? '语音采集失败，请重试';
     }
@@ -775,9 +767,17 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     VoiceActivationController? voice,
   ) {
     if (_handsFreeManaged) {
+      // 图标必须说真话：全程监听下回复轮次里麦克风是开的（只听口令），
+      // 不能还挂 `mic_off`（§11.30）。
+      final monitoring = voice?.monitoringReply == true;
       return switch (_handsFreeStage) {
         _HandsFreeStage.sending || _HandsFreeStage.waiting =>
-          const _HandsFreeStatusVisual(_HandsFreeTone.busy, Icons.mic_off),
+          monitoring
+              ? const _HandsFreeStatusVisual(_HandsFreeTone.busy, Icons.mic)
+              : const _HandsFreeStatusVisual(
+                  _HandsFreeTone.busy,
+                  Icons.mic_off,
+                ),
         _HandsFreeStage.playing => const _HandsFreeStatusVisual(
           _HandsFreeTone.playing,
           Icons.volume_up,

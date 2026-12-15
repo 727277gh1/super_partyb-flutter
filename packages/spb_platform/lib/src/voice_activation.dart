@@ -258,6 +258,10 @@ class VoiceActivationController extends ChangeNotifier {
   final Future<LocalVoiceCommand?> Function(Uint8List pcm)?
   recognizeLocalCommand;
   bool Function(LocalVoiceCommand)? _onLocalCommand;
+
+  /// 播报/等待期收到一段话但没命中口令。页面据此回一句提示，控制器自己
+  /// 不弹提示（只有页面知道当前是「等回复」还是「正在播报」）。
+  void Function()? _onIgnoredUtterance;
   final Future<FixedWakeDetector> Function()? openFixedWakeDetector;
   final Future<bool> Function()? loadFixedWakePreference;
   final Future<void> Function(bool)? saveFixedWakePreference;
@@ -393,10 +397,20 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   /// 免手播报前打开监听；相邻分段复用同一采集流。
-  Future<void> monitorDuringReply() async {
+  ///
+  /// 全程监听（§11.30）：播报与等待回复期间麦克风不关，但**只跑离线口令**，
+  /// 外放的 TTS 一律不进 ASR（桌面端没有回声消除）。
+  Future<void> monitorDuringReply({
+    bool Function(LocalVoiceCommand)? onLocalCommand,
+    void Function()? onIgnoredUtterance,
+  }) async {
+    if (_monitoringReply && !_disposed && _foreground) {
+      // 已在本轮播报的共享租约内时，不需要重新打开设备，只更新回调。
+      if (onLocalCommand != null) _onLocalCommand = onLocalCommand;
+      if (onIgnoredUtterance != null) _onIgnoredUtterance = onIgnoredUtterance;
+      return;
+    }
     if (_disposed || !_foreground || _manualUsers > 0) {
-      // 已在本轮播报的共享租约内时，不需要重新打开设备。
-      if (_monitoringReply && !_disposed && _foreground) return;
       throw StateError('输入设备暂不可用');
     }
     if (_monitoringReply) return;
@@ -405,13 +419,15 @@ class VoiceActivationController extends ChangeNotifier {
       throw StateError('输入会话已结束');
     }
     _monitoringReply = true;
+    if (onLocalCommand != null) _onLocalCommand = onLocalCommand;
+    _onIgnoredUtterance = onIgnoredUtterance;
     await _open(enrollment: false);
     if (!_monitoringReply ||
         _subscription == null ||
         phase != VoiceActivationPhase.listening) {
       throw StateError('无法打开播报监听');
     }
-    _diagnosticEvent('播报期间监听麦克风，仅检测音频活动');
+    _diagnosticEvent('播报期间监听麦克风，只跑离线口令');
     _notify();
   }
 
@@ -1109,8 +1125,14 @@ class VoiceActivationController extends ChangeNotifier {
           (aboveNoise ? 0.005 : 0.02) * rms;
     }
     if (_monitoringReply) {
-      // 只保留 RMS/VAD 统计；外放回采不能触发唤醒、命令或 ASR。
-      _decision = speech ? '播报监听检测到语音活动' : '播报监听等待语音活动';
+      // 播报/等待期只认离线口令：缓冲与收句复用连续听写那套 VAD，但不能
+      // 触发唤醒、ASR 或草稿追加（桌面端没有回声消除，外放的 TTS 会回来）。
+      if (phase == VoiceActivationPhase.recording) {
+        _frames++;
+        _recordFrame(raw, speech);
+        return;
+      }
+      _continuousListeningFrame(raw, speech);
       return;
     }
     _frames++;
@@ -1470,7 +1492,7 @@ class VoiceActivationController extends ChangeNotifier {
     _captureElapsed = Duration.zero;
     phase = VoiceActivationPhase.listening;
     error = null;
-    _diagnosticEvent('回到连续听写');
+    _diagnosticEvent(_monitoringReply ? '继续播报监听' : '回到连续听写');
     _notify();
   }
 
@@ -1559,6 +1581,10 @@ class VoiceActivationController extends ChangeNotifier {
       );
       return;
     }
+    if (_monitoringReply) {
+      await _finishReplyCommand();
+      return;
+    }
     var pcm = _command.takeBytes();
     // 保留 200 ms 尾部上下文，移除长静音/非语音尾巴，减少 ASR 杂字并让短口令
     // 尽量留在本地识别的 3 秒预算内。_silence 是连续末尾非语音帧数。
@@ -1577,6 +1603,49 @@ class VoiceActivationController extends ChangeNotifier {
     _pending = [];
     _retryAudio = _wav(pcm);
     await retryTranscription();
+  }
+
+  /// 播报/等待期收句：只跑离线口令，失败也绝不交给 ASR。
+  ///
+  /// 超过三秒的录音直接当「没在说口令」丢掉：这种长度不是口令，而把它送去
+  /// 转写就会把外放的 TTS 当成用户输入（桌面端没有回声消除）。
+  Future<void> _finishReplyCommand() async {
+    var pcm = _command.takeBytes();
+    const tailContextFrames = 10;
+    const frameBytes = WakeWordMfcc.frameSamples * 2;
+    final trimFrames = _silence > tailContextFrames
+        ? _silence - tailContextFrames
+        : 0;
+    if (trimFrames > 0) {
+      pcm = Uint8List.sublistView(pcm, 0, pcm.length - trimFrames * frameBytes);
+    }
+    pcm = trimSpeechPcm16(pcm);
+    _preRoll.clear();
+    _pending = [];
+    _retryAudio = null;
+    final epoch = _epoch;
+    const maxCommandPcmBytes = 3 * WakeWordMfcc.sampleRate * 2;
+    final recognize = recognizeLocalCommand;
+    LocalVoiceCommand? command;
+    if (recognize != null &&
+        pcm.isNotEmpty &&
+        pcm.length <= maxCommandPcmBytes) {
+      try {
+        command = await recognize(pcm)
+            .timeout(const Duration(milliseconds: 650));
+      } catch (_) {
+        // 本地模型不可用时宁可当没听懂，也不能回退到 ASR。
+        command = null;
+      }
+    }
+    if (_disposed || epoch != _epoch || !_monitoringReply) return;
+    final consume = _onLocalCommand;
+    if (command == null || consume == null || !consume(command)) {
+      _onIgnoredUtterance?.call();
+      if (_disposed || epoch != _epoch || !_monitoringReply) return;
+    }
+    _resumeContinuousCapture();
+    _diagnosticEvent('播报监听继续等待口令');
   }
 
   Future<void> retryTranscription() async {
@@ -1729,7 +1798,7 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   void _returnToListening([String? message]) {
-    if (_continuous) {
+    if (_continuous || _monitoringReply) {
       // 没拿到结果（无语音/太短/取消）：同一条流继续听，关麦由会话控制。
       _command = BytesBuilder(copy: false);
       _retryAudio = null;
@@ -1769,8 +1838,9 @@ class VoiceActivationController extends ChangeNotifier {
 
   Future<void> pauseForManualRecording({bool forHandsFreeReply = false}) async {
     if (_disposed) return;
-    if (forHandsFreeReply && _monitoringReply && _replySuspended) {
-      // 只有本页免手播报共享监听；普通媒体和手动录音仍独占设备。
+    if (forHandsFreeReply && (_monitoringReply || _replySuspended)) {
+      // 本页免手播报共享监听；监听没开起来（降级成只播不采）时同样只借租约，
+      // 不能把「自己的播报」当成外来占用而把本轮回复停掉（§11.30）。
       _manualUsers++;
       return;
     }
@@ -1781,6 +1851,7 @@ class VoiceActivationController extends ChangeNotifier {
       _monitoringReply = false;
       _replySuspended = false;
       _onLocalCommand = null;
+      _onIgnoredUtterance = null;
       _leaseLossReason = '录音或媒体播放占用麦克风，连续听写已结束';
       leaseLossRevision++;
       _continuous = false;
@@ -1856,6 +1927,7 @@ class VoiceActivationController extends ChangeNotifier {
   Future<void> _stopCapture({bool forReply = false}) async {
     speakerNotice = null;
     _onLocalCommand = null;
+    _onIgnoredUtterance = null;
     _monitoringReply = false;
     _replySuspended = forReply;
     _epoch++;
@@ -1885,7 +1957,10 @@ class VoiceActivationController extends ChangeNotifier {
 
   Future<void> _fail(String message) async {
     // 这里只接受本文件固定的提示，不接收原生错误或用户内容。
-    if (_monitoringReply) {
+    // 只有**已经在收音频**的监听丢了才算「采集租约丢失」；首次打开就失败由
+    // 调用方在 await 上直接处理，否则页面会把「自己开不出麦」误判成
+    // 「别人抢了麦」，连整轮回复一起停掉（§11.30）。
+    if (_monitoringReply && _subscription != null) {
       _leaseLossReason = message;
       leaseLossRevision++;
     }

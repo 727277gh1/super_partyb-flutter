@@ -1874,6 +1874,59 @@ void main() {
     expect(saved, isTrue);
   });
 
+  testWidgets('在听时提交：等回复期间不关麦，只跑口令', (tester) async {
+    createVoice();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        store: SubmissionAttemptStore(requestIdFactory: () => 'always-on'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    expect(voice.monitoringReply, isFalse);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    // 全程监听（§11.30）：提交不关麦，而是切成只跑离线口令的监听。
+    expect(voice.monitoringReply, isTrue);
+    expect(voice.continuousMode, isFalse, reason: '不是在听写，只在听口令');
+    expect(find.text('正在等回复，可说“算了”'), findsOneWidget);
+    expect(statusIcon(tester), Icons.mic, reason: '麦克风开着就不能挂 mic_off');
+  });
+
+  testWidgets('提交前已结束听写：本轮不替用户开麦', (tester) async {
+    createVoice();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        store: SubmissionAttemptStore(requestIdFactory: () => 'no-mic'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    // 用户主动结束听写后再发送：不能把刚结束的会话重新拉起来。
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(voice.monitoringReply, isFalse);
+    expect(find.text('等待回复，麦克风已暂停'), findsOneWidget);
+  });
+
   testWidgets('状态图标与色调随真实相位，错误不当正常态画', (tester) async {
     createVoice();
     final reply = _FakeVoiceReply(
@@ -1886,13 +1939,12 @@ void main() {
     await tester.pumpWidget(
       build(
         initialText: '问题',
-        autoStartVoice: false,
         store: SubmissionAttemptStore(requestIdFactory: () => 'icon'),
         replyFactory: () => reply,
       ),
     );
     await pumpFrames(tester);
-    expect(statusIcon(tester), Icons.mic_none);
+    expect(statusIcon(tester), Icons.mic, reason: '进页就在听');
     voice
       ..phase = VoiceActivationPhase.error
       ..error = '麦克风被其他应用占用';
@@ -1915,8 +1967,12 @@ void main() {
       ..error = null;
     voice.notifyListeners();
     await pumpFrames(tester);
+    // 用户主动结束听写：提交也不能把刚关的麦克风重新打开。
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await pumpFrames(tester);
     await tester.tap(find.byKey(const ValueKey('overlay-submit')));
     await pumpFrames(tester);
+    expect(voice.monitoringReply, isFalse);
     expect(find.text('等待回复，麦克风已暂停'), findsOneWidget);
     expect(statusIcon(tester), Icons.mic_off, reason: '麦克风已暂停就不能挂声波图标');
     for (final phase in [

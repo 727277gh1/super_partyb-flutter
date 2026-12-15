@@ -5,7 +5,26 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 
 import 'local_command_model.dart';
 
-enum LocalVoiceCommand { replay, skip, pause, send }
+/// 本地（离线）口令闭集。
+///
+/// 哪些口令在哪个相位有效由页面决定（`_consumeLocalCommand`）：听写中认
+/// `send/skip/pause/replay`，播报与等待回复期间只认后三条停止类口令，
+/// 其余一律丢弃（§11.30）。
+enum LocalVoiceCommand {
+  replay,
+  skip,
+  pause,
+  send,
+
+  /// 「跳过」：跳过剩余播报，回到听。
+  skipPlayback,
+
+  /// 「停止」：停止播报并暂停监听。
+  stopPlayback,
+
+  /// 「算了」：停止等待回复（不撤回已发出的消息）。
+  cancelWait,
+}
 
 /// 仅接受整句的音节序列。开放解码保留前后词，避免把「不要暂停听写」
 /// 或「他说跳过这句」里的关键词当成命令。发送还需页面复核本轮草稿和语音发送资格。
@@ -83,6 +102,12 @@ class LocalVoiceCommandRecognizer {
       'ch ong b o h ui f u' => LocalVoiceCommand.replay,
       't iao g uo zh e j u' => LocalVoiceCommand.skip,
       'z an t ing t ing x ie' => LocalVoiceCommand.pause,
+      // 播报/等待期三条：必须与上面四条整句区隔，不能互为前缀。
+      't iao g uo' => LocalVoiceCommand.skipPlayback,
+      't ing zh i' => LocalVoiceCommand.stopPlayback,
+      's uan l e' => LocalVoiceCommand.cancelWait,
+      // 「算了吧」比「算了」更常说，两者都收。
+      's uan l e b a' => LocalVoiceCommand.cancelWait,
       _ => null,
     };
   }
