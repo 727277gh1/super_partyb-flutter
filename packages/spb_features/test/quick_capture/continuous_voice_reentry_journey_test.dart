@@ -301,22 +301,34 @@ void main() {
     addTearDown(voice.dispose);
   }
 
-  Widget build({String initialText = '', bool handsFree = false}) =>
-      MaterialApp(
-        home: OverlayQuickCapturePage(
-          handsFree: handsFree,
-          submit: submit.call,
-          dragDrop: _NoDrop(),
-          voiceActivation: voice,
-          voiceDecide: decisions.decide,
-          voiceEdit: edits.edit,
-          submissionStore: store,
-          submissionAccountId: () => 'user-a',
-          submissionActive: () => true,
-          voiceSendSettings: const VoiceSendSettings(enabled: true),
-          initialText: initialText,
-        ),
-      );
+  Widget build({String initialText = '', bool handsFree = false}) {
+    final home = handsFree
+        ? AssistantPage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            voiceActivation: voice,
+            voiceDecide: decisions.decide,
+            voiceEdit: edits.edit,
+            submissionStore: store,
+            submissionAccountId: () => 'user-a',
+            submissionActive: () => true,
+            voiceSendSettings: const VoiceSendSettings(enabled: true),
+            initialText: initialText,
+          )
+        : OverlayQuickCapturePage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            voiceActivation: voice,
+            voiceDecide: decisions.decide,
+            voiceEdit: edits.edit,
+            submissionStore: store,
+            submissionAccountId: () => 'user-a',
+            submissionActive: () => true,
+            voiceSendSettings: const VoiceSendSettings(enabled: true),
+            initialText: initialText,
+          );
+    return MaterialApp(home: home);
+  }
 
   void feed(List<Uint8List> frames) {
     for (final frame in frames) {

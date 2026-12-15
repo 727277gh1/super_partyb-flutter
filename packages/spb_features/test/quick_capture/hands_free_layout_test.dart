@@ -158,8 +158,7 @@ class _Layout {
               .copyWith(textScaler: TextScaler.linear(scale)),
           child: child!,
         ),
-        home: OverlayQuickCapturePage(
-          handsFree: true,
+        home: AssistantPage(
           autoStartVoice: true,
           initialText: List.filled(24, '大字草稿：需要保留并手动编辑的内容。').join('\n'),
           voiceActivation: voice,

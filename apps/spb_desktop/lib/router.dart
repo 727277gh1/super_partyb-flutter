@@ -3504,6 +3504,125 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
         : null;
 
     final foreground = ref.watch(appForegroundProvider);
+    if (handsFree) {
+      return AssistantPage(
+        fillController: fill,
+        fillMode: host?.quickCaptureFillMode,
+        onOpenHandsFree: handsFree
+            ? null
+            : () {
+                _exitOverlayWindow(ref, showMainWindow: true);
+                if (context.canPop()) {
+                  context.pushReplacement(SpbRoutes.handsFree);
+                } else {
+                  context.go(SpbRoutes.handsFree);
+                }
+              },
+        voiceActivation: ref.watch(voiceActivationProvider),
+        handsFreeWakeIntent: handsFree
+            ? ref.watch(handsFreeWakeIntentProvider)
+            : null,
+        // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
+        voiceDecide: ref.watch(voiceDecisionApiProvider).decide,
+        voiceEdit: ref.watch(voiceDraftEditApiProvider).edit,
+        // 可取消注入：离页/停止/切账号/手改草稿时真正中止在途请求。
+        voiceDecideCancellable: cancellableVoiceDecide(
+          ref.watch(voiceDecisionApiProvider),
+        ),
+        voiceEditCancellable: cancellableVoiceDraftEdit(
+          ref.watch(voiceDraftEditApiProvider),
+        ),
+        // 桌面端是**单窗口**：`showWindow(settings)` 会把当前路由换成 `/settings`
+        // 并还原窗口形态，悬浮窗里的草稿随之消失（即 `settingsDiscardsDraft`
+        // 保持默认的 true，页面会先弹确认框）。
+        onOpenSettings: () async {
+          await ref
+              .read(desktopCapabilitiesProvider)
+              .showWindow(WindowRole.settings);
+        },
+        submit:
+            ({
+              required input,
+              required attachments,
+              onUploadProgress,
+              attempt,
+              canEnqueue,
+            }) => useCase.submit(
+              input: input,
+              attachments: attachments,
+              onUploadProgress: onUploadProgress,
+              attempt: attempt,
+              canEnqueue: canEnqueue,
+            ),
+        submissionStore: ref.watch(submissionAttemptStoreProvider),
+        submissionAccountId: () => ref.read(currentUserIdProvider).value ?? '',
+        submissionActive: () => foreground.isForeground,
+        voiceSendSettings: ref.watch(voiceSendSettingsProvider),
+        handsFreeTtsEnabled:
+            ref
+                .watch(voiceSendPreferencesProvider)
+                .value
+                ?.handsFreeTtsEnabled ??
+            false,
+        onHandsFreeTtsChanged: (enabled) => ref
+            .read(voiceSendPreferencesProvider.notifier)
+            .setHandsFreeTtsEnabled(enabled),
+        // 免手页始终观察已受理请求的正文；开启播报时随提交请求启用目标群 TTS。
+        createVoiceReply: !handsFree || userId == null || userId.isEmpty
+            ? null
+            : () {
+                final stream = ref.read(chatStreamControllerProvider(userId));
+                return QuickCaptureVoiceReply(
+                  api: ref.read(chatApiProvider),
+                  userId: userId,
+                  frames: ref.read(sseClientProvider).frames,
+                  ensureConnected: stream.ensureConnected,
+                );
+              },
+        loadVoiceReplyMedia: (file, cache) => loadAgentMediaFromUfs(
+          ufs: ref.read(ufsApiProvider),
+          file: file,
+          cache: cache,
+        ),
+        createVoiceReplyPlayer: ref.watch(mediaPlaybackFactoryProvider),
+        screenAwake: ref.watch(screenAwakeProvider),
+        // 助手页标题里的 agent 名：服务端 group 列表不带名字，名称表在装配层。
+        // 只在轮次绑定后才有 agent_id，未知名时页面显示中性的「助手」。
+        agentNameOf: agentNames == null ? null : (id) => agentNames[id],
+        autoStartVoice: handsFree,
+        dragDrop: ref.watch(dragDropCapabilityProvider),
+        // 内容高度上报 → 把窗口高度贴合内容（否则固定高度会留一大片空白，
+        // 见 `OverlayQuickCapturePage.onContentHeight` 的说明）。
+        // 免手页是一般整屏路由，不把主窗口缩成悬浮形态。
+        onContentHeight: handsFree
+            ? null
+            : (height) => _fitOverlayWindow(ref, height),
+        // 桌面端有真键盘（`Alt+Space` 唤起就是为了「打字即发」），故显示
+        // 「Enter 提交 · Shift+Enter 换行 · Esc 清空」；移动端不传，见该参数的说明。
+        showKeyboardHints: !handsFree,
+        onClose: () {
+          // ## 为什么这里直接调能力接口，而不是经 DesktopIntegration
+          //
+          // 悬浮模式把窗口改成了 720 宽的小置顶窗（见 `OverlayWindowController`）。
+          // 这条路径（Esc 清空后关窗 / 提交成功）**不经过** `showWindow`，故不会
+          // 被 DesktopIntegration 自动还原——不还原的话窗口会一直保持悬浮尺寸
+          // 置顶，用户回到主界面后窗口再也放不大。
+          //
+          // 走能力接口而非 DesktopIntegration 的原因：后者由 `app.dart` 创建，
+          // 而本文件被 `app.dart` import——互相引用会形成 import 环。能力接口
+          // 本就通过 Provider 可达，且 `isOverlayModeActive` 是唯一真相，
+          // 重复调用安全（未进入时是空操作）。
+          _exitOverlayWindow(ref);
+          if (context.mounted) {
+            if (context.canPop()) {
+              context.pop();
+            } else {
+              context.go(SpbRoutes.workOverview);
+            }
+          }
+        },
+      );
+    }
     return OverlayQuickCapturePage(
       fillController: fill,
       fillMode: host?.quickCaptureFillMode,
@@ -3585,7 +3704,6 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       // 助手页标题里的 agent 名：服务端 group 列表不带名字，名称表在装配层。
       // 只在轮次绑定后才有 agent_id，未知名时页面显示中性的「助手」。
       agentNameOf: agentNames == null ? null : (id) => agentNames[id],
-      handsFree: handsFree,
       autoStartVoice: handsFree,
       dragDrop: ref.watch(dragDropCapabilityProvider),
       // 内容高度上报 → 把窗口高度贴合内容（否则固定高度会留一大片空白，

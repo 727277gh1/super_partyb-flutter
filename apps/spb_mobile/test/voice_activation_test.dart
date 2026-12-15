@@ -158,7 +158,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('overlay-discard-confirm')));
     await tester.pumpAndSettle();
-    expect(find.byType(OverlayQuickCapturePage), findsNothing);
+    expect(find.byType(AssistantPage), findsNothing);
     // 音频设备的串行队列还需要实际异步任务完成。
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
@@ -179,7 +179,7 @@ void main() {
       harness.router.routerDelegate.currentConfiguration.last.matchedLocation,
       SpbRoutes.handsFree,
     );
-    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(find.byType(AssistantPage), findsOneWidget);
     expect(find.textContaining('正在听'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -222,7 +222,7 @@ void main() {
           .controller,
       same(controller),
     );
-    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(find.byType(AssistantPage), findsOneWidget);
     expect(audio.starts, starts);
     expect(voice.continuousMode, isFalse);
     expect(

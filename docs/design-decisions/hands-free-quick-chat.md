@@ -1231,3 +1231,48 @@ desktop 313 项、mobile 282 项通过；`dart analyze .`、`dart format`、
 
 未验证：真机上顶栏图标开关的可辨性（深色主题下 `filledTonal` 与状态图标的层级差）、
 滚下去后想开麦的路径是否顺手。
+
+### 11.28 助手页从快速输入窗里拆出来（`AssistantPage`）
+
+前两轮（§11.26 / §11.27）都在同一个 5600 行、72 个字段的
+`_OverlayQuickCapturePageState` 上改，每次都要顺带跑另一页的用例。根因是
+**助手页一直是快速输入窗的一个 mode**：`OverlayQuickCapturePage(handsFree: true)`，
+同一个 State 同时服务 `/overlay`（带附件的紧凑输入窗）与 `/hands-free`（一问一答 +
+播报 + 采集），50 处 `widget.handsFree` 分支散落在逻辑与布局里，两页的控件也互相漏
+（助手页挂着附件门控，快速输入窗挂着播报状态）。
+
+拆法（一个 Dart library、三个文件）：
+
+| 文件 | 内容 |
+|---|---|
+| `quick_capture_pages.dart` | library 本体：imports + `part` + `QuickCaptureHost`（宿主契约）+ `_QuickCaptureCore<T>`（共用状态机，`extends State<T> with WidgetsBindingObserver`）+ 共用类型 |
+| `overlay_quick_capture_page.dart` | `OverlayQuickCapturePage` + `_OverlayQuickCapturePageState`（`_buildCard` / 附件 chip / 状态行 / 底部条 / `_ContentHeightReporter`）+ `_PendingAttachment` 等 |
+| `assistant_page.dart` | `AssistantPage` + `_AssistantPageState`（`_buildHandsFreeCard` / 对话流 / 回复区 / 播报 / `_HandsFreeNotice` / `_TranscriptionWait`） |
+| `assistant_view.dart` | 不变（纯展示组件） |
+
+判据与取舍：
+
+- **状态机不复制**：提交管线、连续听写会话、语音决策与重输门控、回复流与 TTS 播放、
+  半双工续听是同一套行为。复制两份之后同一个发送门控迟早漂移成两套（§11.16 的教训），
+  故共用部分仍只有一份。
+- **`handsFree` 从「构造参数」降级为「状态里的只读 getter」**：两页各自 `=> true` /
+  `=> false`。路由不再传模式，也不再可能构造出「快速输入窗的免手模式」。
+- **为什么用 `part` 而不是各自独立 library**：共用状态机里 190 个成员都是私有（`_` 前缀），
+  Dart 的私有是 library 级。拆成独立 library 就得把整批成员改成公开或全量转发，
+  与「拆页」的目的（可读、可维护）相反。代价是三个文件共享私有命名空间——
+  这正是 `part` 的用途（同库多文件），也让后续继续搬成员时不必先改可见性。
+- **`_buildContent` 是两页各自的抽象点**：外壳（Scaffold + 贴合高度/全屏）形状相同，
+  但卡片不同（`_buildCard` vs `_buildHandsFreeCard`）。`build`（PopScope + Esc + 拖拽区）
+  留在 core，因为它与页面形态无关。
+
+**还没拆干净的部分**（下一步）：附件、生成并填入、窗口贴合高度、键盘快捷键提示这些
+只属于快速输入窗的成员仍住在 `_QuickCaptureCore`（被 `_attachments`、`_fillBusy` 等
+共用字段牵着），所以两页的构造参数表仍相同。挪走它们要连带改提交与门控的取值路径。
+
+自动化：features 2064（quick_capture 290）、mobile 282、desktop 313；`dart analyze .`、
+`dart format`、`tools/check_*.sh` 全通过。测试改动：`OverlayQuickCapturePage(handsFree: true)`
+→ `AssistantPage(...)`（5 个文件），路由断言 `find.byType(OverlayQuickCapturePage)`
+→ `AssistantPage`（4 处，均指向 `/hands-free` 路由）。
+
+未验证：真机两页行为不变（本轮是纯结构重构，无行为改动）；`part` 之后编辑器里
+跨文件跳转是否仍然顺手。

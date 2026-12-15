@@ -3601,6 +3601,100 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
     }
 
     final foreground = ref.watch(appForegroundProvider);
+    if (handsFree) {
+      return AssistantPage(
+        voiceActivation: ref.watch(voiceActivationProvider),
+        // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
+        voiceDecide: ref.watch(voiceDecisionApiProvider).decide,
+        voiceEdit: ref.watch(voiceDraftEditApiProvider).edit,
+        // 可取消注入：离页/停止/切账号/手改草稿时真正中止在途请求。
+        voiceDecideCancellable: cancellableVoiceDecide(
+          ref.watch(voiceDecisionApiProvider),
+        ),
+        voiceEditCancellable: cancellableVoiceDraftEdit(
+          ref.watch(voiceDraftEditApiProvider),
+        ),
+        // 移动端用 `push` 压一层设置页，本页（连同草稿）仍在栈上，
+        // 故声明「打开设置不会弄丢草稿」，不弹无意义的丢弃确认框。
+        settingsDiscardsDraft: false,
+        // 快捷入口（长按图标 / 桌面小组件）投来的「录一条语音命令」意图：
+        // 由本页开麦并负责整个命令模式，见 `VoiceCommandIntent` 的说明。
+        commandIntent: ref.watch(voiceCommandIntentProvider),
+        handsFreeWakeIntent: handsFree
+            ? ref.watch(handsFreeWakeIntentProvider)
+            : null,
+        onOpenSettings: () async {
+          if (!context.mounted) return;
+          // `push` 的 Future 在设置页 pop 时才完成，等它会把命令模式挂到用户返回为止。
+          unawaited(context.push(SpbRoutes.settings));
+        },
+        onOpenHandsFree: handsFree || external != null
+            ? null
+            : () {
+                if (context.canPop()) {
+                  context.pushReplacement(SpbRoutes.handsFree);
+                } else {
+                  context.go(SpbRoutes.handsFree);
+                }
+              },
+        initialText: capture?.text ?? '',
+        initialFiles: capture?.files ?? const [],
+        initialError: capture?.error,
+        submit:
+            ({
+              required input,
+              required attachments,
+              onUploadProgress,
+              attempt,
+              canEnqueue,
+            }) => useCase.submit(
+              input: input,
+              attachments: attachments,
+              onUploadProgress: onUploadProgress,
+              attempt: attempt,
+              canEnqueue: canEnqueue,
+              requireAllAttachments: external != null,
+            ),
+        submissionStore: ref.watch(submissionAttemptStoreProvider),
+        submissionAccountId: () => ref.read(currentUserIdProvider).value ?? '',
+        submissionActive: () => foreground.isForeground,
+        voiceSendSettings: ref.watch(voiceSendSettingsProvider),
+        handsFreeTtsEnabled:
+            ref
+                .watch(voiceSendPreferencesProvider)
+                .value
+                ?.handsFreeTtsEnabled ??
+            false,
+        onHandsFreeTtsChanged: (enabled) => ref
+            .read(voiceSendPreferencesProvider.notifier)
+            .setHandsFreeTtsEnabled(enabled),
+        // 免手页始终观察已受理请求的正文；开启播报时随提交请求启用目标群 TTS。
+        createVoiceReply: !handsFree || userId == null || userId.isEmpty
+            ? null
+            : () {
+                final stream = ref.read(chatStreamControllerProvider(userId));
+                return QuickCaptureVoiceReply(
+                  api: ref.read(chatApiProvider),
+                  userId: userId,
+                  frames: ref.read(sseClientProvider).frames,
+                  ensureConnected: stream.ensureConnected,
+                );
+              },
+        loadVoiceReplyMedia: (file, cache) => loadAgentMediaFromUfs(
+          ufs: ref.read(ufsApiProvider),
+          file: file,
+          cache: cache,
+        ),
+        createVoiceReplyPlayer: ref.watch(mediaPlaybackFactoryProvider),
+        screenAwake: ref.watch(screenAwakeProvider),
+        // 助手页标题里的 agent 名：服务端 group 列表不带名字，名称表在装配层。
+        // 只在轮次绑定后才有 agent_id，未知名时页面显示中性的「助手」。
+        agentNameOf: agentNames == null ? null : (id) => agentNames[id],
+        autoStartVoice: handsFree,
+        dragDrop: ref.watch(dragDropCapabilityProvider),
+        onClose: close,
+      );
+    }
     return OverlayQuickCapturePage(
       voiceActivation: ref.watch(voiceActivationProvider),
       // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
@@ -3686,7 +3780,6 @@ class _OverlayQuickCapturePage extends ConsumerWidget {
       // 助手页标题里的 agent 名：服务端 group 列表不带名字，名称表在装配层。
       // 只在轮次绑定后才有 agent_id，未知名时页面显示中性的「助手」。
       agentNameOf: agentNames == null ? null : (id) => agentNames[id],
-      handsFree: handsFree,
       autoStartVoice: handsFree,
       dragDrop: ref.watch(dragDropCapabilityProvider),
       onClose: close,

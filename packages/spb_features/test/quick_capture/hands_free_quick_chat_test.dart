@@ -315,29 +315,50 @@ void main() {
     String Function()? account,
     HandsFreeWakeIntent? wakeIntent,
     VoiceDraftEdit? voiceEdit,
-  }) => MaterialApp(
-    home: OverlayQuickCapturePage(
-      submit: submit.call,
-      dragDrop: _NoDrop(),
-      voiceActivation: voice,
-      voiceDecide: decide.call,
-      voiceEdit: voiceEdit,
-      handsFreeWakeIntent: wakeIntent,
-      initialText: initialText,
-      handsFree: handsFree,
-      autoStartVoice: autoStartVoice,
-      submissionStore: store,
-      submissionAccountId: account ?? () => 'u',
-      handsFreeTtsEnabled: ttsEnabled,
-      voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
-      onHandsFreeTtsChanged: onTtsChanged,
-      createVoiceReply: replyFactory,
-      screenAwake: screenAwake,
-      loadVoiceReplyMedia: loadMedia,
-      createVoiceReplyPlayer: createPlayer,
-      onClose: onClose,
-    ),
-  );
+  }) {
+    final home = handsFree
+        ? AssistantPage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            voiceActivation: voice,
+            voiceDecide: decide.call,
+            voiceEdit: voiceEdit,
+            handsFreeWakeIntent: wakeIntent,
+            initialText: initialText,
+            autoStartVoice: autoStartVoice,
+            submissionStore: store,
+            submissionAccountId: account ?? () => 'u',
+            handsFreeTtsEnabled: ttsEnabled,
+            voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
+            onHandsFreeTtsChanged: onTtsChanged,
+            createVoiceReply: replyFactory,
+            screenAwake: screenAwake,
+            loadVoiceReplyMedia: loadMedia,
+            createVoiceReplyPlayer: createPlayer,
+            onClose: onClose,
+          )
+        : OverlayQuickCapturePage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            voiceActivation: voice,
+            voiceDecide: decide.call,
+            voiceEdit: voiceEdit,
+            handsFreeWakeIntent: wakeIntent,
+            initialText: initialText,
+            autoStartVoice: autoStartVoice,
+            submissionStore: store,
+            submissionAccountId: account ?? () => 'u',
+            handsFreeTtsEnabled: ttsEnabled,
+            voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
+            onHandsFreeTtsChanged: onTtsChanged,
+            createVoiceReply: replyFactory,
+            screenAwake: screenAwake,
+            loadVoiceReplyMedia: loadMedia,
+            createVoiceReplyPlayer: createPlayer,
+            onClose: onClose,
+          );
+    return MaterialApp(home: home);
+  }
 
   Future<void> speak(WidgetTester tester, String text) async {
     voice
@@ -416,7 +437,7 @@ void main() {
         expect(decide.calls, 1);
         expect(wake.pending, isFalse);
         expect(source.starts, starts);
-        expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+        expect(find.byType(AssistantPage), findsOneWidget);
         expect(
           tester
               .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
@@ -1058,9 +1079,7 @@ void main() {
   Future<NavigatorState?> losePage(WidgetTester tester, String how) async {
     NavigatorState? navigator;
     if (how == '覆盖') {
-      navigator = Navigator.of(
-        tester.element(find.byType(OverlayQuickCapturePage)),
-      );
+      navigator = Navigator.of(tester.element(find.byType(AssistantPage)));
       unawaited(
         navigator.push<void>(
           MaterialPageRoute(builder: (_) => const Scaffold(body: Text('其他页面'))),

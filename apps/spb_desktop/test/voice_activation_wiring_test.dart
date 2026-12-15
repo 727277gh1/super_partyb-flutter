@@ -358,7 +358,7 @@ void main() {
           .controller,
       same(controller),
     );
-    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(find.byType(AssistantPage), findsOneWidget);
     expect(audio.starts, starts);
     expect(voice.continuousMode, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());

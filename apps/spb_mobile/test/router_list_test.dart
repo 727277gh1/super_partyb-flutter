@@ -301,7 +301,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(h.router.state.uri.path, SpbRoutes.handsFree);
-    expect(find.byType(OverlayQuickCapturePage), findsOneWidget);
+    expect(find.byType(AssistantPage), findsOneWidget);
     // 助手页的顶栏（身份 + 状态 + 关闭），而不是快速输入窗的悬浮形态。
     expect(find.byKey(const ValueKey('hands-free-close')), findsOneWidget);
     expect(find.byKey(const ValueKey('overlay-open-hands-free')), findsNothing);

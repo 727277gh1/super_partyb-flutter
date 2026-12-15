@@ -100,4 +100,5 @@
 - [x] 列表页入口改为「个人助手」并直达 `/hands-free`（[§11.25](design-decisions/hands-free-quick-chat.md)）：`≡` 菜单/宽屏图标与工作概览按钮文案改名，两端 router 从 `/overlay` 改指助手页；`/overlay` 与 `Alt+Space`、托盘、系统分享仍保留。真机观感与未授权麦克风提示待验收
 - [x] 助手页三块割裂 UI 收进对话（[§11.26](design-decisions/hands-free-quick-chat.md)）：草稿改为用户气泡、提示改为带图标的提示条、等待回复改为助手侧的「正在想…」卡片（原底部进度条移除）。真机观感待验收
 - [x] 助手页按钮收口（[§11.27](design-decisions/hands-free-quick-chat.md)）：固定条只剩「发送」，采集开关上移顶栏、「暂停/继续」贴草稿、「跳过这句，继续听」跟住门控提示；22 条状态文案不再念按钮名。真机可辨性待验收
+- [x] 助手页从快速输入窗拆出（[§11.28](design-decisions/hands-free-quick-chat.md)）：`AssistantPage` 独立成页，`handsFree` 从构造参数降级为状态 getter，共用状态机收进 `_QuickCaptureCore`；附件/填充/贴合高度仍留在 core，留作下一步
 - [ ] iOS 出包（需 Apple Developer 账号 $99/年 + 签名证书，无法 ad-hoc 凑合）

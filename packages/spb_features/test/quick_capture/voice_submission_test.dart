@@ -109,18 +109,28 @@ void main() {
     String Function()? account,
     bool handsFree = false,
     List<DroppedFile> initialFiles = const [],
-  }) => MaterialApp(
-    home: OverlayQuickCapturePage(
-      submit: submit.call,
-      dragDrop: _NoDrop(),
-      initialText: initialText,
-      handsFree: handsFree,
-      initialFiles: initialFiles,
-      submissionStore: store,
-      submissionAccountId: account ?? () => 'user-a',
-      submissionActive: () => true,
-    ),
-  );
+  }) {
+    final home = handsFree
+        ? AssistantPage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            initialText: initialText,
+            initialFiles: initialFiles,
+            submissionStore: store,
+            submissionAccountId: account ?? () => 'user-a',
+            submissionActive: () => true,
+          )
+        : OverlayQuickCapturePage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            initialText: initialText,
+            initialFiles: initialFiles,
+            submissionStore: store,
+            submissionAccountId: account ?? () => 'user-a',
+            submissionActive: () => true,
+          );
+    return MaterialApp(home: home);
+  }
 
   testWidgets('Enter/双击只认领一次，成功清空对应版本', (tester) async {
     final submit = _FakeSubmit()..gate = Completer<void>();

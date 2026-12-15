@@ -212,11 +212,10 @@ void main() {
   }) => MaterialApp(
     home: MediaQuery(
       data: const MediaQueryData(disableAnimations: true),
-      child: OverlayQuickCapturePage(
+      child: AssistantPage(
         submit: submit.call,
         dragDrop: _Drop(),
         voiceActivation: voice,
-        handsFree: true,
         autoStartVoice: autoStartVoice,
         initialText: initialText,
         submissionAccountId: () => 'u',

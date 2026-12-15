@@ -275,8 +275,7 @@ class _Journey {
     expect(source.overlap, isFalse, reason: '发送期间关闭采集，播放仅与专用监听共享');
   }
 
-  Widget page() => OverlayQuickCapturePage(
-    handsFree: true,
+  Widget page() => AssistantPage(
     autoStartVoice: true,
     initialText: '问题',
     autofocus: false,
