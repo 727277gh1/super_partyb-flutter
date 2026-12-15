@@ -1,15 +1,25 @@
 # CI 流水线
 #
-# ## 平台矩阵的成本约束（私有仓库 Free 计划 2,000 Linux 分钟/月）
+# ## 成本：分钟数不计费，只看**墙钟**
 #
-# | 平台 | 配额倍数 | 单次约 | 占比（月 20 次） |
-# |---|---|---|---|
-# | linux | 1× | ~7 min | 7% |
-# | android | 1× | ~15 min | 15% |
-# | windows | 2× | ~12 min | 25% |
+# 镜像仓是 **public**（`/repos/.../actions` 的分钟数对 public 仓库不计费，
+# artifact 存储也不计量）。故这里没有「配额」可省，优化目标只有一个：
+# 整轮跑完要多久（受 Free 计划的并发上限约束：20 个并发 job）。
 #
-# 三端全在免费额度内（约 47%）。macOS 是 10×（会超额），不出包——
-# 需要时再单独加（带 `workflow_dispatch` 手动触发）。
+# 也因此没有 macOS 出包：它的 10× 倍数在 public 仓不花钱，但需要 $99/年
+# 的签名账号，不出包是**能力**问题不是成本问题（见 docs/design-decisions/
+# build-and-release.md「CI 成本参考」）。
+#
+# ## 关键路径：按包拆矩阵的测试（2026-12）
+#
+# 以前 `quality` 一个 job 串行跑两遍全部测试（先不带插桩跑一遍，再
+# `tools/coverage.sh` 带插桩跑一遍）。四个 build job 最长 9 min，而
+# `quality` 20–29 min——**两遍测试就是整轮 CI 的墙钟**，且其中一遍是
+# 「观测」（覆盖率）反过来成了最慢的一环。
+#
+# 现在：11 个成员包各一个 `test` job（矩阵并行，各跑**一次**带插桩的测试），
+# `coverage` job 只负责合并。墙钟从「所有包 × 2 遍」降到「最慢那个包 × 1 遍」
+# （`spb_features` 约 6 min）。
 #
 # ## 为什么 Windows 固定 windows-2022
 #
@@ -20,7 +30,7 @@
 #
 # `flutter build linux` 需要 clang/cmake/ninja + libgtk-3-dev 编译 C++ runner。
 # 只跑 analyze/test 的 job 不需要（dart/flutter test 不编译原生侧），
-# 故拆成两个 job：quality（快，全部包）+ build-linux（真出包，验证可构建）。
+# 故拆开：quality（静态门禁）/ test（按包矩阵）/ build-linux（真出包）。
 #
 # ## ⚠️ 构建产物**也会被人下载运行**（2026-10 的真实缺陷）
 #
@@ -91,7 +101,11 @@ jobs:
           echo "UFS base : $([ -n "$VAR_UFS" ] && echo set || echo unset)"
           echo "OIDC     : $([ -n "$VAR_ISS" ] && echo set || echo unset)"
 
-  # ── 质量门禁：全包 analyze / format / layering / test ──────────────
+  # ── 静态门禁：analyze / format / layering / 守卫 / 通知管线 ────────
+  #
+  # 测试**不在这里**：按包拆到下面的 `test` 矩阵并行跑（见文件头「关键路径」）。
+  # 这里只剩静态检查与一条带真实 D-Bus 的单文件测试（需要 `dbus-run-session`，
+  # 放进矩阵会给 11 个 job 都装一遍总线）。
   quality:
     runs-on: ubuntu-24.04   # 而非 ubuntu-latest：见 AGENTS.md §6.30
     steps:
@@ -281,37 +295,6 @@ jobs:
       - name: Analyze
         run: dart analyze --fatal-infos .
 
-      # 纯 Dart 包（spb_core/models/api/domain）用 dart test（无 Flutter 引擎，
-      # 秒级启动）；含 UI 的包必须 flutter test。逐包跑而不是根目录一把梭：
-      # 根目录的 `dart test` 不会进 Flutter 包，`flutter test` 又要求逐包执行。
-      #
-      # 跳过没有 test/ 的包：直接对空目录跑 `dart test` 会挂住等输入
-      # （不是干净的非零退出），会把整个 job 拖到超时。将来往这些包里加测试
-      # 无需回来改本文件（下两个循环同样用 `-d` 守卫）。
-      - name: Test pure Dart packages
-        run: |
-          for pkg in spb_core spb_models spb_api spb_domain; do
-            [ -d "packages/$pkg/test" ] || continue
-            echo "=== $pkg ==="
-            (cd "packages/$pkg" && dart test)
-          done
-
-      - name: Test Flutter packages
-        run: |
-          for pkg in spb_data spb_design spb_ui spb_platform spb_features; do
-            [ -d "packages/$pkg/test" ] || continue
-            echo "=== $pkg ==="
-            (cd "packages/$pkg" && flutter test)
-          done
-
-      - name: Test apps
-        run: |
-          for app in spb_desktop spb_mobile; do
-            [ -d "apps/$app/test" ] || continue
-            echo "=== $app ==="
-            (cd "apps/$app" && flutter test)
-          done
-
       # 通知链路的**真实现**测试（issue #90）。
       #
       # ## 为什么单独一步、且必须包 `dbus-run-session`
@@ -332,21 +315,114 @@ jobs:
           command -v dbus-run-session >/dev/null || sudo apt-get install -y -qq dbus
           dbus-run-session -- bash -c 'cd packages/spb_platform && flutter test test/local_notification_sink_linux_test.dart'
 
-      # ── 覆盖率采集（issue #25）───────────────────────────────────────
+  # ── 测试矩阵：每个成员包一个 job（并行，各跑一次，带覆盖率插桩）──────
+  #
+  # 为什么按包拆矩阵、为什么只跑一次：见文件头「关键路径」。
+  #
+  # `tools/coverage.sh <pkg>` 同时处理两件事，故这里不重复那套判据：
+  #
+  # 1. 纯 Dart 包用 `dart test`、含 UI 的用 `flutter test`（根目录一把梭不行：
+  #    `dart test` 不会进 Flutter 包，`flutter test` 又要求逐包执行）。
+  # 2. 纯 Dart 的产物是 `coverage/test/*.json`，要再跑 `format_coverage` 才成
+  #    lcov（且 `--check-ignore` 必须显式加，否则 `// coverage:ignore-line`
+  #    被静默忽略，issue #38）；`flutter test --coverage` 直接产出 lcov。
+  #
+  # 产物路径沿用 coverage.sh 的约定（`<dir>/coverage/lcov.info`），合并 job
+  # 才能把它放回同一位置后直接调 `--merge-only`。
+  test:
+    runs-on: ubuntu-24.04   # 而非 ubuntu-latest：见 AGENTS.md §6.30
+    strategy:
+      # 一个包挂掉不应该把其余 10 个包的信号也掐掉（它们决定「是不是只有
+      # 这里坏了」）。失败仍会使整轮 CI 变红——`fail-fast` 只影响并行取消。
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: spb_core, dir: packages/spb_core }
+          - { pkg: spb_models, dir: packages/spb_models }
+          - { pkg: spb_api, dir: packages/spb_api }
+          - { pkg: spb_domain, dir: packages/spb_domain }
+          - { pkg: spb_data, dir: packages/spb_data }
+          - { pkg: spb_design, dir: packages/spb_design }
+          - { pkg: spb_ui, dir: packages/spb_ui }
+          - { pkg: spb_platform, dir: packages/spb_platform }
+          - { pkg: spb_features, dir: packages/spb_features }
+          - { pkg: spb_desktop, dir: apps/spb_desktop }
+          - { pkg: spb_mobile, dir: apps/spb_mobile }
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      # 与 quality 同一把锁：矩阵里的每个 job 都要自己解析依赖（lockfile
+      # 已提交，`--enforce-lockfile` 在这里同样有效，见 issue #35）。
+      - name: Resolve dependencies
+        run: flutter pub get --enforce-lockfile
+
+      # 跳过没有 test/ 的包：直接对空目录跑 `dart test` 会挂住等输入
+      # （不是干净的非零退出），会把整个 job 拖到超时。`coverage.sh` 内部
+      # 已经带这个守卫（与本地逐包跑同一份判据），故这里不再重写一遗。
+      - name: Test with coverage
+        run: bash tools/coverage.sh "${{ matrix.pkg }}"
+
+      # 单包 lcov 先存成 artifact：合并 job 需要**所有**包的产物同时在场，
+      # 而矩阵各 job 的磁盘互不可见。
       #
-      # 为什么单独一步而不是把 `--coverage` 加到上面的测试循环：
-      #
-      # 1. **纯 Dart 包与 Flutter 包的产物格式不同**。`dart test --coverage`
-      #    产出 `coverage/test/*.json`（需再跑 `coverage:format_coverage`），
-      #    而 `flutter test --coverage` 直接产出 `coverage/lcov.info`。
-      #    `tools/coverage.sh` 封装了这个差异（含逐包汇总表）。
-      # 2. **测试循环要快、要失败即停**；覆盖率是**观测**，不该让它的开销
-      #    （重跑一遍全部测试）影响门禁的反馈速度。
-      #
-      # 注意：这一步会**再跑一遍全部测试**（约 +3 min）。可以接受——
-      # 与 build-* job 并行，不增加关键路径长度。
-      - name: Collect coverage
-        run: bash tools/coverage.sh
+      # `if-no-files-found: warn`：包没有 test/ 时 `coverage.sh` 不会产出
+      # lcov（不是错），此时少一段就少一段（合并时 `[ -f ] || continue`）。
+      # 测试**失败**仍然会让 job 变红——这里降级的只有「无测试的包」。
+      - name: Upload lcov segment
+        uses: actions/upload-artifact@v6
+        with:
+          name: lcov-${{ matrix.pkg }}
+          path: ${{ matrix.dir }}/coverage/lcov.info
+          retention-days: 7
+          if-no-files-found: warn
+
+  # ── 覆盖率合并（issue #25）─────────────────────────────────────────
+  #
+  # 只做合并与打表：不需要 Flutter SDK（`--merge-only` / `--summary-only`
+  # 只读产物、只用 awk），故比任何 test job 都便宜。
+  coverage:
+    needs: test
+    runs-on: ubuntu-24.04   # 而非 ubuntu-latest：见 AGENTS.md §6.30
+    steps:
+      - uses: actions/checkout@v5
+
+      # `pattern` + 不 `merge-multiple`：每个 artifact 落到自己的子目录
+      # （`lcov/lcov-<pkg>/lcov.info`），这样包名不会在下载阶段丢掉——
+      # 同名文件（都叫 lcov.info）在 `merge-multiple` 下会互相覆盖。
+      - name: Download lcov segments
+        uses: actions/download-artifact@v6
+        with:
+          pattern: lcov-*
+          path: lcov
+
+      # 放回 coverage.sh 约定的位置（`packages/<pkg>/coverage/lcov.info` 或
+      # `apps/<app>/coverage/lcov.info`），再调 `--merge-only` 合并。
+      - name: Merge coverage
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          segments=(lcov/lcov-*/lcov.info)
+          if [ "${#segments[@]}" -eq 0 ]; then
+            echo '❌ 没有下载到任何 lcov 分段（test 矩阵的产物缺失）' >&2
+            exit 1
+          fi
+          for f in "${segments[@]}"; do
+            pkg="$(basename "$(dirname "$f")")"
+            pkg="${pkg#lcov-}"
+            case "$pkg" in
+              spb_desktop | spb_mobile) dest="apps/$pkg" ;;
+              *) dest="packages/$pkg" ;;
+            esac
+            mkdir -p "$dest/coverage"
+            cp "$f" "$dest/coverage/lcov.info"
+          done
+          bash tools/coverage.sh --merge-only
 
       - name: Upload coverage artifact
         uses: actions/upload-artifact@v6

@@ -15,9 +15,13 @@
 
 ```bash
 bash tools/coverage.sh                # 全包，产物 coverage/lcov.info + 汇总表
-bash tools/coverage.sh spb_domain     # 单包（调试用）
+bash tools/coverage.sh spb_domain     # 单包（调试用；CI 的 test 矩阵就是逐包调它）
+bash tools/coverage.sh --merge-only   # 不跑测试，把各包已有 lcov 合成根 lcov + 汇总（CI 合并 job）
 bash tools/coverage.sh --summary-only # 不跑测试，只汇总已有产物（CI summary 用）
 ```
+
+两个 `--*` 模式**不需要 Flutter SDK**（只读产物、只用 awk），所以 CI 的合并 job
+不必装 SDK。
 
 **为什么需要脚本而不是直接 `flutter test --coverage`**：两种包的产物格式**不同**。
 
@@ -671,10 +675,10 @@ issue #40 的第 2 层（崩溃上报）仍**有意不做**（[§6.20](runtime-a
 数字与守卫的判定会不一致，而那种不一致**极难排查**。
 
 **为什么覆盖率总计不在检查范围内**：`coverage.sh --summary-only` 读的是已有
-产物，而本守卫在 CI 的 quality job 跑（覆盖率步骤在测试之后）——要在这里查就得
-重跑全部测试（约 +3 min），而那正是 `coverage.sh` 单独一步、注释里写明「不该让
-它影响门禁反馈速度」的原因。§6.13 的表已有显式免责，且覆盖率是**观测**而非
-决策基线。
+产物，而本守卫在 CI 的 quality job 跑（它只有静态检查，不跑测试、磁盘上没有任何
+覆盖率产物）——要在这里查就得重跑全部测试（约 +3 min），而那正是覆盖率被拆成
+单独的 `test` 矩阵 + `coverage` 合并 job 的原因。§6.13 的表已有显式免责，且覆盖率
+是**观测**而非决策基线。
 
 配套 `check_agents_numbers_selftest.sh`（6 条断言）：无标记必报错（防**静默
 空转**）、大漂移必报错、容差内放行、文档命令与脚本不一致必报错、未知 `name`

@@ -21,9 +21,16 @@
 #   bash tools/coverage.sh              # 全包
 #   bash tools/coverage.sh spb_domain   # 单包（调试用）
 #   bash tools/coverage.sh --summary-only  # 不跑测试，只汇总已有产物
+#   bash tools/coverage.sh --merge-only    # 不跑测试：把各包已有 lcov 合成根 lcov + 汇总
 #
 # `--summary-only` 供 CI 写 job summary 用：避免为了打一张表**再跑一遍全部
 # 测试**（CI 里上一步刚跑完，产物就在磁盘上）。
+#
+# `--merge-only` 供 CI 的**覆盖率合并 job** 用（2026-12 起测试按包拆成矩阵并行）：
+# 各包的 job 各跑一次带插桩的测试并上传 `coverage/lcov.info`，合并 job 把
+# 它们放回 `packages/<pkg>/coverage/lcov.info` / `apps/<app>/coverage/lcov.info`
+# 后调本模式，产出根 `coverage/lcov.info` 与逐包汇总表。两种模式都不需要
+# Flutter SDK（只读产物、只用 awk）。
 #
 # ## 剔除生成代码（issue #38）
 #
@@ -47,15 +54,25 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if ! command -v flutter >/dev/null 2>&1; then
-  echo "❌ 未找到 flutter（需 Flutter SDK 在 PATH 中，见 AGENTS.md §9）"
-  exit 1
-fi
-
 SUMMARY_ONLY=false
-if [ "${1:-}" = "--summary-only" ]; then
-  SUMMARY_ONLY=true
-  shift
+MERGE_ONLY=false
+case "${1:-}" in
+  --summary-only)
+    SUMMARY_ONLY=true
+    shift
+    ;;
+  --merge-only)
+    MERGE_ONLY=true
+    shift
+    ;;
+esac
+
+# 只读产物的两种模式不需要 Flutter SDK（CI 的合并 job 因此不必装 SDK）。
+if [ "$SUMMARY_ONLY" = false ] && [ "$MERGE_ONLY" = false ]; then
+  if ! command -v flutter >/dev/null 2>&1; then
+    echo "❌ 未找到 flutter（需 Flutter SDK 在 PATH 中，见 AGENTS.md §9）"
+    exit 1
+  fi
 fi
 
 DART_PKGS=(spb_core spb_models spb_api spb_domain)
@@ -112,7 +129,7 @@ filter_lcov() {
   ' "$1"
 }
 
-if [ "$SUMMARY_ONLY" = true ]; then
+if [ "$SUMMARY_ONLY" = true ] || [ "$MERGE_ONLY" = true ]; then
   # 不跑测试：直接指向各包已存在的 lcov。
   for p in "${DART_PKGS[@]}" "${FLUTTER_PKGS[@]}"; do
     SEGMENTS+=("packages/$p/coverage/lcov.info")
@@ -120,7 +137,11 @@ if [ "$SUMMARY_ONLY" = true ]; then
   for a in "${APPS[@]}"; do
     SEGMENTS+=("apps/$a/coverage/lcov.info")
   done
-else
+fi
+
+# 两种要写根 lcov 的模式（全跑 / 只合并）先清空产物；`--summary-only`
+# 只打表，不得改动磁盘上已有的产物。
+if [ "$SUMMARY_ONLY" = false ]; then
   rm -rf "$OUT_DIR"
   mkdir -p "$OUT_DIR"
   : > "$OUT_DIR/lcov.info"
@@ -158,14 +179,19 @@ run_flutter_pkg() {
   SEGMENTS+=("$dir/coverage/lcov.info")
 }
 
-if [ "$SUMMARY_ONLY" = false ]; then
+if [ "$SUMMARY_ONLY" = false ] && [ "$MERGE_ONLY" = false ]; then
   for p in "${DART_PKGS[@]}"; do run_dart_pkg "$p"; done
   for p in "${FLUTTER_PKGS[@]}"; do run_flutter_pkg "packages/$p"; done
   for a in "${APPS[@]}"; do run_flutter_pkg "apps/$a"; done
+fi
 
-  # 合并：lcov 是「每个 SF: 一段」的文本格式，直接拼接即可（lcov 工具链的
-  # `lcov -a` 做的是同样的事，但那是外部依赖，这里只拼文本，无额外依赖）。
-  # 拼接前逐份过滤，剔除生成代码（见文件头说明）。
+# 合并：lcov 是「每个 SF: 一段」的文本格式，直接拼接即可（lcov 工具链的
+# `lcov -a` 做的是同样的事，但那是外部依赖，这里只拼文本，无额外依赖）。
+# 拼接前逐份过滤，剔除生成代码（见文件头说明）。
+#
+# `--merge-only` 与全跑模式都要产出根 lcov；`--summary-only` 只打表不写文件
+# （它要的是「看一眼数字」，不应该改动磁盘上的产物）。
+if [ "$SUMMARY_ONLY" = false ]; then
   for f in "${SEGMENTS[@]}"; do
     [ -f "$f" ] || continue
     filter_lcov "$f" >> "$OUT_DIR/lcov.info"

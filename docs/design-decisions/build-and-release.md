@@ -1175,9 +1175,9 @@ debug 构建沙箱较松可能不暴露，**只在正式包上现形**——与�
 ### CI 成本参考（镜像仓是 **public** → 分钟数不计量）
 
 ⚠️ 下表是 2026-10 按「私有仓库 Free 2,000 分钟/月」算的；**2026-11 起
-GitHub 镜像仓是 public**（`/repos/.../actions` 的分钟数对 public 仓库不计费），
-故实际成本只剩**墙钟**：5 个 job 并行，整轮 ≈ 最慢那个（实测约 5.5 min）。
-表留着是因为「配额倍数」那一列仍能看出谁贵。
+GitHub 镜像仓是 public**（`/repos/.../actions` 的分钟数对 public 仓库不计费，
+artifact 存储也不计量），故实际成本只剩**墙钟**与并发上限（Free 计划 20 个
+并发 job）。表留着是因为「配额倍数」那一列仍能看出谁贵。
 
 | 平台 | 配额倍数 | 单次构建 | 月 20 次 |
 |---|---|---|---|
@@ -1188,14 +1188,31 @@ GitHub 镜像仓是 public**（`/repos/.../actions` 的分钟数对 public 仓�
 
 **结论：Linux + Android + Windows 三端全在免费额度内（约 47%）。macOS 是唯一会花钱的。**
 
-发布流水线据此做了限制：macOS job **只在 tag 触发时跑**（见 `.github/workflows/release.yml`），
-PR 与手动触发均不跑——避免日常开发白烧 10× 额度。
+macOS job **只在 tag 触发时跑**（见 `.github/workflows/release.yml`），PR 与
+手动触发均不跑。
+
+### CI 墙钟：关键路径是测试矩阵（2026-12）
+
+分钟数不计费后，唯一要优化的就是**整轮要多久**。原来 `quality` 一个 job 串行
+跑两遍全部测试（先不带插桩跑一遍，再 `tools/coverage.sh` 带插桩跑一遍），
+`quality` 要 20–29 min，而四个 build job 最长 9 min——**两遍测试就是整轮 CI**，
+其中一遍还是「观测」（覆盖率）。
+
+现在：11 个成员包各一个 `test` job（矩阵并行，各跑**一次**带插桩的测试），
+`coverage` job 只做合并与打表（`tools/coverage.sh --merge-only`，不需要
+Flutter SDK）。墙钟从「所有包 × 2 遍」降到「最慢那个包 × 1 遍」
+（`spb_features` 约 6 min）。
+
+实测对比（同一份代码）：慢 runner 上 quality 29m14s（其中 Collect coverage
+17m18s）→ 拆后应 ≈ 7–8 min。注意 GH 免费 runner 的 CPU 抖动很大：同一批
+步骤在不同 VM 上能差 **×1.37–1.41**（连不跑测试的 `Analyze` 也是 19s → 26s），
+所以看 CI 变慢时先逐步比对，别先怪代码。
 
 ### CI / 发布流水线速查
 
 | 文件 | 职责 | 触发 | 产物保留 |
 |---|---|---|---|
-| `.github/workflows/ci.yml` | **验证**：analyze / format / 12 个守卫 + 7 个自测 / test / 能否构建 | push main + PR | Actions 7 天 |
+| `.github/workflows/ci.yml` | **验证**：quality（analyze / format / 12 个守卫 + 7 个自测 / 通知管线）+ test（11 包矩阵，带插桩跑一次）+ coverage（合并 lcov）+ 4 个 build job | push main + PR | Actions 7 天 |
 | `.github/workflows/release.yml` | **交付**：三端出包 + 建 Release | `v*` tag + 手动 | Release 长期 / Actions 30 天 |
 
 ⚠️ **两条流水线的产物都会被人下载运行**。`ci.yml` 名义上是「验证能否构建」，
