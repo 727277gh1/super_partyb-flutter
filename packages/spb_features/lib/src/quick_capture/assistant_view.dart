@@ -103,6 +103,8 @@ class AssistantHeader extends StatelessWidget {
     required this.statusIcon,
     required this.statusColor,
     required this.onClose,
+    this.captureActive = false,
+    this.onToggleCapture,
     this.listening = false,
     this.statusMaxLines = 2,
   });
@@ -124,6 +126,18 @@ class AssistantHeader extends StatelessWidget {
 
   final VoidCallback onClose;
   final int statusMaxLines;
+
+  /// 采集是否已开启（决定开关的图标与语义，不是状态图标的重复）。
+  ///
+  /// 顶栏里的两个麦克风族图形分工不同：左边 `statusIcon` 只**表达状态**
+  /// （在听 / 已暂停 / 播报中 / 出错），右边这个开关只**表达动作**
+  /// （开始听 / 结束听写）。旧版把开关放在页面底部按钮条里，状态说
+  /// 「未开始采集」而开关隔着整屏，用户得把两句拼起来才知道下一步点哪里
+  /// （§11.27）。
+  final bool captureActive;
+
+  /// 采集开关；null 表示当前不可切换（正在发送 / 正在生成，与旧按钮同门控）。
+  final VoidCallback? onToggleCapture;
 
   @override
   Widget build(BuildContext context) {
@@ -200,6 +214,15 @@ class AssistantHeader extends StatelessWidget {
               ),
             ],
           ),
+        ),
+        // 采集开关：`overlay-continuous-voice` 是历史 key，测试与宿主都按它
+        // 定位「开始听 / 结束听写」这个动作；控件从底部按钮条搬到顶栏，
+        // key 保持不变以免连坐 40+ 处断言（§11.27）。
+        IconButton.filledTonal(
+          key: const ValueKey('overlay-continuous-voice'),
+          onPressed: onToggleCapture,
+          tooltip: captureActive ? '结束听写' : '开始听',
+          icon: Icon(captureActive ? Icons.stop_circle_outlined : Icons.mic),
         ),
         IconButton(
           key: const ValueKey('hands-free-close'),

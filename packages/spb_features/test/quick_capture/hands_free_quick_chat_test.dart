@@ -265,6 +265,14 @@ IconData? statusIcon(WidgetTester tester) => tester
     .widget<Icon>(find.byKey(const ValueKey('hands-free-status-icon')))
     .icon;
 
+/// 顶栏的采集开关（开始听 / 结束听写）。
+///
+/// 它从底部按钮条搬到顶栏后只剩图标，可点性与文案语义都由 `tooltip`
+/// 承载（图标不单独承担语义，§11.24 §11.27）。
+IconButton captureToggle(WidgetTester tester) => tester.widget<IconButton>(
+  find.byKey(const ValueKey('overlay-continuous-voice')),
+);
+
 void main() {
   late _FakeSource source;
   late VoiceActivationController voice;
@@ -435,11 +443,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(source.stream, isNull);
     expect(find.textContaining('说“继续”'), findsNothing);
-    expect(find.text('已暂停，点“继续”恢复采集'), findsOneWidget);
+    expect(find.text('已暂停（草稿已保留）'), findsOneWidget);
     source.failStart = true;
     await tester.tap(find.byKey(const ValueKey('overlay-continuous-pause')));
     await tester.pumpAndSettle();
-    expect(find.text('开始听'), findsOneWidget);
+    expect(captureToggle(tester).tooltip, '开始听');
+    expect(captureToggle(tester).onPressed, isNotNull);
     final status = tester.widget<Text>(
       find.byKey(const ValueKey('hands-free-status')),
     );
@@ -654,7 +663,7 @@ void main() {
     await tester.pump();
     await voice.pauseForManualRecording();
     await tester.pumpAndSettle();
-    expect(find.text('开始听'), findsOneWidget);
+    expect(captureToggle(tester).tooltip, '开始听');
     expect(find.textContaining('麦克风'), findsWidgets);
     expect(draftText(tester), '草稿');
     expect(decide.calls, 0);
@@ -1781,7 +1790,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('hands-free-replay-reply')));
     await pumpFrames(tester);
     expect(find.textContaining('播放失败；回复已保留'), findsOneWidget);
-    expect(find.textContaining('开始听'), findsWidgets);
+    expect(captureToggle(tester).tooltip, '开始听');
+    expect(captureToggle(tester).onPressed, isNotNull);
     expect(find.text('正文还在'), findsOneWidget);
     expect(draftText(tester), '原稿');
     expect(player.opened, isEmpty);

@@ -99,4 +99,5 @@
 - [x] 免手页改为助手页（[§11.24](design-decisions/hands-free-quick-chat.md)）：身份顶栏（agent 名取服务端判定的轮次，提交前不猜落点）、采集统一麦克风族图标、回复按 Markdown 渲染、旧轮次进同一条对话流、播报改为五态扬声器图标；`agentNameOf` 两端 router 从 `agentNamesProvider` 注入。真机观感待按 §11.13 手工清单验收
 - [x] 列表页入口改为「个人助手」并直达 `/hands-free`（[§11.25](design-decisions/hands-free-quick-chat.md)）：`≡` 菜单/宽屏图标与工作概览按钮文案改名，两端 router 从 `/overlay` 改指助手页；`/overlay` 与 `Alt+Space`、托盘、系统分享仍保留。真机观感与未授权麦克风提示待验收
 - [x] 助手页三块割裂 UI 收进对话（[§11.26](design-decisions/hands-free-quick-chat.md)）：草稿改为用户气泡、提示改为带图标的提示条、等待回复改为助手侧的「正在想…」卡片（原底部进度条移除）。真机观感待验收
+- [x] 助手页按钮收口（[§11.27](design-decisions/hands-free-quick-chat.md)）：固定条只剩「发送」，采集开关上移顶栏、「暂停/继续」贴草稿、「跳过这句，继续听」跟住门控提示；22 条状态文案不再念按钮名。真机可辨性待验收
 - [ ] iOS 出包（需 Apple Developer 账号 $99/年 + 签名证书，无法 ad-hoc 凑合）

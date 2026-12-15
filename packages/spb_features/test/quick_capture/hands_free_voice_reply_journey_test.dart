@@ -765,7 +765,7 @@ void main() {
     expect(find.textContaining('无法暂停麦克风'), findsOneWidget);
     expect(
       tester
-          .widget<OutlinedButton>(
+          .widget<IconButton>(
             find.byKey(const ValueKey('overlay-continuous-voice')),
           )
           .onPressed,
@@ -896,15 +896,13 @@ void main() {
       }
       final starts = j.source.starts;
       expect(j.source.active, isFalse);
-      expect(find.textContaining('开始听'), findsWidgets);
-      expect(
-        tester
-            .widget<OutlinedButton>(
-              find.byKey(const ValueKey('overlay-continuous-voice')),
-            )
-            .onPressed,
-        isNotNull,
+      // 采集开关搬到顶栏后是图标按钮：可点性与语义由 tooltip 承载
+      // （图标不单独承担语义，§11.24），不再有「开始听」文字标签。
+      final toggle = tester.widget<IconButton>(
+        find.byKey(const ValueKey('overlay-continuous-voice')),
       );
+      expect(toggle.tooltip, '开始听');
+      expect(toggle.onPressed, isNotNull);
       await j.pump();
       expect(j.source.starts, starts);
       j.source.failStart = false;

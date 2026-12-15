@@ -351,7 +351,7 @@ void main() {
       await f.pump();
       f.players.last.finish();
       await f.pump();
-      expect(find.text('播放已完成，点“开始听”恢复采集'), findsOneWidget);
+      expect(find.text('播放已完成，采集已停止'), findsOneWidget);
       expect(f.source.stream, isNull);
       await f.tap('hands-free-close');
       expect(f.closed, 1);
@@ -372,7 +372,7 @@ void main() {
     await f.pump();
     expect(f.players, isEmpty);
     await f.tap('overlay-continuous-voice');
-    expect(find.text('已结束采集，点“开始听”开始下一轮'), findsOneWidget);
+    expect(find.text('已结束采集'), findsOneWidget);
     await f.close();
   });
 

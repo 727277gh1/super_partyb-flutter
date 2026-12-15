@@ -578,7 +578,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     } catch (_) {
       // 监听启动失败不能宣称已边播边听；保留明确恢复入口。
       if (_replyRoundCurrent(round, account, activity)) {
-        _pauseReplyLoop('无法开启播报监听，请点“开始听”重试');
+        _pauseReplyLoop('无法开启播报监听');
       }
       return false;
     }
@@ -595,7 +595,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     _continuousSession.stop();
     unawaited(widget.voiceActivation?.stopReplyMonitoring());
     _voiceReplyHint = message;
-    _handsFreeNotice = '采集已停止，点“开始听”恢复；详情见回复状态';
+    _handsFreeNotice = '采集已停止；详情见回复状态';
     unawaited(
       _voiceReplyPlayerControl.stop().catchError((Object _) {
         // 已撤销本轮续听；停止失败保留显式恢复入口，不能再自动开麦。
@@ -631,7 +631,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     setState(() {
       _handsFreeRevoked = true;
       _handsFreeContinue = false;
-      _voiceReplyHint = '播放结束后不再自动继续听；点“开始听”可恢复采集';
+      _voiceReplyHint = '播放结束后不再自动继续听';
     });
   }
 
@@ -676,7 +676,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         _handsFreeRound++;
         if (playbackCompleted) {
           _voiceReplyHint = '回复播放完成，采集保持关闭';
-          _handsFreeNotice = '播放已完成，点“开始听”恢复采集';
+          _handsFreeNotice = '播放已完成，采集已停止';
         }
         setState(() => _handsFreeStage = _HandsFreeStage.paused);
         return;
@@ -684,7 +684,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       if (voice == null ||
           !voice.canResumeAfterReply ||
           voice.leaseLossRevision != _handsFreeLeaseRevision) {
-        _pauseReplyLoop('设备或输入会话已变化，请点“开始听”恢复');
+        _pauseReplyLoop('设备或输入会话已变化');
         return;
       }
       _continuousStarting = true;
@@ -693,7 +693,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
       if (!_replyRoundCurrent(round, account, activity)) return;
       if (!resumed) {
-        _pauseReplyLoop('无法恢复麦克风，请点“开始听”重试');
+        _pauseReplyLoop('无法恢复麦克风');
         return;
       }
       _handsFreeNotice = null;
@@ -705,7 +705,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     } catch (_) {
       // 停止/恢复失败不能循环重开设备。
       if (_replyRoundCurrent(round, account, activity)) {
-        _pauseReplyLoop('恢复监听失败，请点“开始听”重试');
+        _pauseReplyLoop('恢复监听失败');
       }
     } finally {
       if (round == _handsFreeRound) _continuousStarting = false;
@@ -726,9 +726,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
     } else {
       _pauseReplyLoop(
-        end == AgentMediaPlaybackEnd.failed
-            ? '播放失败；回复已保留，请点“开始听”恢复或明确重播'
-            : '播放已暂停或设备被占用，请点“开始听”恢复',
+        end == AgentMediaPlaybackEnd.failed ? '播放失败；回复已保留' : '播放已暂停或设备被占用',
       );
     }
   }
@@ -1116,7 +1114,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       if (_handsFreeManaged &&
           voice != null &&
           voice.leaseLossRevision != _handsFreeLeaseRevision) {
-        _pauseReplyLoop('设备被占用，请点“开始听”恢复');
+        _pauseReplyLoop('设备被占用');
         return;
       }
       final text = voice?.transcript;
@@ -1777,7 +1775,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       );
     } catch (_) {
       // 播放器无法确认停止时不得开麦，保留按钮供设备恢复后重试。
-      _pauseReplyLoop('无法停止回复播放，请点“开始听”重试');
+      _pauseReplyLoop('无法停止回复播放');
       return;
     } finally {
       _continuousStarting = false;
@@ -1814,7 +1812,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     final voice = widget.voiceActivation;
     if (voice == null || !_continuousActive || !_pageActive) return;
     if (widget.handsFree && _handsFreeManaged) {
-      _pauseReplyLoop('已暂停自动续听；点“开始听”恢复采集');
+      _pauseReplyLoop('已暂停自动续听');
       await voice.stop();
       return;
     }
@@ -1841,7 +1839,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           voice.phase == VoiceActivationPhase.error ||
           voice.phase == VoiceActivationPhase.paused) {
         _continuousSession.stop();
-        _hint = Hint(voice.error ?? '无法恢复采集，请点“开始听”重试', HintKind.warn);
+        _hint = Hint(voice.error ?? '无法恢复采集', HintKind.warn);
       }
     } else {
       _cancelInFlightVoice('暂停连续听写');
@@ -1864,7 +1862,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (!_continuousActive) return;
     if (widget.handsFree) {
       _invalidateHandsFree();
-      _handsFreeNotice = '已结束采集，点“开始听”开始下一轮';
+      _handsFreeNotice = '已结束采集';
       await _voiceReplyPlayerControl.stop();
       _voiceReplyAutoPlay = false;
       _voiceReplyManualPlay = false;
@@ -1880,7 +1878,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       () => _hint = Hint(
         message ??
             (unresolved
-                ? '已结束连续听写；草稿已保留，上一句还没处理完（重新开麦可重说或说「跳过这句」）'
+                ? '已结束连续听写；草稿已保留，上一句还没处理完（重新开麦后可重说或跳过）'
                 : '已结束连续听写；草稿已保留'),
         unresolved ? HintKind.warn : HintKind.info,
       ),
@@ -3048,7 +3046,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           return;
         }
         if (widget.handsFree) {
-          _pauseReplyLoop('消息已受理，请点“开始听”开始下一轮');
+          _pauseReplyLoop('消息已受理');
           return;
         }
         if (!result.hasFailedUploads &&
@@ -3335,7 +3333,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     } catch (_) {
       // 停止失败不能重播或续听；撤销本轮许可并显示显式恢复入口。
       if (_replyRoundCurrent(round, account, activity)) {
-        _pauseReplyLoop('无法停止回复播放，请点“开始听”重试');
+        _pauseReplyLoop('无法停止回复播放');
       }
       return;
     }
@@ -3379,7 +3377,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
       // 不能说成「正在自动播报」：`_ttsResultHint` 描述的是偏好开启时的行为。
       _voiceReplyHint = _voiceReplyAudio.isEmpty
           ? '本次不自动播报；正文会显示在这里'
-          : '本次不自动播报；可点“重播最近回复”手动听';
+          : '本次不自动播报；回复已保留';
     });
     if (_handsFreeStage == _HandsFreeStage.waiting) {
       _settleSilentReplyIfReady();
@@ -3389,7 +3387,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     unawaited(
       _voiceReplyPlayerControl.stop().catchError((Object _) {
         if (!mounted) return;
-        setState(() => _voiceReplyHint = '无法停止播放，请手动暂停或点“开始听”重试');
+        setState(() => _voiceReplyHint = '无法停止播放');
       }),
     );
     if (!_voiceReplyLoading &&
@@ -4018,7 +4016,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
         if (!_voiceReplyLoading) {
           _voiceReplyHint = record.audio.isEmpty
               ? '已切到更早的一次回复；这条没有语音'
-              : '已切到更早的一次回复；点“重播最近回复”会播这条';
+              : '已切到更早的一次回复；重播会播这条';
         }
         _historyExpanded = false;
       });
@@ -4026,7 +4024,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     } catch (_) {
       // 停止失败以明确恢复入口反馈，撤销续听，避免误播历史或自动开麦。
       if (mounted && activity == _pageActivityEpoch) {
-        _pauseReplyLoop('无法停止回复播放，请点“开始听”重试');
+        _pauseReplyLoop('无法停止回复播放');
       }
     } finally {
       if (mounted) setState(() => _selectingReply = false);
@@ -4063,7 +4061,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     voice.cancelRecording();
     setState(
       () => _hint = Hint(
-        keepListening ? '已丢掉这段录音，请再说一次；草稿没有变化' : '已丢掉这段录音；采集已结束，点“开始听”再重说',
+        keepListening ? '已丢掉这段录音，请再说一次；草稿没有变化' : '已丢掉这段录音；采集已结束',
         HintKind.info,
       ),
     );
@@ -4484,49 +4482,76 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     // `secondaryContainer`、无边框），不再是页面顶部一个带边框的大输入框。
     // 旧版用 `headlineMedium` + 空草稿占三行，在没回复时它就是首屏最大的
     // 一块，看起来像一个与对话无关的表单（§11.26）。
-    final draft = Align(
+    //
+    // 「暂停 / 继续」紧贴草稿：它作用在「这一句」上，与顶栏的采集总开关
+    // 不是同一层级（§11.27）。
+    final showPause = _continuousActive && !_handsFreeManaged;
+    final paused =
+        _continuousSession.phase == ContinuousVoicePhase.paused ||
+        (voice?.continuousIdle ?? false);
+    final draft = Row(
       key: _draftAnchorKey,
-      alignment: AlignmentDirectional.centerEnd,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: scheme.secondaryContainer,
-            borderRadius: SpbRadius.bubbleAll,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: SpbSpacing.md,
-              vertical: SpbSpacing.sm,
-            ),
-            child: TextField(
-              key: const ValueKey('overlay-input'),
-              controller: _controller,
-              focusNode: _focusNode,
-              autofocus: widget.autofocus && !widget.autoStartVoice,
-              enabled: !_busy && !_fillBusy,
-              // 单行起、随内容长高：空草稿不再预先占三行。
-              minLines: 1,
-              maxLines: 8,
-              keyboardType: TextInputType.multiline,
-              style: textTheme.headlineSmall?.copyWith(
-                height: 1.35,
-                color: scheme.onSecondaryContainer,
-              ),
-              textAlignVertical: TextAlignVertical.top,
-              decoration: InputDecoration(
-                // 正在听的时候不再邀请打字：提示语和「正在听」互相矛盾。
-                hintText: _continuousActive ? null : '说一句话，或直接在这里输入',
-                hintStyle: textTheme.headlineSmall?.copyWith(
-                  color: scheme.onSecondaryContainer.withValues(alpha: 0.6),
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 520),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer,
+                  borderRadius: SpbRadius.bubbleAll,
                 ),
-                border: InputBorder.none,
-                isDense: true,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: SpbSpacing.md,
+                    vertical: SpbSpacing.sm,
+                  ),
+                  child: TextField(
+                    key: const ValueKey('overlay-input'),
+                    controller: _controller,
+                    focusNode: _focusNode,
+                    autofocus: widget.autofocus && !widget.autoStartVoice,
+                    enabled: !_busy && !_fillBusy,
+                    // 单行起、随内容长高：空草稿不再预先占三行。
+                    minLines: 1,
+                    maxLines: 8,
+                    keyboardType: TextInputType.multiline,
+                    style: textTheme.headlineSmall?.copyWith(
+                      height: 1.35,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                    textAlignVertical: TextAlignVertical.top,
+                    decoration: InputDecoration(
+                      // 正在听的时候不再邀请打字：提示语和「正在听」互相矛盾。
+                      hintText: _continuousActive ? null : '说一句话，或直接在这里输入',
+                      hintStyle: textTheme.headlineSmall?.copyWith(
+                        color: scheme.onSecondaryContainer.withValues(
+                          alpha: 0.6,
+                        ),
+                      ),
+                      border: InputBorder.none,
+                      isDense: true,
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
         ),
-      ),
+        if (showPause) ...[
+          const SizedBox(width: SpbSpacing.xs),
+          IconButton.outlined(
+            key: const ValueKey('overlay-continuous-pause'),
+            onPressed: _toggleContinuousPause,
+            tooltip: paused ? '继续' : '暂停',
+            icon: Icon(
+              paused ? Icons.play_circle_outline : Icons.pause_circle_outline,
+            ),
+          ),
+        ],
+      ],
     );
 
     // 触控下限由 [_withTouchTargets] 统一套在卡片外；横屏、键盘和大字体
@@ -4553,6 +4578,12 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                   statusColor: statusColor,
                   listening: visual.tone == _HandsFreeTone.listening,
                   statusMaxLines: _showReplyActivityInHeader ? 1 : 2,
+                  captureActive: _continuousActive,
+                  onToggleCapture: _busy || _fillBusy
+                      ? null
+                      : (_continuousActive
+                            ? () => _stopContinuousMode()
+                            : _startContinuousMode),
                   onClose: _handleSystemBack,
                 ),
                 const SizedBox(height: SpbSpacing.md),
@@ -4674,9 +4705,11 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     );
   }
 
-  /// 免手页固定操作条：只放对「草稿与采集」生效的动作。
+  /// 免手页固定操作条：只剩唯一主按钮「发送」与它的上下文。
   ///
-  /// 播放控件留在回复区。转写时把等待与取消入口放在一起，顶栏滚出屏幕也能操作。
+  /// 采集开关（开始听 / 结束听写）在顶栏，暂停 / 继续在草稿旁，「跳过这句」
+  /// 跟着拦住发送的那条提示——它们都不是「对草稿做什么」，没有理由挤在这里
+  /// 稀释主按钮（§11.27）。播放控件留在回复区。
   Widget _buildHandsFreeActions() {
     final voice = widget.voiceActivation;
     final pending = _continuousSession.pendingToken;
@@ -4704,52 +4737,27 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
                 ),
               ),
             ),
-        Wrap(
-          spacing: SpbSpacing.md,
-          runSpacing: SpbSpacing.sm,
-          children: [
-            OutlinedButton.icon(
-              key: const ValueKey('overlay-continuous-voice'),
-              onPressed: _busy || _fillBusy
-                  ? null
-                  : (_continuousActive
-                        ? () => _stopContinuousMode()
-                        : _startContinuousMode),
-              icon: Icon(
-                // 采集控件统一用麦克风族：与顶栏状态图标同一套形状语言，
-                // 「开始听」就是「开麦」，不引入第二种隐喻。
-                _continuousActive ? Icons.stop_circle_outlined : Icons.mic,
-              ),
-              label: Text(_continuousActive ? '结束听写' : '开始听'),
+        // 「跳过这句，继续听」紧跟拦住发送的那道门控，而不是混在按钮条里：
+        // 它解的是「重输未完成」这一道门，用户看到原因就该看到出口。
+        // 文案带上「继续听」是为了说清后果（只说「跳过这句」分不清丢什么），
+        // 同时保留「跳过这句」这个已经能说的本地语音命令（§11.27）。
+        if (_reentry.hasUnresolved)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: TextButton.icon(
+              key: const ValueKey('hands-free-skip-utterance'),
+              onPressed: _busy || _fillBusy ? null : _skipUnresolvedUtterance,
+              icon: const Icon(Icons.skip_next),
+              label: const Text('跳过这句，继续听'),
             ),
-            if (_continuousActive && !_handsFreeManaged)
-              OutlinedButton.icon(
-                key: const ValueKey('overlay-continuous-pause'),
-                onPressed: _toggleContinuousPause,
-                icon: const Icon(Icons.pause_circle_outline),
-                label: Text(
-                  _continuousSession.phase == ContinuousVoicePhase.paused ||
-                          (voice?.continuousIdle ?? false)
-                      ? '继续'
-                      : '暂停',
-                ),
-              ),
-            if (_reentry.hasUnresolved)
-              OutlinedButton.icon(
-                key: const ValueKey('hands-free-skip-utterance'),
-                onPressed: _busy || _fillBusy ? null : _skipUnresolvedUtterance,
-                icon: const Icon(Icons.skip_next),
-                label: const Text('跳过这句'),
-              ),
-            FilledButton.icon(
-              key: const ValueKey('overlay-submit'),
-              onPressed: _canSubmit && !_hasOversizedAttachment
-                  ? _handleSubmit
-                  : null,
-              icon: const Icon(Icons.send),
-              label: const Text('发送'),
-            ),
-          ],
+          ),
+        FilledButton.icon(
+          key: const ValueKey('overlay-submit'),
+          onPressed: _canSubmit && !_hasOversizedAttachment
+              ? _handleSubmit
+              : null,
+          icon: const Icon(Icons.send),
+          label: const Text('发送'),
         ),
       ],
     );
@@ -4828,7 +4836,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
     if (_continuousActive) {
       if (_continuousSession.phase == ContinuousVoicePhase.paused ||
           (voice?.continuousIdle ?? false)) {
-        return '已暂停，点“继续”恢复采集';
+        return '已暂停（草稿已保留）';
       }
       if (voice?.phase == VoiceActivationPhase.starting) {
         return '正在打开麦克风…';
@@ -4838,7 +4846,7 @@ class _OverlayQuickCapturePageState extends State<OverlayQuickCapturePage>
           ? '正在听，说完停一下'
           : '正在听，可以直接说话';
     }
-    return '免手模式：点“开始听”后直接说话';
+    return '未开始采集';
   }
 
   /// 当前状态对应的图标与色调。
