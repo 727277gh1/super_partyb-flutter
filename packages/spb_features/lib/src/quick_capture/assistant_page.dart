@@ -118,7 +118,10 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         ? null
         : KeyedSubtree(
             key: const ValueKey('hands-free-attachments'),
-            child: _buildAttachmentList(Theme.of(context).colorScheme),
+            child: CaptureAttachmentList(
+              attachments: _attachments,
+              busy: _busy,
+            ),
           );
     final column = Column(
       mainAxisSize: fit ? MainAxisSize.min : MainAxisSize.max,
@@ -320,7 +323,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
                         ? '添加文件（也可直接拖入）'
                         : '添加文件',
                     onPressed:
-                        _fillMode || _loadingInitialFiles || _busy || _fillBusy
+                        _fillMode || _attachments.loading || _busy || _fillBusy
                         ? null
                         : _pickFiles,
                     icon: const Icon(Icons.attach_file),

@@ -239,7 +239,8 @@ class _OverlayQuickCapturePageState
               ),
               // 附件紧跟输入框：它们是同一条草稿的两个部分，也贴着「添加文件」
               // 那个按钮，不再跨过整块语音控件。
-              if (_attachments.isNotEmpty) _buildAttachmentList(scheme),
+              if (_attachments.isNotEmpty)
+                CaptureAttachmentList(attachments: _attachments, busy: _busy),
               // 语音与改写工具条：输入框之后的第二屏内容。改写差异放在最前，
               // 因为它描述的就是上面那个框里的字被改成了什么。
               if (widget.voiceActivation != null) ...[
@@ -375,7 +376,7 @@ class _OverlayQuickCapturePageState
       // 必然成立），等价于「只在 busy 时禁用」——而 busy 时这个按钮已经被
       // 上方的 spinner 替代了。真正需要禁用的是「生成并填入」模式（附件不参与）
       // 与初始附件导入在途（再选一批会和它在途的读取抢同一份状态）。
-      onPressed: _fillMode || _loadingInitialFiles ? null : _pickFiles,
+      onPressed: _fillMode || _attachments.loading ? null : _pickFiles,
       icon: const Icon(Icons.attach_file, size: SpbSpacing.lg),
     );
   }
@@ -505,189 +506,6 @@ class _OverlayQuickCapturePageState
       overflow: TextOverflow.ellipsis,
       style: SpbType.listMeta(textTheme)
           ?.copyWith(color: scheme.onSurfaceVariant),
-    );
-  }
-}
-
-/// 待提交的附件（UI 层形态：名称 + 大小 + 惰性读取器）。
-///
-/// ## 为什么不直接用 [DroppedFile]
-///
-/// [DroppedFile] 的 `length()` 是异步且可能抛（文件在拖入后被删除）。
-/// UI 需要在**加入列表时**就把大小拿到（显示「12.3 MB」并做上限预检），
-/// 而不是等到提交。故这里在加入时读一次大小，之后列表渲染是纯同步的。
-class _PendingAttachment {
-  const _PendingAttachment({required this.file, required this.size});
-
-  final DroppedFile file;
-
-  /// 已知字节数。-1 表示读取失败（文件已不可用）。
-  final int size;
-
-  String get displayName => file.name;
-
-  String get displaySize {
-    if (size < 0) return '大小未知';
-    if (size < 1024) return '$size B';
-    if (size < 1024 * 1024) return '${(size / 1024).toStringAsFixed(1)} KB';
-    return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-
-  bool get tooLarge => size > kOverlayMaxAttachmentBytes;
-}
-
-/// 附件 chip（名称 + 大小 + 移除）。
-/// 附件区的展开/收起入口（折叠时显示 `+N`）。
-///
-/// 与 [_AttachmentChip] 同视觉语言（圆角、主色、48 dp 命中区），但不带移除叉：
-/// 它是个开关，不是一个文件。
-class _AttachmentOverflowChip extends StatelessWidget {
-  const _AttachmentOverflowChip({
-    super.key,
-    required this.label,
-    required this.tooltip,
-    required this.icon,
-    required this.onPressed,
-  });
-
-  final String label;
-  final String tooltip;
-  final IconData icon;
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final color = scheme.onSurfaceVariant;
-
-    // tooltip 只服务鼠标；读屏靠 Semantics 的 label（移动端无悬停）。
-    return Semantics(
-      button: true,
-      label: tooltip,
-      excludeSemantics: true,
-      child: Tooltip(
-        message: tooltip,
-        child: Material(
-          color: color.withValues(alpha: 0.06),
-          shape: RoundedRectangleBorder(
-            side: BorderSide(color: color.withValues(alpha: 0.3)),
-            borderRadius: SpbRadius.inputAll,
-          ),
-          child: InkWell(
-            onTap: onPressed,
-            borderRadius: SpbRadius.inputAll,
-            // 48 dp 命中区，与附件 chip 的 ✕ 对齐。
-            child: SizedBox(
-              height: SpbSpacing.xxxl,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.sm),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: SpbSpacing.md, color: color),
-                    const SizedBox(width: SpbSpacing.xxs),
-                    Text(label, style: Theme.of(context).textTheme.bodySmall),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 附件 chip（名称 + 大小 + 移除）。
-class _AttachmentChip extends StatelessWidget {
-  const _AttachmentChip({
-    super.key,
-    required this.name,
-    required this.size,
-    required this.onRemove,
-    this.invalid = false,
-  });
-
-  final String name;
-  final String size;
-  final VoidCallback? onRemove;
-
-  /// 超限或不可读：用错误色标出，提示用户移除。
-  final bool invalid;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final color = invalid ? scheme.error : scheme.primary;
-
-    return Container(
-      // 竖向内边距交给移除按钮的 48 dp 命中区去撑（见下），否则 chip 会变成
-      // 48 + 2×4 = 56 高。
-      padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.sm),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-        borderRadius: SpbRadius.inputAll,
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            invalid ? Icons.error_outline : Icons.insert_drive_file_outlined,
-            size: SpbSpacing.md,
-            color: color,
-          ),
-          const SizedBox(width: SpbSpacing.xs),
-          Flexible(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 180),
-              child: Text(
-                name,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ),
-          ),
-          const SizedBox(width: SpbSpacing.xs),
-          Text(
-            size,
-            style: SpbType.listMeta(Theme.of(context).textTheme)
-                ?.copyWith(color: scheme.onSurfaceVariant),
-          ),
-          if (onRemove != null) ...[
-            const SizedBox(width: SpbSpacing.xs),
-            // ## 为什么必须包 Semantics（issue #24）
-            //
-            // 这个按钮**没有任何可见文本**（只是一个 ✕ 图标），屏幕阅读器
-            // 在它上面只会念出「按钮」——用户不知道移除的是哪个附件。
-            //
-            // `label` 带上文件名：一个 chip 一个节点，逐个念出来才分得清。
-            // 不能用 `tooltip` 代替：移动端没有悬停，提示永远不会出现。
-            Semantics(
-              button: true,
-              label: '移除附件 $name',
-              child: InkWell(
-                onTap: onRemove,
-                // ## 命中区 48 dp，可见图标仍只有 16 dp
-                //
-                // 直接给图标包 `InkWell` 会让触控目标就是那个 16 dp 的叉：
-                // 移动端几乎点不中，也低于 WCAG 2.5.8 的 24×24 下限。
-                // 图标尺寸不变、由外层撑出命中区，视觉上仍是小叉。
-                child: SizedBox(
-                  width: SpbSpacing.xxxl,
-                  height: SpbSpacing.xxxl,
-                  child: Center(
-                    child: Icon(Icons.close, size: SpbSpacing.md, color: color),
-                  ),
-                ),
-              ),
-            ),
-          ] else
-            // 提交中按钮会消失；留同尺寸占位，否则 chip 会从 48 高缩回 24，
-            // 整个附件区在「点发送」那一刻跳一下。
-            const SizedBox(width: SpbSpacing.xxxl, height: SpbSpacing.xxxl),
-        ],
-      ),
     );
   }
 }

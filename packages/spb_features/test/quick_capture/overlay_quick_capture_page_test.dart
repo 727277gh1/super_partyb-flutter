@@ -11,6 +11,18 @@ import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
 import 'package:spb_platform/spb_platform.dart';
 
+class _SlowFile implements DroppedFile {
+  final size = Completer<int>();
+  @override
+  String get name => 'slow.txt';
+  @override
+  String? get path => null;
+  @override
+  Future<int> length() => size.future;
+  @override
+  Future<List<int>> readBytes() async => [1];
+}
+
 /// 记录调用参数的假 submit。
 ///
 /// ## 为什么记录 attachments 的**文件名**而不是完整对象
@@ -115,6 +127,46 @@ void main() {
   );
 
   group('附件来源', () {
+    testWidgets('并发拖入文件时，最后一个大小读完前按钮与 Enter 都不能发送', (tester) async {
+      await tester.pumpWidget(build());
+      await tester.enterText(find.byKey(const Key('overlay-input')), '消息');
+      final slow = _SlowFile();
+      dragDrop.captured!([slow]);
+      dragDrop.captured!([_file('fast.txt')]);
+      await tester.pumpAndSettle();
+      final send = find.byKey(const Key('overlay-submit'));
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(submit.calls, isEmpty);
+      slow.size.complete(1);
+      await tester.pumpAndSettle();
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(
+        submit.calls.single.names,
+        unorderedEquals(['slow.txt', 'fast.txt']),
+      );
+    });
+
+    testWidgets('清空草稿后迟到的大小读取不能带回附件或解除下一批的等待', (tester) async {
+      await tester.pumpWidget(build());
+      final old = _SlowFile();
+      final current = _SlowFile();
+      dragDrop.captured!([old]);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('overlay-cancel')));
+      await tester.enterText(find.byKey(const Key('overlay-input')), '新稿');
+      dragDrop.captured!([current]);
+      old.size.complete(1);
+      await tester.pumpAndSettle();
+      expect(find.text('slow.txt'), findsNothing);
+      final send = find.byKey(const Key('overlay-submit'));
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      current.size.complete(1);
+      await tester.pumpAndSettle();
+      expect(find.text('slow.txt'), findsOneWidget);
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+    });
     testWidgets('有磁盘路径的附件 → 带 path 交给上层（不预读字节）', (tester) async {
       // 必须是**真实存在**的文件：_addFiles 会读 length()，读不到会标记
       // size=-1 并禁用提交（那是「文件已不可用」的正常路径，不是本测试要验的）。

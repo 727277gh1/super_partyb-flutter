@@ -1294,7 +1294,8 @@ desktop 313 项、mobile 282 项通过；`dart analyze .`、`dart format`、
 | 文件 | 内容 |
 |---|---|
 | `quick_capture_pages.dart` | library 本体：imports + `part` + `QuickCaptureHost`（宿主契约）+ `_QuickCaptureCore<T>`（共用状态机，`extends State<T> with WidgetsBindingObserver`）+ 共用类型 |
-| `overlay_quick_capture_page.dart` | `OverlayQuickCapturePage` + `_OverlayQuickCapturePageState`（`_buildCard` / 附件 chip / 状态行 / 底部条 / `_ContentHeightReporter`）+ `_PendingAttachment` 等 |
+| `overlay_quick_capture_page.dart` | `OverlayQuickCapturePage` + `_OverlayQuickCapturePageState`（`_buildCard` / 状态行 / 底部条 / `_ContentHeightReporter`） |
+| `capture_attachments.dart` | `CaptureAttachments` 管理附件草稿，`CaptureAttachmentList` 渲染附件 chip |
 | `assistant_page.dart` | `AssistantPage` + `_AssistantPageState`（`_buildHandsFreeCard` / 对话流 / 回复区 / 播报 / `_HandsFreeNotice` / `_TranscriptionWait`） |
 | `assistant_view.dart` | 不变（纯展示组件） |
 
@@ -1377,6 +1378,10 @@ desktop 313 项、mobile 282 项通过；`dart analyze .`、`dart format`、
 验证覆盖迟到回调、前缀保留与去重、静音正文收尾、超时、清空和页面资格撤回；
 快速输入、助手页、媒体预览及两端宿主接线回归通过。真实麦克风与交互验收仍待
 设备完成。共享 core 仍承担采集、决策、附件、提交协调和历史回看。
+
+### 11.28.4 附件导入与发送资格
+
+`CaptureAttachments` 从选择、粘贴、拖入或接收分享开始计数，直到所有文件大小读取完成。此前只有初始分享文件阻止发送，拖入文件尚未读完时按 Enter 可能漏发附件。按钮、Enter 和语音发送现在共用导入状态。清空和销毁会使在途读取失效，旧结果不能恢复附件或解除新一批的等待。磁盘文件仍只在上传阶段按路径读取。
 
 ### 11.29 历史改读 group 的 turn（不再在页面里攒副本）
 
@@ -1493,7 +1498,7 @@ TTS 外放是否误命中「跳过/停止」、设备被抢占后的恢复仍按
 
 | 决定 | 为什么 |
 |---|---|
-| `_buildAttachmentList` 上移到 `_QuickCaptureCore`，助手页在输入区上方渲染同一组 chip（固定区，不随对话滚动） | 附件是「下一句」的一部分；与悬浮窗同一视觉与移除语义，超限附件同样强制展开 |
+| `CaptureAttachmentList` 由两页共用，助手页在输入区上方渲染同一组 chip（固定区，不随对话滚动） | 附件是「下一句」的一部分；与悬浮窗同一视觉与移除语义，超限附件同样强制展开 |
 | 输入框 `suffixIcon` 复用 `overlay-attach` 回形针；拖入时在反馈槽提示「松开即可添加文件」 | 助手页也是发消息入口；拖入此前无任何可见反馈 |
 | `_AttachmentChip` 名称改 `Flexible` | 3x 字号 + 360dp 下 chip 内 `Row` 横向溢出 43px（新布局测试抓到） |
 | `_addFiles` 只在「非自动开麦助手页或桌面端」把焦点还给输入框 | 移动端自动开麦时抢焦点会弹软键盘盖住语音界面 |

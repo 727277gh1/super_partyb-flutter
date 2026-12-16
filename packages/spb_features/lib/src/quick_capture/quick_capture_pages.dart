@@ -15,9 +15,13 @@ import 'package:spb_ui/spb_ui.dart';
 import '../chat/agent_media_preview.dart';
 import '../settings/voice_activation_card.dart';
 import 'assistant_view.dart';
+import 'capture_attachments.dart';
 import 'current_reply_session.dart';
 import 'voice_command.dart';
 import 'voice_draft_edit_panel.dart';
+
+export 'capture_attachments.dart'
+    show kOverlayMaxAttachmentBytes, kOverlayMaxVisibleAttachments;
 
 part 'overlay_quick_capture_page.dart';
 part 'assistant_page.dart';
@@ -75,26 +79,6 @@ typedef VoiceDraftEditCancellable = Future<VoiceDraftEditResponse> Function(
   VoiceDraftEditRequest request,
   CancelSignal signal,
 );
-
-/// 单个附件的上限（字节）。
-///
-/// ## 为什么客户端也要设一个上限
-///
-/// 服务端（mq-server）有自己的上限（默认 50 MiB，可配）。客户端设这个是
-/// **体验**考虑而非安全：让用户立刻知道「这个文件太大了」，而不是上传到
-/// 99% 才被 413 拒绝。故取值与服务端默认一致，但**不作为唯一防线**——
-/// 服务端返回 413 时仍要正确处理（见 [_OverlayQuickCapturePageState._submit]）。
-///
-/// 若服务端把上限调小，客户端这个值会偏大：用户仍会看到服务端的 413 提示，
-/// 只是晚了一点。这个偏差是可接受的（反过来调大才会造成误导）。
-const int kOverlayMaxAttachmentBytes = 50 * 1024 * 1024;
-
-/// 附件区折叠前最多直接渲染几个 chip（其余收进 `+N`）。
-///
-/// 窗口高度贴合内容（[onContentHeight]），每多一排 chip 窗口就长高一截，
-/// 看上去像「拖个文件窗就跳一下」。钉在 3 个：720 宽下刚好两排，再多也
-/// 不再长高；超限或不可读的附件例外（见 `_attachmentsCollapsed`）。
-const int kOverlayMaxVisibleAttachments = 3;
 
 /// 读取某个 group 最近的几轮对话（旧 → 新）。
 typedef HandsFreeTurnsLoader = Future<List<HandsFreeTurn>> Function(
@@ -345,15 +329,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
 
-  final _attachments = <_PendingAttachment>[];
-
-  /// 附件区是否已展开（超过 [kOverlayMaxVisibleAttachments] 时才有意义）。
-  /// 附件区是否已展开（超过 [kOverlayMaxVisibleAttachments] 时才有意义）。
-  bool _attachmentsExpanded = false;
+  final _attachments = CaptureAttachments();
+  bool get _hasOversizedAttachment => _attachments.hasInvalid;
 
   bool _busy = false;
   bool _dragging = false;
-  bool _loadingInitialFiles = false;
 
   /// 一次性提示（提交结果）。null 表示无提示。
   ///
@@ -764,7 +744,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         lifecycle != AppLifecycleState.hidden &&
         lifecycle != AppLifecycleState.paused &&
         lifecycle != AppLifecycleState.detached;
-    _currentReply.addListener(_onCurrentReplyChanged);
+    _attachments.addListener(_onSessionChanged);
+    _currentReply.addListener(_onSessionChanged);
     _accountScope = widget.submissionAccountId?.call() ?? '';
     _controller.text = widget.initialText;
     _continuousSession = ContinuousVoiceSession(
@@ -815,10 +796,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       });
     }
     if (widget.initialFiles.isNotEmpty) {
-      _loadingInitialFiles = true;
-      _addFiles(widget.initialFiles).whenComplete(() {
-        if (mounted) setState(() => _loadingInitialFiles = false);
-      });
+      unawaited(_addFiles(widget.initialFiles));
     }
   }
 
@@ -1284,12 +1262,13 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       draftText: draftText.trim(),
       revision: _continuousSession.revision,
       echoedRevision: _continuousSession.revision,
-      attachmentVersion: _attachments.length,
+      attachmentVersion: _attachments.revision,
       foreground: _pageActive,
       // 这里**不**看 `ContinuousVoiceSession.isProcessing`：本次确认句自己就
       // 处于暂存/处理态，那是串行化的前提而不是「还有别的工作在跑」。
       // 其余在途工作（改写、附件、填列、提交）仍必须算作处理中。
       processing:
+          _attachments.loading ||
           _editBusy ||
           _fillBusy ||
           _busy ||
@@ -1357,8 +1336,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     setState(() => _hint = null);
     // 本方法在控制器的监听回调里同步执行；提交要读写输入框与附件，
     // 放到下一帧再原子认领，避免在通知回调中重入页面状态。
+    final revision = session.revision;
+    final attachmentRevision = _attachments.revision;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted ||
+          session.revision != revision ||
+          _attachments.revision != attachmentRevision) {
+        return;
+      }
       unawaited(_claimAndSubmit(automatic: true));
     });
   }
@@ -2121,7 +2106,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         draftText: session.text.trim(),
         revision: session.revision,
         echoedRevision: session.revision,
-        attachmentVersion: _attachments.length,
+        attachmentVersion: _attachments.revision,
         recoveryEpoch: _reentry.epoch,
       ),
     )) {
@@ -2590,7 +2575,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   @override
   void dispose() {
-    _currentReply.removeListener(_onCurrentReplyChanged);
+    _attachments.dispose();
+    _currentReply.removeListener(_onSessionChanged);
     WidgetsBinding.instance.removeObserver(this);
     // 先排队关闭常亮，再走原有清理；异步平台调用不阻塞 dispose。
     _pageActivityEpoch++;
@@ -2689,7 +2675,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 的确认框。两处若各写一遍，迟早会出现「Esc 认为有草稿、返回键认为没有」
   /// 的不一致——表现就是其中一条路径静默丢掉用户刚打的东西。
   bool get _hasDraft =>
-      _controller.text.trim().isNotEmpty || _attachments.isNotEmpty;
+      _controller.text.trim().isNotEmpty ||
+      _attachments.isNotEmpty ||
+      _attachments.loading;
 
   bool get _hasPendingVoice {
     final voice = widget.voiceActivation;
@@ -2710,7 +2698,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       !_busy &&
       !_fillBusy &&
       (!_fillMode || widget.fillController?.reply == null) &&
-      !_loadingInitialFiles &&
+      !_attachments.loading &&
       _hasDraft &&
       !(widget.voiceActivation?.busy ?? false) &&
       // 在途转写时提交会把还没回填的一句挡在外面；等它落地或失败。
@@ -2726,69 +2714,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       // 有未解决语音候选时按钮/Enter 都不能绕过领域资格（V2 不自动发送）。
       _decisionSession.sendAllowed;
 
-  /// 是否有附件超限（超限时禁止提交并给出明确提示）。
-  /// 是否有附件超限（超限时禁止提交并给出明确提示）。
-  bool get _hasOversizedAttachment =>
-      _attachments.any((a) => a.tooLarge || a.size < 0);
-
-  /// 附件是否该折叠（只渲染前 [kOverlayMaxVisibleAttachments] 个 + `+N`）。
-  ///
-  /// 有超限/不可读的附件时**强制展开**：把「为什么发不出去」的那个附件藏在
-  /// `+N` 后面，用户只会看到一个没有理由的禁用按钮。
-  bool get _attachmentsCollapsed =>
-      _attachments.length > kOverlayMaxVisibleAttachments &&
-      !_attachmentsExpanded &&
-      !_hasOversizedAttachment;
-
-  /// 附件 chip 列表（名称 + 大小 + 移除），悬浮窗与助手页共用。
-  ///
-  /// 超限/不可读的附件由 [_attachmentsCollapsed] 强制展开，保证「为什么发不
-  /// 出去」的附件与移除入口同时可见（§6.125 §11.32）。
-  Widget _buildAttachmentList(ColorScheme scheme) {
-    final collapsed = _attachmentsCollapsed;
-    final visible = collapsed
-        ? kOverlayMaxVisibleAttachments
-        : _attachments.length;
-    final hidden = _attachments.length - visible;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
-      child: Wrap(
-        spacing: SpbSpacing.sm,
-        runSpacing: SpbSpacing.xs,
-        children: [
-          // 索引必须用**真实**下标（折叠时也是）：移除靠 removeAt(i)。
-          for (var i = 0; i < visible; i++)
-            _AttachmentChip(
-              key: ValueKey('overlay-attachment-$i'),
-              name: _attachments[i].displayName,
-              size: _attachments[i].displaySize,
-              invalid: _attachments[i].tooLarge || _attachments[i].size < 0,
-              onRemove: _busy
-                  ? null
-                  : () => setState(() => _attachments.removeAt(i)),
-            ),
-          if (hidden > 0)
-            _AttachmentOverflowChip(
-              key: const ValueKey('overlay-attachment-more'),
-              label: '+$hidden',
-              tooltip: '展开其余 $hidden 个附件',
-              icon: Icons.expand_more,
-              onPressed: () => setState(() => _attachmentsExpanded = true),
-            )
-          else if (_attachments.length > kOverlayMaxVisibleAttachments)
-            _AttachmentOverflowChip(
-              key: const ValueKey('overlay-attachment-more'),
-              label: '收起',
-              tooltip: '收起附件列表',
-              icon: Icons.expand_less,
-              onPressed: () => setState(() => _attachmentsExpanded = false),
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// 入口（按钮/Enter）的受控提交：先统一过门控，再认领事务。
   /// 入口（按钮/Enter）的受控提交：先统一过门控，再认领事务。
   Future<void> _handleSubmit({bool automatic = false}) async {
     if (!_canSubmit) return;
@@ -2801,7 +2726,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// `VoiceSendAuthorization`）；这里只负责「原子认领 → 冻结版本 → 停采集」，
   /// 因此确认句与提交事务不会在两次 await 之间被另一句语音改掉。
   Future<void> _claimAndSubmit({required bool automatic}) async {
-    if (_busy || !_pageActive) return;
+    if (_busy || !_pageActive || _attachments.loading) return;
     final activityEpoch = _pageActivityEpoch;
     if (_fillMode) {
       if (_attachments.isNotEmpty) {
@@ -2826,7 +2751,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     // 先快照再清空：提交是异步的（网络往返），若等它完成再清空，用户在等待
     // 期间会看到输入框里还留着刚发出去的内容，容易误以为没发出去而再按一次
     // Enter（重复投递）。
-    final files = _attachments.map((a) => a.file).toList();
+    final files = _attachments.snapshot();
 
     // 原子认领必须发生在任何异步读文件/上传之前：双击、Enter 与语音抢跑时，
     // 事务表只会返回同一个 request_id，不会出现两个替代键。
@@ -3064,7 +2989,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
   }
 
-  void _onCurrentReplyChanged() {
+  void _onSessionChanged() {
     if (mounted) setState(() {});
   }
 
@@ -3282,29 +3207,19 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     unawaited(_handleSystemBack());
   }
 
-  Future<void> _addFiles(List<DroppedFile> files) async {
+  Future<void> _addFiles(List<DroppedFile> files) => _importFiles(() => files);
+
+  Future<void> _importFiles(
+    FutureOr<List<DroppedFile>> Function() source,
+  ) async {
     if (_busy || _fillBusy) return;
     if (_fillMode) {
       setState(() => _hint = const Hint('生成并填入目前只支持文字', HintKind.warn));
       return;
     }
-    final added = <_PendingAttachment>[];
-    for (final f in files) {
-      var size = -1;
-      try {
-        size = await f.length();
-      } on Object catch (e) {
-        // 读不到大小（文件已删除/无权限）：仍加入列表并标记 -1，
-        // 让用户在列表里看到它并自行移除，而不是静默丢弃。
-        SpbLog.warn('读取附件大小失败', {'name': f.name, 'error': '$e'});
-      }
-      added.add(_PendingAttachment(file: f, size: size));
-    }
-    if (!mounted) return;
-    setState(() {
-      _attachments.addAll(added);
-      _hint = null;
-    });
+    final added = await _attachments.importFiles(source);
+    if (!mounted || !added) return;
+    setState(() => _hint = null);
     // 加入附件后保持焦点：用户下一步多半是打字。
     // 移动端自动开麦的助手页不抢焦点，否则软键盘会盖住语音界面（§6.125 §11.32）。
     if (!handsFree ||
@@ -3319,17 +3234,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     //
     // 两端都用它：`file_selector` 在 Android/iOS 上同样已实现，手机上「拍照/
     // 选图再问」比桌面更常见。只有**拖拽**是移动端没有的（注入 Noop 能力）。
-    // `pickFilesForOverlay` 在平台不支持或用户取消时静默返回空。
-    final files = await pickFilesForOverlay();
-    if (files.isEmpty) return;
-    await _addFiles(files);
+    await _importFiles(pickFilesForOverlay);
   }
 
   Future<void> _pasteFromClipboard() async {
     if (_fillMode || _fillBusy) return;
-    final files = await readClipboardFiles();
-    if (files.isEmpty) return;
-    await _addFiles(files);
+    await _importFiles(readClipboardFiles);
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
@@ -3734,7 +3644,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     // 就永远不可达（附件超限本身不在 `_canSubmit` 里）。
     if (_canSubmit && !_hasOversizedAttachment) return null;
     if (_busy || _fillBusy || !_pageActive) return null;
-    if (_loadingInitialFiles) return '正在导入附件…';
+    if (_attachments.loading) return '正在导入附件…';
     final voice = widget.voiceActivation;
     if (voice != null && voice.busy) {
       return switch (voice.phase) {
