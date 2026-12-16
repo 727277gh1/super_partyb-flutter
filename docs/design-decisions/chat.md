@@ -139,7 +139,7 @@ webapp 在 `errorType === 'session_expired'` 时先逐个 `restoreChatSession` �
 |---|---|---|
 | `spb_domain` | `conversation_search.dart`：`searchConversationItems(items, query)` → `ConversationSearchResult`（命中项 + 摘要 + 是否截断） | 匹配/摘要/排序是**正确性核心**，须能无头单测 |
 | `spb_ui` | `HighlightedText`（命中片段高亮） | 无业务语义的展示组件 |
-| `spb_features` | `conversation_search_sheet.dart`（面板）+ `ConversationPage` 的 `_openSearch` / `_scrollToItem` | 需要页面的 `ScrollController` 与 `_items` |
+| `spb_features` | `conversation_search_sheet.dart`（面板）+ `ConversationPage._openSearch` / `ConversationTimelineController._scrollToItem` | 需要页面时间线的 `ScrollController` 与 `_items` |
 
 #### 四个易写错的点
 
@@ -938,7 +938,7 @@ SSE 重连（connected）     → _loadUsageSummaryQuietly() 再对一次账（�
 
 #### 读数区 UI（2026-11 压缩：默认收起为一行）
 
-`ConversationUsageBar`（`conversation_page.dart`）渲染条件
+`ConversationUsageBar`（`conversation_widgets.dart`）渲染条件
 `(_contextUsage?.hasData) || (_usageSummary?.hasData)`——只有上下文也渲染，
 只有账单也渲染，两者并存时同一条 bar。**初版把「Token 消耗 / 输入输出明细 /
 上下文水位」纵向堆三行，用户报「左上角统计占太多纵向空间」**——它是读数，
@@ -2456,3 +2456,12 @@ MediaProjection 的直接屏幕抓取，也不申请系统悬浮窗权限。
 系统截图分享分别进入，验证成功后回到各自来源，并覆盖未登录/锁定、取消与上传失败。
 磁贴另验 Android 13 及以下与 Android 14+：主应用关闭/后台、系统锁屏、应用锁定时
 复制并呼出；确认先解锁再预填，发送或取消返回原应用，空剪贴板可手动输入。
+
+
+## 6.126 对话页展示组件与时间线视口提取（2026-12）
+
+`ConversationPage` 的尾部独立展示组件迁到 `conversation_widgets.dart`（用量条、TTS 状态条、离线提示、锚点返回/提示卡、溢出菜单、连接指示、各类归属/目标/诊断提示）；`ConversationOverflowItem` 与 `formatTokenCount` 由 `conversation_page.dart` 继续 re-export，调用方与测试 API 不变。
+
+时间线视口整体迁入 `ConversationTimelineController`（`spb_features/lib/src/chat/conversation_timeline_controller.dart`）：`ScrollController`、行定位键与高度缓存、展示行缓存、跟随最新/自动追底、深链锚点解析与有界补页、上翻分页、搜索与轮次跳转、轮次刻度高亮都归控制器持有；异步流程在控制器内部自行处理代次、取消与重试，页面只保留布局装配、回调透传和展示条件。控制器通过回调读取当前 `widget` 的 `onLoadOlder` / `anchorTurnId` / `onAnchorResolved`，页面销毁时统一 `dispose`；两端 `ConversationPage` 接线参数与既有行为保持不变。
+
+验证：`conversation_page_*` 18 个测试文件全部通过（锚点、时间线、流式、轮次刻度、历史滚动、行键、性能、工具批等），`dart analyze .` 与仓库守卫通过。

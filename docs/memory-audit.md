@@ -41,9 +41,9 @@
 | # | 机制 | 上界 / 清理时机 | 位置 |
 |---|---|---|---|
 | A12 | 气泡 widget 缓存 `_bubbleCache`（超限丢弃前半量） | 200 条 | `packages/spb_features/lib/src/chat/conversation_page.dart:685`、`:2207` |
-| A13 | keep-alive 有界（尾部窗口 × 长度阈值） | 12 条 × ≥400 字符 | `conversation_page.dart:601`、`:617` |
+| A13 | keep-alive 有界（尾部窗口 × 长度阈值） | 12 条 × ≥400 字符 | `conversation_timeline_controller.dart`（`_keepAliveMinChars` / `_keepAliveWindow`） |
 | A14 | 缩略图 Future 记忆 `_thumbnailMemo` | 切对话清空 | `conversation_page.dart:764`、`:1142` |
-| A15 | 展示行缓存 `_displayRows`（`identical` 判据，单份） | O(1) 份 | `conversation_page.dart:2000` 附近 |
+| A15 | 展示行缓存 `_displayRows`（`identical` 判据，单份） | O(1) 份 | `conversation_timeline_controller.dart` |
 | A16 | `RowLocateRegistry` 键注册 + `recycle(liveIds)` 回收（不许 `clear()`，§6.18） | 只留当前时间线的行 | `packages/spb_features/lib/src/chat/row_locate_registry.dart:60`、`:126` |
 | A17 | `ToolCallTile._hasFailed` 派生量缓存（单份 bool） | O(1) | `packages/spb_features/lib/src/chat/tool_call_tile.dart:58` |
 | A18 | 桌面端文件通知去重 `_seenFileItemIds` | 切对话重置 | `apps/spb_desktop/lib/router.dart:918`、`:1438` |
@@ -79,7 +79,7 @@
 | # | 项 | 成本（文档口径） | 为什么不动 | 依据 |
 |---|---|---|---|---|
 | K1 | 桌面侧边栏 `Offstage` 常驻（`_sidebarEverShown` 惰性守卫） | ~130KB 固定 + 已加载交付物清单（5666 文件约 2.6MB） | 换「再展开零延迟、零请求、滚动位置保留」；`RenderOffstage` 实测收起时释放 0 elements | AGENTS.md §6.46（`apps/spb_desktop/lib/router.dart:745`、`:1835`） |
-| K2 | `scrollCacheExtent = viewport(1.5)`（+ `addRepaintBoundaries: false`，§6.51） | 同时挂载行数变多 | 换掉「帧内 Markdown 冷解析」（实测合计帧时 326.9→240.7ms）；§6.51 的整行绘制缓存移除是规避设备故障的局部规避，**待故障设备复核** | AGENTS.md §6.47 / §6.51（`conversation_page.dart:2060`、`:2090`） |
+| K2 | `scrollCacheExtent = viewport(1.5)`（+ `addRepaintBoundaries: false`，§6.51） | 同时挂载行数变多 | 换掉「帧内 Markdown 冷解析」（实测合计帧时 326.9→240.7ms）；§6.51 的整行绘制缓存移除是规避设备故障的局部规避，**待故障设备复核** | AGENTS.md §6.47 / §6.51（`conversation_page.dart` 的 `_buildTimeline`） |
 | K3 | `maxBufferEvents = 2000` / `_keepAliveWindow = 12` / `_bubbleCacheLimit = 200` | 时间线数据 + 解析缓存常驻 | 三者都经实测校准（归约 2000 条 1767µs；短回复不值得常驻），有测试钉住契约 | AGENTS.md §6.47 / §6.48 |
 | K4 | `GroupListPage._groups` 无条数上限（offset 分页累积，仅 refresh 清空；另有 `_seenIds` 同步无界） | 每条一个 group 对象 | 列表语义=用户 group 总数；清空会丢「已加载的分页」，需重拉 | AGENTS.md §6.10（`packages/spb_features/lib/src/chat/group_list_page.dart:223`、`:466`） |
 | K5 | `Agenda`/目标历史等面板 State（`IndexedStack` 已激活 tab 常驻挂载） | 数面板份的 State 与已加载数据 | 同 K1 的取向（切 tab 不销毁，issue #16），载体本身是设计 | AGENTS.md §6.46 |
@@ -160,7 +160,7 @@
 | J1 | 结束时切换父链导致 Markdown remount | `assistant_message_bubble.dart` | 已修：稳定 SelectionArea/SelectionContainer 父链，流式禁选；解析 State 和已定型段落复用、选择/恢复流式回归通过，见 performance.md §6.47（#72，Windows 待复核） |
 | J2 | `FileLogSink` 每条日志**同步写盘**（`writeAsBytesSync`，§6.57 有意如此） | `packages/spb_core/lib/src/log_file_sink.dart` | 这是 §6.57 明确记录的取舍：异步缓冲会在崩溃时丢最后一段，而「崩溃后仍能读到」正是该 sink 存在的唯一理由。真要优化应先降日志量，而不是改写法治 #73。**复核结论（2026-11-13，`spbf#73` 已关）：维持同步写**——翻案前置条件是先有「某热路径在刷日志」的读数（`PerfProbe` / 账本），而不是先改 sink |
 | J3 | 流式 fade 逐字动画（`charactersPerSecond: 600`） | `assistant_message_bubble.dart`（`GptMarkdown(animation: fade, ...)`） | 逐字揭示是**产品表达**而非性能缺陷；关掉会让长回复「一坨文字突然出现」。若要控成本，方向是「大回复降级为一次性显示」，须产品决定 #74。**复核结论（2026-11-13，`spbf#74` 已关）：维持现状**——无慢帧读数、离屏测也算不出来，采集方法（`SPB_FRAME_TIMING` + 长回复不滚动 + 看 `检测到慢帧`）已写进关闭评论 |
-| J4 | 追底动画被自己的像素通知和新事件反复重启 | `conversation_page.dart` | 已修：动画期间合并目标，完成后追最新高度；用户上滚停止、窗口缩放继续跟随，见 performance.md §6.47（#75，Windows 待复核） |
+| J4 | 追底动画被自己的像素通知和新事件反复重启 | `conversation_timeline_controller.dart` | 已修：动画期间合并目标，完成后追最新高度；用户上滚停止、窗口缩放继续跟随，见 performance.md §6.47（#75，Windows 待复核） |
 > G8/G10 已修；J1/J4 于 2026-11-10 完成本地修复和结构回归，设备表现仍待复核。
 > J2/J3 保留既有取舍（J2 已二次复核并关单，#73 结论：维持同步写；J3 按「无数据不改」关单，#74 采集方法见其关闭评论）。完整根因与判据见 [性能设计](design-decisions/performance.md) §6.47。
 

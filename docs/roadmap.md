@@ -97,6 +97,7 @@
 - [x] 快速输入草稿改写职责提取（[§11.28.1](design-decisions/hands-free-quick-chat.md#11281-草稿改写请求独立管理)）：`VoiceDraftEditController` 管理请求、取消和 busy 所有权，`VoiceDraftEditPanel` 独立展示；快速输入完整回归、相关 domain 与两端宿主接线测试通过。采集、回复播放、附件及提交协调仍待继续拆分
 - [x] 回复播放轮次与监听恢复提取（[§11.28.2](design-decisions/hands-free-quick-chat.md#11282-回复轮次与恢复监听独立管理)）：`ReplyPlaybackController` 持有轮次、监听意愿、租约和异步收尾锁，旧回调不能阻塞或释放新轮次收尾；快速输入、助手页、媒体预览与两端接线回归通过，真实设备验收待完成
 - [x] 当前回复会话完整迁出页面（[§11.28.3](design-decisions/hands-free-quick-chat.md#11283-当前回复会话完整迁出页面)）：`CurrentReplySession` 接管等待任务、正文/音频、看门狗、取消代次和播报标记，页面只处理展示衔接与资格；快速输入、助手页、媒体预览及两端接线回归通过，真实设备验收待完成
+- [x] 对话页独立展示组件与时间线视口提取（[§6.126](design-decisions/chat.md#6126-对话页展示组件与时间线视口提取2026-12)）：用量/TTS/离线/锚点/菜单/连接/提示组件迁至 `conversation_widgets.dart`，滚动、锚点补页、上翻分页、轮次导航、行定位与展示行缓存归 `ConversationTimelineController`；对话页 18 个测试文件、静态分析与仓库守卫通过
 - [x] 测试文件拆分（issue #48）：11 个 >1000 行 → 34 个，全部 < 1500 行（见 [§6.27](design-decisions/testing.md)）
 - [x] SSE 端到端（issue #48）：纯 Dart `dart:io HttpServer`，13 条（见 [§6.27](design-decisions/testing.md)）
 - [x] 零调用者端点契约测试（issue #49）：31 条真实 `HttpServer`，并修掉 `groupConfirmations` 缺 `/api` 的真实缺陷（见 [§6.28](design-decisions/chat.md)）

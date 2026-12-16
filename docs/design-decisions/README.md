@@ -157,3 +157,4 @@
 | §6.123 | 语音连续交互、意图决策与草稿修改：本地硬控制、向量候选、决策模型拒答、LLM 改写、VAD/声纹验证、发送风险门控与分阶段实施提案 | [`voice-interaction-decision.md`](voice-interaction-decision.md) |
 | §6.124 | 免手语音与 PartyB Agent 工具化：自然语言编辑草稿、输入会话与执行回执提案、已接线的语音重输/严格发送，当前缺陷与客户端优化方案转 §6.125 §11（未真机验收） | [`voice-agent-tools.md`](voice-agent-tools.md) |
 | §6.125 | 免手快速对话页与输入会话动作协议：既有大字页/取消/群回复 TTS/临时亮屏；§11 为迟到动作、前台/页面资源、再唤醒/失败恢复、TTS 收集及文字降级/播报取消修复、最近回复重播及有条件半双工续听，以及小屏交互适配（最终双端回归及真机验收待完成，动作协议仍为提案） | [`hands-free-quick-chat.md`](hands-free-quick-chat.md) |
+| §6.126 | 对话页展示组件与时间线视口提取：滚动/锚点/分页/轮次导航/展示行缓存迁入 `ConversationTimelineController`（2026-12） | [`chat.md`](chat.md) |
