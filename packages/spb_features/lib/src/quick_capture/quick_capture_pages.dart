@@ -432,7 +432,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 「播完要不要听」再协商一次。
   bool _replyListening = false;
 
-  /// 本轮播报期间麦克风是否处于「只听口令」的命令监听。
+  /// 本轮是否允许等待口令，播报时另按本机偏好决定是否关麦。
   ///
   /// 与 [_replyListening] 分开：手动重播也会开命令监听（这样能说「停止」），
   /// 但结束后不应把用户刚结束的听写会话重新拉起来。
@@ -482,15 +482,26 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     final voice = widget.voiceActivation;
     try {
-      // 提交时已经开好的监听直接复用；重播旧回复时才需要另开。
-      await voice?.monitorDuringReply(
-        onLocalCommand: _consumeLocalCommand,
-        onIgnoredUtterance: _onReplyUtteranceIgnored,
-      );
+      if (voice != null && !voice.loaded) {
+        await voice.initialize();
+        if (!_replyRoundCurrent(round, account, activity)) return false;
+      }
+      if (voice?.muteDuringPlayback == true) {
+        // 先确认关麦再出声。重播和切段会重复调用，已有的悬挂租约不重复关闭。
+        if (voice!.monitoringReply || !voice.replySuspended) {
+          await voice.suspendForReply();
+        }
+      } else {
+        await voice?.monitorDuringReply(
+          onLocalCommand: _consumeLocalCommand,
+          onIgnoredUtterance: _onReplyUtteranceIgnored,
+        );
+      }
     } catch (_) {
-      // 监听启动失败不能宣称已边播边听；保留明确恢复入口。
       if (_replyRoundCurrent(round, account, activity)) {
-        _pauseReplyLoop('无法开启播报监听');
+        _pauseReplyLoop(
+          voice?.muteDuringPlayback == true ? '无法确认麦克风已关闭，已取消播报' : '无法开启播报监听',
+        );
       }
       return false;
     }

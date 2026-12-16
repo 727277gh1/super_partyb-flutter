@@ -168,11 +168,19 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         voice?.continuousIdle == true;
     final error = voice?.phase == VoiceActivationPhase.error;
     final playing = _handsFreeStage == _HandsFreeStage.playing;
+    final protectedPlayback =
+        playing &&
+        _roundMonitoring &&
+        voice?.muteDuringPlayback == true &&
+        voice?.replySuspended == true &&
+        !monitoring;
     final active = _continuousActive && !_handsFreeManaged;
     final canToggle =
         !_busy && !_fillBusy && !_continuousStarting && voice != null;
     final action = _handsFreeManaged
-        ? (monitoring ? (playing ? '停播并关麦' : '关麦') : '无法开麦')
+        ? (monitoring || protectedPlayback
+              ? (playing ? '停播并关麦' : '关麦')
+              : '无法开麦')
         : active
         ? (paused ? '继续' : '暂停')
         : '开始听';
@@ -197,7 +205,8 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
           ? scheme.primary
           : scheme.onSurfaceVariant,
       action: action,
-      onToggleCapture: !canToggle || (_handsFreeManaged && !monitoring)
+      onToggleCapture:
+          !canToggle || (_handsFreeManaged && !monitoring && !protectedPlayback)
           ? null
           : () {
               if (_handsFreeManaged) {
@@ -223,7 +232,16 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     required bool paused,
   }) {
     if (_handsFreeManaged) {
-      if (voice?.monitoringReply != true) return '麦克风未开启';
+      if (voice?.monitoringReply != true) {
+        if (_roundMonitoring &&
+            voice?.muteDuringPlayback == true &&
+            voice?.replySuspended == true) {
+          return _handsFreeStage == _HandsFreeStage.playing
+              ? '播报时已关麦，请用按钮跳过或停止'
+              : '等待回复，麦克风已关闭';
+        }
+        return '麦克风未开启';
+      }
       return switch (_handsFreeStage) {
         _HandsFreeStage.playing => '只听口令：“跳过”或“停止”',
         _HandsFreeStage.waiting => _handsFreeNotice ?? '只听口令：“算了”',

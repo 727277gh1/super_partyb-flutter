@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:record/record.dart';
@@ -80,6 +81,10 @@ class _RecordPlatform extends RecordPlatform {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('com.atjog.spb/voice_processing');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late RecordPlatform previous;
   late _RecordPlatform platform;
   late RecordPcmAudioSource source;
@@ -110,7 +115,35 @@ void main() {
     await fixture.flush();
     await platform.states.close();
     RecordPlatform.instance = previous;
+    messenger.setMockMethodCallHandler(channel, null);
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  test('Android 采集诊断区分路径报告、系统支持和未知状态，查询失败不影响监听', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    for (final entry in {
+      'reported': AecStatus.reported,
+      'available': AecStatus.available,
+      'unavailable': AecStatus.unavailable,
+      'missing': AecStatus.unknown,
+    }.entries) {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'aecStatus');
+        expect(call.arguments, isNull);
+        if (entry.key == 'missing') {
+          throw PlatformException(code: 'private-detail');
+        }
+        return entry.key;
+      });
+      await activation.setEnabled(true);
+      await fixture.flush();
+      final snapshot = activation.diagnosticSnapshot();
+      expect(snapshot.lastAecStatus, entry.value);
+      expect(snapshot.report, contains('效果需实测'));
+      expect(snapshot.report, isNot(contains('private-detail')));
+      expect(activation.phase, VoiceActivationPhase.listening);
+      await activation.stop();
+    }
   });
 
   test('真实采集封装按 PCM16 16 kHz 单声道启动，暂停立即关闭并解释原因', () async {
@@ -174,8 +207,13 @@ void main() {
     test('$target 保持桌面唤醒配置，听写仍单独请求降噪', () async {
       debugDefaultTargetPlatformOverride = target;
       await activation.setEnabled(true);
+      await fixture.flush();
       expect(platform.requested!.noiseSuppress, isFalse);
       expect(platform.requested!.echoCancel, isFalse);
+      expect(
+        activation.diagnosticSnapshot().lastAecStatus,
+        AecStatus.notRequested,
+      );
       expect(platform.requested!.autoGain, isFalse);
       await activation.stop();
       await activation.startContinuousListening();
@@ -192,11 +230,24 @@ void main() {
   for (final target in [TargetPlatform.android, TargetPlatform.iOS]) {
     test('$target 注册、唤醒接管和文件录音使用相同语音处理，接管不重开麦', () async {
       debugDefaultTargetPlatformOverride = target;
+      if (target == TargetPlatform.android) {
+        messenger.setMockMethodCallHandler(
+          channel,
+          (_) async => throw MissingPluginException(),
+        );
+      }
       try {
         await activation.enroll();
         final enrollmentConfig = platform.requested!;
         await activation.stop();
         await activation.setEnabled(true);
+        await fixture.flush();
+        expect(
+          activation.diagnosticSnapshot().lastAecStatus,
+          target == TargetPlatform.iOS
+              ? AecStatus.voiceProcessing
+              : AecStatus.unknown,
+        );
         final startsBeforeWake = platform.requests.length;
         platform.pcm!.add(
           Uint8List.fromList([

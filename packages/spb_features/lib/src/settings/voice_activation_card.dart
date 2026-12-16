@@ -148,6 +148,16 @@ class _VoiceActivationSettingsCardState
                       : () => setState(() => _showEnrollment = true),
                   child: const Text('录制自定义唤醒词'),
                 ),
+              if (controller.saveMuteDuringPlayback != null)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('助手播报时关闭麦克风'),
+                  subtitle: const Text('外放容易误触时可开启。播报期间请用按钮跳过或停止，播完按原状态恢复听写。'),
+                  value: controller.muteDuringPlayback,
+                  onChanged: controller.canChangePlaybackPreference
+                      ? controller.setMuteDuringPlayback
+                      : null,
+                ),
               if (unified)
                 SwitchListTile(
                   title: const Text('优先听本人（实验功能）'),
@@ -155,7 +165,7 @@ class _VoiceActivationSettingsCardState
                     controller.enabled || controller.continuousMode
                         ? '请先停止监听，再更改说话人设置。'
                         : controller.hasSpeaker
-                        ? '按本机声纹筛选连续听写。不确定时不上传、不发送；不能用于身份认证。'
+                        ? '按本机声纹筛选连续听写和回复口令。短口令可能需要重说，不能用于身份认证。'
                         : '需要先在本机注册声纹。不保存原始录音。',
                   ),
                   value: controller.preferSpeaker,

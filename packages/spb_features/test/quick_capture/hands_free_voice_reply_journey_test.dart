@@ -235,12 +235,14 @@ class _Journey {
   _Journey(
     this.tester, {
     String transcript = '',
+    bool muteDuringPlayback = false,
     Future<LocalVoiceCommand?> Function(Uint8List)? recognize,
   }) {
     voice = VoiceActivationController(
       source: source,
       loadTemplates: () async => null,
       saveTemplates: (_) async {},
+      loadMuteDuringPlayback: () async => muteDuringPlayback,
       recognizeLocalCommand: recognize,
       transcribe: (_) async {
         uploads++;
@@ -570,6 +572,64 @@ void main() {
     expect(j.source.starts, 3);
     expect(j.enqueues, 1);
     expect(j.reply.runs, 1);
+    await j.close();
+  });
+
+  testWidgets('播报关麦仅关闭播放期采集，跨段保持关闭，重播跳过后也只恢复一次', (tester) async {
+    final j = _Journey(tester, muteDuringPlayback: true);
+    await j.mount();
+    await j.send();
+    expect(j.source.active, isTrue, reason: '等待仍能说算了');
+    await j.respond();
+    final player = j.players.single;
+    expect(player.playing, isTrue);
+    expect(j.source.active, isFalse);
+    expect(j.voice.monitoringReply, isFalse);
+    expect(find.text('播报时已关麦，请用按钮跳过或停止'), findsOneWidget);
+    player.finish();
+    await j.pump();
+    expect(player.opened.last, 'speech_t_2.mp3');
+    expect(j.source.active, isFalse);
+    expect(j.source.starts, 2);
+    player.finish();
+    await j.pump();
+    expect(j.voice.continuousMode, isTrue);
+    expect(j.source.starts, 3);
+    await j.speak('再读一遍刚才的回答');
+    expect(j.players.last.playing, isTrue);
+    expect(j.source.active, isFalse);
+    await tester.tap(find.byKey(const ValueKey('hands-free-skip-playback')));
+    await j.pump();
+    expect(j.voice.continuousMode, isTrue);
+    expect(j.source.starts, 4);
+    expect(j.uploads, 0);
+    await j.close();
+  });
+
+  testWidgets('播报关麦时顶栏仍能停播并撤销续听', (tester) async {
+    final j = _Journey(tester, muteDuringPlayback: true);
+    await j.mount();
+    await j.send();
+    await j.respond();
+    final player = j.players.single;
+    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    await j.pump();
+    expect(player.playing, isFalse);
+    expect(j.voice.replySuspended, isFalse);
+    expect(j.source.active, isFalse);
+    expect(j.source.starts, 2);
+    await j.close();
+  });
+
+  testWidgets('播报关麦失败时不开始外放', (tester) async {
+    final j = _Journey(tester, muteDuringPlayback: true);
+    await j.mount();
+    await j.send();
+    j.source.failStop = true;
+    await j.respond();
+    expect(j.players.where((player) => player.opened.isNotEmpty), isEmpty);
+    expect(j.voice.canResumeAfterReply, isFalse);
+    j.source.failStop = false;
     await j.close();
   });
 

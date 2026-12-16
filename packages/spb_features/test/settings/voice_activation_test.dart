@@ -113,6 +113,43 @@ void main() {
     activation.dispose();
   });
 
+  testWidgets('播报关麦开关保存选择，回复期间禁止切换', (tester) async {
+    final saved = <bool>[];
+    final activation = VoiceActivationController(
+      source: _UnusedAudio(),
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+      loadMuteDuringPlayback: () async => false,
+      saveMuteDuringPlayback: (value) async => saved.add(value),
+    );
+    addTearDown(activation.dispose);
+    await activation.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: VoiceActivationSettingsCard(controller: activation),
+          ),
+        ),
+      ),
+    );
+    final tile = find.widgetWithText(SwitchListTile, '助手播报时关闭麦克风');
+    await tester.ensureVisible(tile);
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(saved, [true]);
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    await activation.suspendForReply();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(tile).onChanged, isNull);
+    await activation.stopReplyMonitoring();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(tile).onChanged, isNotNull);
+  });
+
   testWidgets('回前台自动恢复监听开关只在移动端出现，默认关且可切换', (tester) async {
     final saved = <bool>[];
     final activation = VoiceActivationController(

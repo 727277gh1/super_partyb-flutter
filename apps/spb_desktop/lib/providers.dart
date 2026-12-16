@@ -645,6 +645,7 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
   final api = ref.watch(speechApiProvider);
   final caps = ref.watch(desktopCapabilitiesProvider);
   final key = 'voice.wake_templates.v1.$userId';
+  final muteKey = 'voice.mute_during_playback.v1.$userId';
   final fixedKey = 'voice.prefer_fixed_wake.v1.$userId';
   final controller = VoiceActivationController(
     source: sourceFactory(),
@@ -654,6 +655,10 @@ final voiceActivationProvider = Provider<VoiceActivationController?>((ref) {
         preferences.getBool(fixedKey, defaultValue: false),
     saveFixedWakePreference: (value) =>
         preferences.setBool(fixedKey, value: value),
+    loadMuteDuringPlayback: () =>
+        preferences.getBool(muteKey, defaultValue: false),
+    saveMuteDuringPlayback: (value) =>
+        preferences.setBool(muteKey, value: value),
     recognizeLocalCommand: LocalVoiceCommandRecognizer.recognize,
     loadTemplates: () => preferences.getString(key),
     saveTemplates: (value) => preferences.setString(key, value),

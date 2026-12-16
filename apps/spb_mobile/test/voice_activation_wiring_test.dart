@@ -262,6 +262,15 @@ void main() {
       final first = container.read(voiceActivationProvider)!;
       await first.initialize();
       expect(first.resumeOnForeground, isFalse, reason: '默认不能在回前台时自动开麦');
+      expect(first.muteDuringPlayback, isFalse);
+      await first.setMuteDuringPlayback(true);
+      expect(
+        await preferences.getBool(
+          'voice.mute_during_playback.v1.user-a',
+          defaultValue: false,
+        ),
+        isTrue,
+      );
       await first.setResumeOnForeground(true);
       expect(first.resumeOnForeground, isTrue);
       expect(
@@ -282,6 +291,7 @@ void main() {
       await container.read(currentUserIdProvider.future);
       final second = container.read(voiceActivationProvider)!;
       await second.initialize();
+      expect(second.muteDuringPlayback, isFalse);
       expect(second.resumeOnForeground, isFalse);
       expect(
         await preferences.getBool(

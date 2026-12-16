@@ -1,5 +1,13 @@
 package com.atjog.spb.spb_mobile
 
+import android.content.Context
+import android.media.AudioManager
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AudioEffect
+import android.os.Build
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
 import io.flutter.embedding.android.FlutterFragmentActivity
 import android.content.Intent
 import android.os.Bundle
@@ -18,6 +26,19 @@ import android.os.Bundle
  * `FlutterActivity` 等价，官方模板对需要插件 Fragment 的应用默认用它。
  */
 open class MainActivity : FlutterFragmentActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val app = applicationContext
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.atjog.spb/voice_processing")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "aecStatus") {
+                    result.success(runCatching { aecStatus(app) }.getOrDefault("unknown"))
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val forwarded = this !is QuickCaptureActivity && QuickCaptureActivity.forwardAuthIntent(intent)
         // 回调只由持有登录草稿的 engine 消费，避免两个 engine 竞争兑换同一授权码。
@@ -30,4 +51,22 @@ open class MainActivity : FlutterFragmentActivity() {
         if (this !is QuickCaptureActivity && QuickCaptureActivity.forwardAuthIntent(intent)) return
         super.onNewIntent(intent)
     }
+}
+
+// 只读系统效果列表。record_android 持有实际 session，不能创建第二个效果器抢控制权。
+// 插件不公开 session ID，匹配结果仅作诊断，不据此决定是否开麦。
+private fun aecStatus(context: Context): String {
+    val available = AcousticEchoCanceler.isAvailable()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val input = manager.activeRecordingConfigurations.singleOrNull {
+            it.clientAudioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION &&
+                it.clientFormat.sampleRate == 16000 && it.clientFormat.channelCount == 1
+        }
+        if (input != null && !input.isClientSilenced &&
+            input.effects.any { it.type == AudioEffect.EFFECT_TYPE_AEC }) {
+            return "reported"
+        }
+    }
+    return if (available) "available" else "unavailable"
 }

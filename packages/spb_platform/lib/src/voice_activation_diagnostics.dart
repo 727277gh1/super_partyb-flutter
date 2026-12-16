@@ -1,3 +1,5 @@
+import 'speech_record_config.dart';
+
 /// 仅包含本地状态和数值，不包含音频、模板特征、转写或账号信息。
 class VoiceActivationDiagnostics {
   const VoiceActivationDiagnostics({
@@ -21,6 +23,7 @@ class VoiceActivationDiagnostics {
     this.wakes = 0,
     this.lastFrameAgeMs,
     this.reason = '监听未开启',
+    this.lastAecStatus,
     this.events = const [],
   });
 
@@ -44,6 +47,7 @@ class VoiceActivationDiagnostics {
   final int wakes;
   final int? lastFrameAgeMs;
   final String reason;
+  final AecStatus? lastAecStatus;
   final List<String> events;
 
   static String score(double? value) => value?.toStringAsFixed(4) ?? '尚无有效路径';
@@ -55,6 +59,7 @@ class VoiceActivationDiagnostics {
       '唤醒方式：固定词（本地关键词检测）'
     else
       '模板：$templateCount；DTW 阈值：${threshold.toStringAsFixed(3)}',
+    if (lastAecStatus case final status?) '最近一次采集的回声消除：${status.label}（效果需实测）',
     '音频包：$packets；空包：$emptyPackets',
     '有效帧：$validFrames；全零帧：$zeroFrames（每帧 20 ms）',
     '最近有效帧：${lastFrameAgeMs == null ? '尚未收到' : '$lastFrameAgeMs ms 前'}',

@@ -25,6 +25,7 @@ export 'local_speaker.dart'
         prepareSpeakerPcm,
         speakerVerificationThresholdForDuration;
 
+export 'speech_record_config.dart' show AecStatus;
 export 'voice_activation_diagnostics.dart';
 
 /// PCM16 little-endian、16 kHz、单声道；可注入文件流或假设备做无头验证。
@@ -170,6 +171,8 @@ class VoiceActivationController extends ChangeNotifier {
     this.foregroundOnly = false,
     this.loadAutoResume,
     this.saveAutoResume,
+    this.loadMuteDuringPlayback,
+    this.saveMuteDuringPlayback,
     this.continuousConfig = const ContinuousCaptureConfig(),
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
@@ -375,11 +378,38 @@ class VoiceActivationController extends ChangeNotifier {
   /// 租约丢失计数，宿主可用它去重提示或使旧授权失效。
   int leaseLossRevision = 0;
 
+  final Future<bool> Function()? loadMuteDuringPlayback;
+  final Future<void> Function(bool)? saveMuteDuringPlayback;
+  bool _muteDuringPlayback = false;
+  bool get muteDuringPlayback => _muteDuringPlayback;
+  bool _savingPlaybackPreference = false;
+  bool get canChangePlaybackPreference =>
+      loaded &&
+      !_disposed &&
+      !_savingPlaybackPreference &&
+      !_replySuspended &&
+      saveMuteDuringPlayback != null;
+
+  Future<void> setMuteDuringPlayback(bool value) async {
+    if (!canChangePlaybackPreference) return;
+    _savingPlaybackPreference = true;
+    _notify();
+    try {
+      await saveMuteDuringPlayback!(value);
+      _muteDuringPlayback = value;
+    } catch (_) {
+      if (!_disposed) error = '保存播报麦克风设置失败';
+    } finally {
+      _savingPlaybackPreference = false;
+      _notify();
+    }
+  }
+
   bool _replySuspended = false;
   bool _replyRestoreWake = false;
   bool get replySuspended => _replySuspended;
 
-  /// 播报期间只监测音频活动，不进入唤醒、收句、转写或发送链路。
+  /// 等待或播报中只识别离线口令，不进入唤醒、转写或发送链路。
   bool get monitoringReply => _monitoringReply;
   bool _monitoringReply = false;
   bool get canResumeAfterReply =>
@@ -433,7 +463,7 @@ class VoiceActivationController extends ChangeNotifier {
 
   /// 播报许可结束后关闭监听，不恢复唤醒或连续听写。
   Future<void> stopReplyMonitoring() async {
-    if (_monitoringReply) await stop();
+    if (_monitoringReply || _replySuspended) await stop();
   }
 
   Future<bool> resumeAfterReply({
@@ -536,6 +566,7 @@ class VoiceActivationController extends ChangeNotifier {
     const VoiceActivationDiagnostics(),
   );
   Timer? _diagnosticsTimer;
+  AecStatus? _lastAecStatus;
   final _diagnosticEvents = Queue<String>();
   int _packets = 0;
   int _emptyPackets = 0;
@@ -587,6 +618,7 @@ class VoiceActivationController extends ChangeNotifier {
           ? null
           : _now().difference(last).inMilliseconds,
       reason: phase == VoiceActivationPhase.listening ? _decision : status,
+      lastAecStatus: _lastAecStatus,
       events: List.unmodifiable(_diagnosticEvents),
     );
   }
@@ -688,6 +720,14 @@ class VoiceActivationController extends ChangeNotifier {
     } catch (_) {
       // 偏好读失败不比模板损坏严重：退回默认关闭（不自动开麦）。
       _resumeOnForeground = false;
+    }
+    if (loadMuteDuringPlayback != null) {
+      try {
+        _muteDuringPlayback = await loadMuteDuringPlayback!();
+      } catch (_) {
+        // 读不到已存的隐私选择时按关麦处理。
+        _muteDuringPlayback = true;
+      }
     }
     if (_disposed) return;
     loaded = true;
@@ -995,6 +1035,16 @@ class VoiceActivationController extends ChangeNotifier {
           _command = BytesBuilder(copy: false);
           _frames = _silence = _speechFrames = 0;
         }
+        if (input is RecordPcmAudioSource) {
+          _lastAecStatus = null;
+          unawaited(
+            probeSpeechAec().then((status) {
+              if (_disposed || epoch != _epoch) return;
+              _lastAecStatus = status;
+              _publishDiagnostics();
+            }),
+          );
+        }
         final openedAt = _now();
         _subscription = stream.listen(
           (bytes) {
@@ -1039,7 +1089,10 @@ class VoiceActivationController extends ChangeNotifier {
     }
   }
 
+  bool _processingReplyCommand = false;
+
   void _resetAudio() {
+    _processingReplyCommand = false;
     _pending = [];
     _preRoll.clear();
     _enrollment.clear();
@@ -1073,9 +1126,10 @@ class VoiceActivationController extends ChangeNotifier {
       _lastAudio = _now();
       _validFrames += completeFrames;
     }
-    if (phase != VoiceActivationPhase.listening &&
-        phase != VoiceActivationPhase.enrolling &&
-        phase != VoiceActivationPhase.recording) {
+    if (_processingReplyCommand ||
+        (phase != VoiceActivationPhase.listening &&
+            phase != VoiceActivationPhase.enrolling &&
+            phase != VoiceActivationPhase.recording)) {
       _pending = data.sublist(completeFrames * frameBytes);
       return;
     }
@@ -1089,6 +1143,7 @@ class VoiceActivationController extends ChangeNotifier {
         return value / 32768;
       });
       _frame(samples, raw);
+      if (_processingReplyCommand) break;
       if (phase != VoiceActivationPhase.listening &&
           phase != VoiceActivationPhase.enrolling &&
           phase != VoiceActivationPhase.recording) {
@@ -1574,7 +1629,9 @@ class VoiceActivationController extends ChangeNotifier {
   }
 
   Future<void> finishRecording() async {
-    if (phase != VoiceActivationPhase.recording) return;
+    if (phase != VoiceActivationPhase.recording || _processingReplyCommand) {
+      return;
+    }
     if (_speechFrames < 5) {
       _returnToListening(
         _continuous ? '语音太短，$_retrySpeechHint' : '指令太短，$_retrySpeechHint',
@@ -1610,6 +1667,8 @@ class VoiceActivationController extends ChangeNotifier {
   /// 超过三秒的录音直接当「没在说口令」丢掉：这种长度不是口令，而把它送去
   /// 转写就会把外放的 TTS 当成用户输入（桌面端没有回声消除）。
   Future<void> _finishReplyCommand() async {
+    // 收句后推理期间只维护流的存活状态，避免后续静音帧重复收句。
+    _processingReplyCommand = true;
     var pcm = _command.takeBytes();
     const tailContextFrames = 10;
     const frameBytes = WakeWordMfcc.frameSamples * 2;
@@ -1639,13 +1698,40 @@ class VoiceActivationController extends ChangeNotifier {
       }
     }
     if (_disposed || epoch != _epoch || !_monitoringReply) return;
+    // 仅对命中的口令提取声纹，避免为每段外放运行 CAM++。
+    if (command != null && _preferSpeaker) {
+      final verified = await _matchesSpeaker(pcm)
+          .timeout(const Duration(seconds: 1), onTimeout: () => false);
+      if (_disposed || epoch != _epoch || !_monitoringReply) return;
+      if (!verified) {
+        command = null;
+        _diagnosticEvent('回复口令未通过声纹筛选');
+      }
+    }
+    _processingReplyCommand = false;
     final consume = _onLocalCommand;
     if (command == null || consume == null || !consume(command)) {
       _onIgnoredUtterance?.call();
-      if (_disposed || epoch != _epoch || !_monitoringReply) return;
     }
+    // 消费「停止」时回调会同步关闭监听，不能再把状态改回 listening。
+    if (_disposed || epoch != _epoch || !_monitoringReply) return;
     _resumeContinuousCapture();
     _diagnosticEvent('播报监听继续等待口令');
+  }
+
+  Future<bool> _matchesSpeaker(Uint8List pcm) async {
+    final reference = _reference;
+    final extract = speakerExtractor;
+    if (reference == null || extract == null) return false;
+    try {
+      final segment = prepareSpeakerPcm(pcm);
+      if (segment.pcm.isEmpty) return false;
+      final vector = await extract(segment.pcm);
+      return speakerSimilarity(reference, vector) >=
+          speakerVerificationThresholdForDuration(segment.voicedDuration);
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> retryTranscription() async {
@@ -1666,24 +1752,9 @@ class VoiceActivationController extends ChangeNotifier {
     _notify();
     try {
       if (_preferSpeaker && (_continuous || !_commandOnly)) {
-        var verified = false;
-        try {
-          if (_speechFrames >= 25 &&
-              _reference != null &&
-              speakerExtractor != null) {
-            final pcm = Uint8List.sublistView(audio, 44);
-            final segment = prepareSpeakerPcm(pcm);
-            if (segment.pcm.isNotEmpty) {
-              final vector = await speakerExtractor!(segment.pcm);
-              final threshold = speakerVerificationThresholdForDuration(
-                segment.voicedDuration,
-              );
-              verified = speakerSimilarity(_reference!, vector) >= threshold;
-            }
-          }
-        } catch (_) {
-          /* A missing model must never bypass the filter. */
-        }
+        final verified =
+            _speechFrames >= 25 &&
+            await _matchesSpeaker(Uint8List.sublistView(audio, 44));
         if (_disposed || epoch != _epoch || signal.isCancelled) return;
         if (!verified) {
           _transcribeSignal = null;
