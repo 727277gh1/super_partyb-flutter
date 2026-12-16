@@ -23,6 +23,17 @@ import 'user_preferences_card.dart';
 import 'continuous_voice_settings_card.dart';
 import 'voice_activation_card.dart';
 
+import 'instant_settings_cards.dart';
+import 'sync_settings_editor.dart';
+import 'sync_settings_section.dart';
+export 'instant_settings_cards.dart'
+    show
+        BiometricLockStatus,
+        LoadBiometricLock,
+        SaveBiometricLock,
+        LoadThemeMode,
+        SaveThemeMode;
+
 /// 弹出目录选择器。返回 null = 用户取消。
 typedef PickSettingsDirectory = Future<String?> Function();
 
@@ -43,63 +54,6 @@ typedef ExportDiagnostics = Future<DiagnosticsExportOutcome> Function();
 /// 报告」同一性质：它是平台能力的编排，判定留在装配层。测试注入一个立即返回
 /// 的报告，页面只负责渲染结论——否则页面测试得等 30 秒或造一个假 sink。
 typedef RunNotificationSelfTest = Future<NotificationSelfTestReport> Function();
-
-/// 读取主题模式偏好。
-typedef LoadThemeMode = Future<ThemeMode> Function();
-
-/// 保存主题模式偏好。
-///
-/// ## 为什么这个不是「整份提交」的 draft 的一部分
-///
-/// 主题是**即时反馈**项：用户点了「深色」就该立刻变深色。若并进 draft，
-/// 用户得再点一次「保存」才生效——而那时他已经在看着浅色界面确认「没生效」。
-/// 故本项独立注入、选中即保存（与通知订阅额度同一取舍）。
-typedef SaveThemeMode = Future<void> Function(ThemeMode mode);
-
-/// 「生物识别解锁」的当前状态（纯数据，issue #94）。
-///
-/// ## 为什么把「开关」和「设备可用性」一起返回
-///
-/// 两者必须同时展示，否则会出现两种骗人的界面：
-///
-/// - 设备不支持却把开关显示成「已关闭」——用户点开、验证、发现永远失败；
-/// - 设备可用但没读到时显示成「已开启」——用户以为手机在保护他，其实没有。
-///
-/// 故一次读到两者，由页面按可用性禁用开关并给出**具体**原因
-/// （「去系统设置录入指纹」与「这台设备没有指纹硬件」是两件事）。
-class BiometricLockStatus {
-  const BiometricLockStatus({
-    required this.enabled,
-    required this.availability,
-    this.gracePeriod = const Duration(seconds: 30),
-  });
-
-  /// 用户是否开启了本机门禁。
-  final bool enabled;
-
-  /// 设备可用性（`spb_platform` 的 `BiometricAvailability`）。
-  final BiometricAvailability availability;
-
-  /// 切后台多久后回来需要重新解锁（用于说明文字）。
-  final Duration gracePeriod;
-
-  /// 是否可以在本机完成验证。「有设备凭据但没录指纹」也算可以（会降级到密码）。
-  bool get usable => availability == BiometricAvailability.available;
-
-  /// 不可用时的原因（可用时为 null）。
-  String? get unavailableReason => switch (availability) {
-    BiometricAvailability.available => null,
-    BiometricAvailability.noCredentials => '未录入指纹 / Face ID，也未设置设备密码',
-    BiometricAvailability.noHardware => '此设备没有指纹 / Face ID 硬件',
-    BiometricAvailability.unsupported => '此平台不支持本机验证',
-  };
-}
-
-/// 读取「生物识别解锁」状态。
-typedef LoadBiometricLock = Future<BiometricLockStatus> Function();
-
-/// 保存「生物识别解锁」开关（选中即保存，与主题同理：需要即时反馈）。
-typedef SaveBiometricLock = Future<void> Function(bool enabled);
 
 /// 读取已保存的同步设置。
 typedef LoadSyncSettings = Future<SyncSettings> Function();
@@ -151,12 +105,6 @@ class DesktopIntegrationInfo {
   static const hidden = DesktopIntegrationInfo(visible: false);
 }
 
-/// 「全部删除」在清理策略对话框里的哨兵值。
-///
-/// 用哨兵而非第二个布尔变量：三个选项因此共用同一个 `RadioGroup<int>`，
-/// 选中状态只有一处真源，不会出现「天数与全部同时选中」的矛盾态。
-const int _pruneAllSentinel = -1;
-
 /// 设置页的标签。
 ///
 /// ## 为什么是两个标签而不是「一页到底」
@@ -203,7 +151,7 @@ enum SettingsTab {
 /// 用户可能连着改好几项（换目录 + 关媒体 + 调上限），期望它们**一起生效**。
 /// 若每项即时落盘，用户改到一半退出就会留下混合状态（新目录 + 旧范围），
 /// 而其中「目录」这一项还牵扯到状态重置事务。故本页维护一份 draft
-/// （[_draft]），只有点「保存」才调 [saveSettings]。
+/// （由 [SyncSettingsEditor] 持有），只有点「保存」才调 [saveSettings]。
 ///
 /// 「选目录」按钮同样只回填 draft——用户可能选错了想换一个，那时不该已经
 /// 把旧目录的状态清掉。
@@ -556,7 +504,7 @@ class _SettingsPageState extends State<SettingsPage>
   /// 当前标签（与 AppBar 里的 [TabBar] 同步）。
   ///
   /// 用 [TabController] 而不是自维护 index：交给它后，指示器动画与点击
-  /// 选中都是现成的；[_onTabChanged] 只负责把 index 同步进 build。
+  /// 选中都是现成的；[_onSettingsChanged] 在标签或同步草稿变化时触发重建。
   late final TabController _tabs = TabController(
     length: SettingsTab.values.length,
     initialIndex: widget.initialTab.index,
@@ -568,48 +516,23 @@ class _SettingsPageState extends State<SettingsPage>
   bool get _onGeneral => _tab == SettingsTab.general;
   bool get _onSync => _tab == SettingsTab.sync;
 
-  /// 表单草稿（编辑中，未落盘）。
-  SyncSettings? _draft;
-
-  /// 已落盘的设置（用于判断「有未保存改动」）。
-  SyncSettings? _saved;
-
-  /// 可勾选的对话（懒加载：只有展开「勾选若干」时才拉）。
-  List<ChatGroup>? _groups;
-  bool _loadingGroups = false;
-  String? _groupsError;
-
-  /// 本地统计。
-  LocalSyncStats? _stats;
-  bool _loadingStats = false;
-
-  bool _loading = true;
-  bool _saving = false;
-  bool _pruning = false;
+  late final _sync = SyncSettingsEditor(
+    loadSettings: () => widget.loadSettings(),
+    saveSettings: (settings) => widget.saveSettings(settings),
+    loadGroups: () => widget.loadGroups(),
+    scanGroups: () => widget.scanGroups(),
+    pickDirectory: () => widget.pickDirectory(),
+    onError: (message) => setState(() => _error = message),
+    onSaveFailed: () =>
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('保存失败，修改已保留，请重试'))),
+  );
 
   /// 正在登出（防重复提交）。
   bool _signingOut = false;
 
   /// 开机自启的当前状态。null = 尚未读到（或未接入）。
   bool? _launchAtStartup;
-
-  /// 当前主题模式。null = 尚未读到（或未接入）。
-  ///
-  /// ## 为什么单独存一份而不直接读 provider
-  ///
-  /// 本页不依赖 Riverpod（是纯 `StatefulWidget`，全靠注入），故主题值也走
-  /// 注入：读回来的值放这里供 RadioGroup 渲染，切换时调注入的保存回调。
-  /// 应用层（`MaterialApp.router` 的 `themeMode`）由 provider 驱动，
-  /// 本页只是它的一个编辑入口。
-  ThemeMode? _themeMode;
-
-  /// 「生物识别解锁」状态（null = 还没读到 / 未注入）。
-  ///
-  /// 与 [_themeMode] 同一处理：读不到就禁用开关，不假装成「已关闭」。
-  BiometricLockStatus? _biometricLock;
-
-  /// 正在写开关（防止连点产生两个并发写入）。
-  bool _togglingBiometric = false;
 
   /// 自启开关是否在途（防重复切换 + 禁用控件）。
   bool _togglingLaunch = false;
@@ -649,28 +572,16 @@ class _SettingsPageState extends State<SettingsPage>
 
   String? _error;
 
-  /// 「已保存」提示是否可见。
-  bool _savedHint = false;
   bool _confirmingLeave = false;
 
   static const double _contentMaxWidth = 880;
 
-  /// 单文件上限输入框（MB）。用 TextEditingController 才能保留用户输入的
-  /// 中间态（如清空后重新输入），而受控于 draft 会把它立刻改写掉。
-  final _maxSizeController = TextEditingController();
-
-  bool get _dirty {
-    final d = _draft;
-    final s = _saved;
-    if (d == null || s == null) return false;
-    return d != s;
-  }
-
   @override
   void initState() {
     super.initState();
-    _tabs.addListener(_onTabChanged);
-    _load();
+    _tabs.addListener(_onSettingsChanged);
+    _sync.addListener(_onSettingsChanged);
+    unawaited(_load());
   }
 
   @override
@@ -682,151 +593,28 @@ class _SettingsPageState extends State<SettingsPage>
     if (widget.initialTab != oldWidget.initialTab) {
       _tabs.index = widget.initialTab.index;
       // 直接赋 index 不触发 listener，手动同步一次。
-      _onTabChanged();
+      _onSettingsChanged();
     }
   }
 
-  void _onTabChanged() {
+  void _onSettingsChanged() {
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _tabs.removeListener(_onTabChanged);
+    _tabs.removeListener(_onSettingsChanged);
     _tabs.dispose();
-    _maxSizeController.dispose();
+    _sync.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final settings = await widget.loadSettings();
-      if (!mounted) return;
-      setState(() {
-        _draft = settings;
-        _saved = settings;
-        _loading = false;
-        _syncMaxSizeField(settings);
-      });
-      // 统计与对话列表是次要信息：不阻塞首屏（分别单独加载）。
-      //
-      // 显式 `unawaited`：这几条都是**有意**不等待的（等待会让首屏白等）。
-      // 不写的话 `unawaited_futures` 会把它们与「忘了 await」混为一谈。
-      unawaited(_loadStats());
-      unawaited(_loadLaunchAtStartup());
-      unawaited(_loadThemeMode());
-      unawaited(_loadBiometricLock());
-      if (widget.loadBackgroundCheck != null) {
-        unawaited(_loadBackgroundCheck());
-      }
-      if (!settings.scope.allGroups) unawaited(_loadGroups());
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loading = false;
-        _error = '读取设置失败：$e';
-      });
-    }
-  }
-
-  /// 「生物识别解锁」的副标题。
-  ///
-  /// 三种情况必须给出**不同**的文案：可用（说明什么时候会要求验证）、
-  /// 设备不可用（说明为什么，以及该去哪儿修）、还没读到（别假装已知）。
-  String get _biometricLockSubtitle {
-    final status = _biometricLock;
-    if (status == null) return '读取中…';
-    final reason = status.unavailableReason;
-    if (reason != null) return '不可用：$reason';
-    final grace = status.gracePeriod.inSeconds;
-    return '开启后冷启动、或离开超过 $grace 秒再回来，需指纹 / Face ID 解锁'
-        '（未录入时用设备密码）';
-  }
-
-  void _syncMaxSizeField(SyncSettings s) {
-    final mb = s.filter.maxFileSize ~/ (1024 * 1024);
-    _maxSizeController.text = '$mb';
-  }
-
-  /// 读取主题模式。
-  ///
-  /// 与首屏设置分开放：它要走数据库（`PreferencesStore`），不该拖慢首屏。
-  /// 读不到时保持 null → 区块渲染成「禁用」，而不是假装「跟随系统」
-  /// ——后者会让用户以为当前就是跟随系统，而实际只是没读到。
-  Future<void> _loadThemeMode() async {
-    final loader = widget.loadThemeMode;
-    if (loader == null) return;
-    try {
-      final mode = await loader();
-      if (!mounted) return;
-      setState(() => _themeMode = mode);
-    } catch (e) {
-      SpbLog.warn('读取主题模式失败', {'error': e.toString()});
-    }
-  }
-
-  /// 读取「生物识别解锁」状态（issue #94）。
-  ///
-  /// 与主题同理不阻塞首屏：它要走偏好库 + 平台能力探测（`local_auth` 可能
-  /// 需要一次平台通道往返），不该拖慢设置页首帧。
-  Future<void> _loadBiometricLock() async {
-    final loader = widget.loadBiometricLock;
-    if (loader == null) return;
-    try {
-      final status = await loader();
-      if (!mounted) return;
-      setState(() => _biometricLock = status);
-    } catch (e) {
-      // 读不到就保持 null（开关禁用）。刻意**不**回落成「已关闭」：
-      // 那会让用户以为门禁确实关着，而事实是「不知道」。
-      SpbLog.warn('读取生物识别解锁状态失败', {'error': e.toString()});
-    }
-  }
-
-  /// 切换「生物识别解锁」：选中即保存（即时反馈项，与主题同一取舍）。
-  Future<void> _toggleBiometricLock(bool enabled) async {
-    final saver = widget.saveBiometricLock;
-    final current = _biometricLock;
-    if (saver == null || current == null || _togglingBiometric) return;
-    // 乐观更新：开关必须立刻跟手，等落盘再变会让用户以为没点中。
-    setState(() {
-      _togglingBiometric = true;
-      _biometricLock = BiometricLockStatus(
-        enabled: enabled,
-        availability: current.availability,
-        gracePeriod: current.gracePeriod,
-      );
-    });
-    try {
-      await saver(enabled);
-    } catch (e) {
-      // 失败回滚：界面不能显示一个「看起来开着、实际没生效」的门禁。
-      if (!mounted) return;
-      setState(() => _biometricLock = current);
-      SpbLog.warn('保存生物识别解锁设置失败', {'error': e.toString()});
-    } finally {
-      if (mounted) setState(() => _togglingBiometric = false);
-    }
-  }
-
-  /// 切换主题模式：选中即保存（不走 draft，见 [SaveThemeMode] 的说明）。
-  Future<void> _setThemeMode(ThemeMode mode) async {
-    final saver = widget.saveThemeMode;
-    if (saver == null || _themeMode == mode) return;
-    final previous = _themeMode;
-    // 乐观更新：主题是即时反馈项，等落盘再变会让用户觉得「点了没反应」。
-    // 失败时回滚到 previous，避免界面显示的值与库里不一致。
-    setState(() => _themeMode = mode);
-    try {
-      await saver(mode);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _themeMode = previous);
-      SpbLog.warn('保存主题模式失败', {'error': e.toString()});
+    await _sync.load();
+    if (!mounted || _sync.draft == null) return;
+    unawaited(_loadLaunchAtStartup());
+    if (widget.loadBackgroundCheck != null) {
+      unawaited(_loadBackgroundCheck());
     }
   }
 
@@ -1086,208 +874,8 @@ class _SettingsPageState extends State<SettingsPage>
     }
   }
 
-  Future<void> _loadGroups() async {
-    if (_loadingGroups || _groups != null) return;
-    setState(() {
-      _loadingGroups = true;
-      _groupsError = null;
-    });
-    try {
-      final groups = await widget.loadGroups();
-      if (!mounted) return;
-      setState(() {
-        _groups = groups;
-        _loadingGroups = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _loadingGroups = false;
-        _groupsError = '读取对话列表失败：$e';
-      });
-    }
-  }
-
-  Future<void> _loadStats() async {
-    final root = _draft?.localRoot;
-    if (root == null || root.trim().isEmpty) {
-      setState(() => _stats = LocalSyncStats.empty);
-      return;
-    }
-    setState(() => _loadingStats = true);
-    try {
-      final groups = await widget.scanGroups();
-      if (!mounted) return;
-      setState(() {
-        _stats = groups.isEmpty
-            ? LocalSyncStats.empty
-            : LocalSyncStats(
-                groupCount: groups.length,
-                fileCount: groups.fold(0, (s, g) => s + g.fileCount),
-                totalBytes: groups.fold(0, (s, g) => s + g.totalBytes),
-              );
-        _loadingStats = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      SpbLog.warn('统计本地同步目录失败', {'error': e.toString()});
-      setState(() {
-        _stats = LocalSyncStats.empty;
-        _loadingStats = false;
-      });
-    }
-  }
-
-  /// 选择目录：**只回填 draft**，不落盘、不动同步状态。
-  Future<void> _pickDirectory() async {
-    final draft = _draft;
-    if (draft == null) return;
-
-    String? picked;
-    try {
-      picked = await widget.pickDirectory();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = '无法打开目录选择器：$e');
-      return;
-    }
-    if (!mounted) return;
-    // null = 用户取消：保持原目录不变（与同步执行区块的取消语义一致）。
-    if (picked == null) return;
-
-    setState(() {
-      _draft = draft.copyWith(localRoot: picked);
-      _savedHint = false;
-      // 目录变了 → 旧统计描述的是旧目录，清掉等保存后重算。
-      _stats = null;
-    });
-  }
-
-  void _setScopeAll(bool all) {
-    final draft = _draft;
-    if (draft == null) return;
-    setState(() {
-      _draft = draft.copyWith(scope: draft.scope.copyWith(allGroups: all));
-      _savedHint = false;
-    });
-    // 展开勾选列表时才拉对话（避免默认「全部」也白拉一页）。
-    if (!all) _loadGroups();
-  }
-
-  void _toggleGroup(String groupId, bool selected) {
-    final draft = _draft;
-    if (draft == null) return;
-    final ids = List<String>.of(draft.scope.groupIds);
-    if (selected) {
-      ids.add(groupId);
-    } else {
-      ids.remove(groupId);
-    }
-    setState(() {
-      _draft = draft.copyWith(scope: draft.scope.copyWith(groupIds: ids));
-      _savedHint = false;
-    });
-  }
-
-  void _setIncludeMedia(bool value) {
-    final draft = _draft;
-    if (draft == null) return;
-    setState(() {
-      _draft = draft.copyWith(
-        filter: draft.filter.copyWith(includeMedia: value),
-      );
-      _savedHint = false;
-    });
-  }
-
-  void _setMaxSizeFromField(String raw) {
-    final draft = _draft;
-    if (draft == null) return;
-    final mb = int.tryParse(raw.trim());
-    // 空/非法输入：不改 draft（保存时会由 [_commitMaxSize] 用原值兜底），
-    // 也不报错——用户还在输入中。
-    if (mb == null || mb < 0) return;
-    setState(() {
-      _draft = draft.copyWith(
-        filter: draft.filter.copyWith(maxFileSize: mb * 1024 * 1024),
-      );
-      _savedHint = false;
-    });
-  }
-
-  void _setSinceDays(int? days) {
-    final draft = _draft;
-    if (draft == null) return;
-    setState(() {
-      _draft = draft.copyWith(sinceDays: days, clearSinceDays: days == null);
-      _savedHint = false;
-    });
-  }
-
-  void _setAutoGroupOpen(bool value) {
-    final draft = _draft;
-    if (draft == null) return;
-    setState(() {
-      _draft = draft.copyWith(auto: draft.auto.copyWith(onGroupOpen: value));
-      _savedHint = false;
-    });
-  }
-
-  void _setAutoOnLaunch(bool value) {
-    final draft = _draft;
-    if (draft == null) return;
-    setState(() {
-      _draft = draft.copyWith(auto: draft.auto.copyWith(onLaunch: value));
-      _savedHint = false;
-    });
-  }
-
-  void _setAutoInterval(int? minutes) {
-    final draft = _draft;
-    if (draft == null || minutes == null) return;
-    setState(() {
-      _draft = draft.copyWith(
-        auto: draft.auto.copyWith(intervalMinutes: minutes),
-      );
-      _savedHint = false;
-    });
-  }
-
-  Future<bool> _save() async {
-    final draft = _draft;
-    if (draft == null || _saving) return false;
-
-    setState(() {
-      _saving = true;
-      _error = null;
-      _savedHint = false;
-    });
-
-    try {
-      await widget.saveSettings(draft);
-      if (!mounted) return false;
-      setState(() {
-        _saving = false;
-        _saved = draft;
-        _savedHint = true;
-      });
-      // 保存后重算统计：目录可能变了（旧统计已失效）。
-      unawaited(_loadStats());
-      return !_dirty;
-    } catch (e) {
-      if (!mounted) return false;
-      setState(() {
-        _saving = false;
-        _error = '保存失败：$e';
-      });
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('保存失败，修改已保留，请重试')));
-      return false;
-    }
-  }
-
   Future<void> _confirmLeave(Object? result) async {
-    if (_confirmingLeave || _saving || !_dirty) return;
+    if (_confirmingLeave || _sync.saving || !_sync.dirty) return;
     _confirmingLeave = true;
     try {
       final save = await showDialog<bool>(
@@ -1315,14 +903,9 @@ class _SettingsPageState extends State<SettingsPage>
         ),
       );
       if (save == null || !mounted) return;
-      if (save && !await _save()) return;
+      if (save && !await _sync.save()) return;
       if (!mounted) return;
-      if (!save) {
-        setState(() {
-          _draft = _saved;
-          _syncMaxSizeField(_saved!);
-        });
-      }
+      if (!save) _sync.discard();
       // 等 PopScope 收到新的 canPop，避免再次拦截已经确认的返回操作。
       await WidgetsBinding.instance.endOfFrame;
       if (mounted) {
@@ -1338,168 +921,6 @@ class _SettingsPageState extends State<SettingsPage>
       _confirmingLeave = false;
     }
   }
-
-  /// 清理本地目录：选策略 → 预览计划 → 确认 → 执行。
-  Future<void> _prune() async {
-    final draft = _draft;
-    if (draft == null || _pruning) return;
-    if (!draft.hasLocalRoot) {
-      setState(() => _error = '请先选择同步目录');
-      return;
-    }
-
-    final policy = await _askPrunePolicy();
-    if (policy == null || !mounted) return; // 用户取消
-
-    setState(() => _error = null);
-
-    // ## 为什么「扫描 + 预览 + 确认」期间**不**显示进度
-    //
-    // 这段是同步的（扫描本地目录 + 纯函数算计划），耗时在毫秒级；而确认对话框
-    // 会一直等着用户点，此时转圈既没有信息量，又会让界面看起来「还在忙」。
-    // 进度只应该覆盖**真正在执行删除**的那一段。
-    try {
-      final groups = await widget.scanGroups();
-      if (!mounted) return;
-
-      // 计划是纯函数（domain），页面直接算——它只做「哪些有资格删」的规则，
-      // 不碰磁盘。
-      final plan = buildPrunePlan(groups: groups, policy: policy);
-      if (!mounted) return;
-
-      if (plan.isEmpty) {
-        setState(() => _error = '没有符合条件的历史数据需要清理');
-        return;
-      }
-
-      // 删除前必须确认，且文案含具体数量与体积。
-      final confirmed = await _confirmPrune(plan);
-      if (!mounted || confirmed != true) return;
-
-      setState(() => _pruning = true);
-      final outcome = await widget.executePrune(plan);
-      if (!mounted) return;
-      setState(() {
-        _pruning = false;
-        if (outcome.hasFailures) {
-          final first = outcome.failed.entries.first;
-          _error =
-              '清理完成：删除 ${outcome.deleted} 个，'
-              '${outcome.failed.length} 个失败（${first.key}：${first.value}）';
-        } else {
-          _savedHint = true;
-        }
-      });
-      unawaited(_loadStats());
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _pruning = false;
-        _error = '清理失败：$e';
-      });
-    }
-  }
-
-  /// 询问清理策略。
-  ///
-  /// ## 为什么用一个 [RadioGroup] 而不是三个 `groupValue`
-  ///
-  /// `RadioListTile.groupValue` / `onChanged` 在 Flutter 3.32 起已弃用，改由
-  /// 祖先 [RadioGroup] 统一持有选中值与回调。用弃用 API 会留下 analyzer 噪音，
-  /// 且未来版本会移除。
-  ///
-  /// 「全部删除」用哨兵值 [_pruneAllSentinel] 表达，这样三个选项共用一个
-  /// `RadioGroup<int>`（而不是「天数」与「全部」两个不同类型的选择）。
-  Future<PrunePolicy?> _askPrunePolicy() {
-    var choice = 30;
-    return showDialog<PrunePolicy>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: const Text('清理本地文件'),
-          // 三个单选行 + 说明文字在窄屏上会顶到按钮；`scrollable` 只滚内容区。
-          scrollable: true,
-          content: RadioGroup<int>(
-            groupValue: choice,
-            onChanged: (v) => setDialogState(() => choice = v ?? 30),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const RadioListTile<int>(
-                  key: ValueKey('settings-prune-7d'),
-                  value: 7,
-                  title: Text('删除超过 7 天未更新的对话目录'),
-                ),
-                const RadioListTile<int>(
-                  key: ValueKey('settings-prune-30d'),
-                  value: 30,
-                  title: Text('删除超过 30 天未更新的对话目录'),
-                ),
-                const RadioListTile<int>(
-                  key: ValueKey('settings-prune-all'),
-                  value: _pruneAllSentinel,
-                  title: Text('全部删除'),
-                ),
-                const SizedBox(height: SpbSpacing.sm),
-                Text(
-                  '只清理 group_id 形状的目录，你自己的文件不会被删除。'
-                  '云端副本不受影响，清理后可用「立即同步」重新拉取。',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              key: const ValueKey('settings-prune-next'),
-              onPressed: () => Navigator.of(context).pop(
-                // days = 0 是**显式「全部可删」**语义（见 PruneOlderThanDays）。
-                PruneOlderThanDays(
-                  days: choice == _pruneAllSentinel ? 0 : choice,
-                  nowUnix: nowUnix(),
-                ),
-              ),
-              child: const Text('下一步'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<bool?> _confirmPrune(PrunePlan plan) => showDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('确认清理'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(plan.summarize()),
-          const SizedBox(height: SpbSpacing.sm),
-          Text(
-            '此操作不可撤销（云端副本仍在）。',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          key: const ValueKey('settings-prune-confirm'),
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('删除'),
-        ),
-      ],
-    ),
-  );
 
   /// 退出登录（两段式：先确认，再调注入的回调）。
   ///
@@ -1552,7 +973,7 @@ class _SettingsPageState extends State<SettingsPage>
   @override
   Widget build(BuildContext context) {
     return PopScope<Object?>(
-      canPop: !_dirty && !_saving,
+      canPop: !_sync.dirty && !_sync.saving,
       onPopInvokedWithResult: (didPop, result) {
         if (!didPop) unawaited(_confirmLeave(result));
       },
@@ -1573,11 +994,11 @@ class _SettingsPageState extends State<SettingsPage>
             ],
           ),
           actions: [
-            if (_dirty)
+            if (_sync.dirty)
               TextButton(
                 key: const ValueKey('settings-save'),
-                onPressed: _saving ? null : _save,
-                child: Text(_saving ? '保存中…' : '保存'),
+                onPressed: _sync.saving ? null : _sync.save,
+                child: Text(_sync.saving ? '保存中…' : '保存'),
               ),
           ],
         ),
@@ -1587,13 +1008,13 @@ class _SettingsPageState extends State<SettingsPage>
             child: _buildBody(),
           ),
         ),
-        bottomNavigationBar: _dirty
+        bottomNavigationBar: _sync.dirty
             ? SafeArea(
                 top: false,
                 child: Padding(
                   padding: SpbSpacing.cardPadding,
                   child: Text(
-                    _saving ? '正在保存修改…' : '同步设置有未保存的修改，请点右上角「保存」',
+                    _sync.saving ? '正在保存修改…' : '同步设置有未保存的修改，请点右上角「保存」',
                     key: const ValueKey('settings-unsaved-notice'),
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.bodySmall,
@@ -1606,9 +1027,9 @@ class _SettingsPageState extends State<SettingsPage>
   }
 
   Widget _buildBody() {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_sync.loading) return const Center(child: CircularProgressIndicator());
 
-    final draft = _draft;
+    final draft = _sync.draft;
     if (draft == null) {
       return Center(
         child: Padding(
@@ -1645,284 +1066,31 @@ class _SettingsPageState extends State<SettingsPage>
         //    两边选目录的行为还不一致）。
         Offstage(
           offstage: !_onGeneral,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // 外观：与其余设置项不同，**选中即保存**（不走 draft）。见
-              // [SaveThemeMode] 的说明——主题需要即时反馈。
-              if (widget.loadThemeMode != null &&
-                  widget.saveThemeMode != null) ...[
-                const SectionTitle('外观', highlight: true),
-                Card(
-                  key: const ValueKey('settings-appearance'),
-                  margin: EdgeInsets.zero,
-                  child: RadioGroup<ThemeMode>(
-                    groupValue: _themeMode,
-                    onChanged: (v) {
-                      if (v != null) _setThemeMode(v);
-                    },
-                    child: Column(
-                      children: [
-                        for (final mode in SpbThemeMode.all)
-                          RadioListTile<ThemeMode>(
-                            key: ValueKey('settings-theme-${mode.name}'),
-                            value: mode,
-                            title: Text(SpbThemeMode.label(mode)),
-                            // 未读到当前值时禁用：宁可让用户等一帧，也不显示一个
-                            // 可能错的选中项。
-                            enabled: _themeMode != null,
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: SpbSpacing.lg),
-              ],
-              // 安全：本机门禁（issue #94）。与外观同属「选中即保存」，
-              // 因为开/关的效果要立刻能看到（下次冷启动弹不弹验证框）。
-              if (widget.loadBiometricLock != null &&
-                  widget.saveBiometricLock != null) ...[
-                const SectionTitle('安全', highlight: true),
-                Card(
-                  key: const ValueKey('settings-security'),
-                  margin: EdgeInsets.zero,
-                  child: SwitchListTile(
-                    key: const ValueKey('settings-biometric-lock'),
-                    secondary: const Icon(Icons.fingerprint),
-                    title: const Text('生物识别解锁'),
-                    subtitle: Text(_biometricLockSubtitle),
-                    // 读不到状态 / 设备不可用时禁用：一个点不动的开关，
-                    // 比一个不显示的开关更容易让人以为「应用坏了」——
-                    // 故同时用 subtitle 说明原因（见 _biometricLockSubtitle）。
-                    value: _biometricLock?.enabled ?? false,
-                    onChanged:
-                        (_biometricLock == null ||
-                            !_biometricLock!.usable ||
-                            _togglingBiometric)
-                        ? null
-                        : _toggleBiometricLock,
-                  ),
-                ),
-                const SizedBox(height: SpbSpacing.lg),
-              ],
-            ],
+          child: InstantSettingsCards(
+            loadThemeMode: widget.loadThemeMode,
+            saveThemeMode: widget.saveThemeMode,
+            loadBiometricLock: widget.loadBiometricLock,
+            saveBiometricLock: widget.saveBiometricLock,
           ),
         ),
 
         // ---- 交付物同步标签 ----
         Offstage(
           offstage: !_onSync,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const SectionTitle('同步目录', highlight: true),
-              _DirectoryCard(
-                localRoot: draft.localRoot,
-                // 有未保存改动时不标「默认」：那行字描述的是**已保存**的
-                // 事实，而用户刚选的新目录还未落盘（且一旦保存就不再是
-                // 默认值），标签会在下一帧自相矛盾。
-                isDefault: widget.localRootIsDefault && !_dirty,
-                onPick: _pickDirectory,
-                onOpenDirectory:
-                    widget.onOpenDirectory == null ||
-                        draft.localRoot == null ||
-                        draft.localRoot!.isEmpty
-                    ? null
-                    : () async {
-                        final ok = await widget.onOpenDirectory!(
-                          draft.localRoot!,
-                        );
-                        if (!mounted) return;
-                        if (!ok) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('无法打开目录，请检查路径是否存在')),
-                          );
-                        }
-                      },
-              ),
-              const SizedBox(height: SpbSpacing.lg),
-
-              // 常用操作靠近目录；仍只执行已保存设置，草稿不能越过禁用检查。
-              if (widget.runSync != null) ...[
-                SyncRunSection(
-                  runSync: widget.runSync!,
-                  localRoot: draft.localRoot,
-                  hasUnsavedChanges: _dirty,
-                  scanDirtyFiles: widget.scanDirtyFiles,
-                  uploadChanges: widget.uploadChanges,
-                  loadSyncReviews: widget.loadSyncReviews,
-                  resolveSyncReview: widget.resolveSyncReview,
-                  todoChanges: widget.todoChanges,
-                ),
-                const SizedBox(height: SpbSpacing.lg),
-              ],
-              _SyncChannelsCard(schedulesEnabled: widget.showAutoSync),
-              const SizedBox(height: SpbSpacing.lg),
-
-              const SectionTitle('同步范围', highlight: true),
-              Card(
-                margin: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      key: const ValueKey('settings-scope-all'),
-                      value: draft.scope.allGroups,
-                      onChanged: _setScopeAll,
-                      title: const Text('全部对话'),
-                      subtitle: const Text('同步该账号下所有对话的交付物'),
-                    ),
-                    if (!draft.scope.allGroups) _buildGroupPicker(draft),
-                  ],
-                ),
-              ),
-              const SizedBox(height: SpbSpacing.lg),
-
-              const SectionTitle('过滤与范围', highlight: true),
-              Card(
-                margin: EdgeInsets.zero,
-                child: Column(
-                  children: [
-                    SwitchListTile(
-                      key: const ValueKey('settings-include-media'),
-                      value: draft.filter.includeMedia,
-                      onChanged: _setIncludeMedia,
-                      title: const Text('同步图片与音视频'),
-                      subtitle: const Text('默认关闭：生产环境中媒体占交付物体积的绝大多数'),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      title: const Text('单文件上限'),
-                      subtitle: const Text('超过此大小的文件跳过；0 表示不限'),
-                      trailing: SizedBox(
-                        width: 96,
-                        child: TextField(
-                          key: const ValueKey('settings-max-file-size'),
-                          controller: _maxSizeController,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          textAlign: TextAlign.end,
-                          onChanged: _setMaxSizeFromField,
-                          decoration: const InputDecoration(
-                            suffixText: 'MB',
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      title: const Text('拉取范围'),
-                      subtitle: const Text('只同步最近变动过的交付物；「不限」会拉全部历史'),
-                      trailing: DropdownButton<int?>(
-                        key: const ValueKey('settings-since-days'),
-                        value: draft.sinceDays,
-                        onChanged: _setSinceDays,
-                        items: const [
-                          DropdownMenuItem(value: null, child: Text('不限')),
-                          DropdownMenuItem(value: 7, child: Text('近 7 天')),
-                          DropdownMenuItem(value: 30, child: Text('近 30 天')),
-                          DropdownMenuItem(value: 90, child: Text('近 90 天')),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: SpbSpacing.lg),
-
-              // 自动同步：仅桌面端渲染（见 [SettingsPage.showAutoSync] 的说明）。
-              if (widget.showAutoSync) ...[
-                const SectionTitle('自动同步', highlight: true),
-                Card(
-                  margin: EdgeInsets.zero,
-                  child: Column(
-                    children: [
-                      SwitchListTile(
-                        key: const ValueKey('settings-auto-sync-on-group-open'),
-                        value: draft.auto.onGroupOpen,
-                        onChanged: _setAutoGroupOpen,
-                        title: const Text('进入对话时按需同步'),
-                        // 说清「按需」的含义：不是每次进都拉，而是先判定有没有新的。
-                        subtitle: const Text('打开对话时先检查该对话有没有新交付物，有才拉取'),
-                      ),
-                      const Divider(height: 1),
-                      SwitchListTile(
-                        key: const ValueKey('settings-auto-sync-on-launch'),
-                        value: draft.auto.onLaunch,
-                        onChanged: _setAutoOnLaunch,
-                        title: const Text('启动后自动同步一次'),
-                        subtitle: const Text('打开应用并完成登录后拉取一轮'),
-                      ),
-                      const Divider(height: 1),
-                      ListTile(
-                        title: const Text('周期同步'),
-                        subtitle: const Text('应用运行期间每隔一段时间自动拉取一轮'),
-                        trailing: DropdownButton<int>(
-                          key: const ValueKey('settings-auto-sync-interval'),
-                          value: draft.auto.intervalMinutes,
-                          onChanged: _setAutoInterval,
-                          items: const [
-                            DropdownMenuItem(value: 0, child: Text('关闭')),
-                            DropdownMenuItem(value: 15, child: Text('每 15 分钟')),
-                            DropdownMenuItem(value: 30, child: Text('每 30 分钟')),
-                            DropdownMenuItem(value: 60, child: Text('每小时')),
-                            DropdownMenuItem(value: 180, child: Text('每 3 小时')),
-                          ],
-                        ),
-                      ),
-                      if (draft.auto.isEnabled) ...[
-                        const Divider(height: 1),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(Icons.info_outline, size: 16),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  // 首次全量同步可能很大（生产实测 5666 条 / 4.7 GB）。
-                                  // 不说清楚会让用户以为「开了自动同步却卡住」——
-                                  // 那其实是正在下第一批。
-                                  '自动同步只从云端拉取到本地（不会上传本地改动）。'
-                                  '首次同步会拉取全部历史交付物，可能较慢且占用较多流量，'
-                                  '可用上方「拉取范围」限制。',
-                                  style: Theme.of(context).textTheme.bodySmall,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: SpbSpacing.lg),
-              ],
-
-              const SectionTitle('本地数据', highlight: true),
-              _StatsCard(
-                stats: _stats,
-                loading: _loadingStats,
-                pruning: _pruning,
-                canPrune: draft.hasLocalRoot,
-                onPrune: _prune,
-              ),
-
-              if (widget.loadDownloadedFiles != null &&
-                  widget.deleteDownloadedFiles != null) ...[
-                const SizedBox(height: SpbSpacing.lg),
-                const SectionTitle('下载副本', highlight: true),
-                DownloadedFilesCard(
-                  loadFiles: widget.loadDownloadedFiles!,
-                  deleteFiles: widget.deleteDownloadedFiles!,
-                ),
-              ],
-
-              const SizedBox(height: SpbSpacing.lg),
-            ],
+          child: SyncSettingsSection(
+            editor: _sync,
+            executePrune: widget.executePrune,
+            showAutoSync: widget.showAutoSync,
+            localRootIsDefault: widget.localRootIsDefault,
+            runSync: widget.runSync,
+            scanDirtyFiles: widget.scanDirtyFiles,
+            uploadChanges: widget.uploadChanges,
+            loadSyncReviews: widget.loadSyncReviews,
+            resolveSyncReview: widget.resolveSyncReview,
+            todoChanges: widget.todoChanges,
+            loadDownloadedFiles: widget.loadDownloadedFiles,
+            deleteDownloadedFiles: widget.deleteDownloadedFiles,
+            onOpenDirectory: widget.onOpenDirectory,
           ),
         ),
 
@@ -2037,7 +1205,7 @@ class _SettingsPageState extends State<SettingsPage>
           const SizedBox(height: SpbSpacing.lg),
           _Banner(message: _error!, danger: true),
         ],
-        if (_savedHint && !_dirty) ...[
+        if (_sync.savedHint) ...[
           const SizedBox(height: SpbSpacing.lg),
           const _Banner(
             key: ValueKey('settings-saved'),
@@ -2256,262 +1424,6 @@ class _SettingsPageState extends State<SettingsPage>
         ),
         const SizedBox(height: SpbSpacing.xl),
       ],
-    );
-  }
-
-  Widget _buildGroupPicker(SyncSettings draft) {
-    if (_loadingGroups) {
-      return const Padding(
-        padding: EdgeInsets.all(SpbSpacing.lg),
-        child: Center(child: CircularProgressIndicator()),
-      );
-    }
-    if (_groupsError != null) {
-      return ListTile(
-        title: Text(_groupsError!),
-        trailing: TextButton(onPressed: _loadGroups, child: const Text('重试')),
-      );
-    }
-    final groups = _groups ?? const <ChatGroup>[];
-    if (groups.isEmpty) {
-      return const ListTile(title: Text('没有可选的对话'));
-    }
-
-    return Column(
-      children: [
-        const Divider(height: 1),
-        for (final g in groups)
-          CheckboxListTile(
-            key: ValueKey('settings-group-${g.id}'),
-            value: draft.scope.groupIds.contains(g.id),
-            onChanged: (v) => _toggleGroup(g.id, v ?? false),
-            title: Text(g.title, overflow: TextOverflow.ellipsis),
-            subtitle: g.isArchived ? const Text('已归档') : null,
-            dense: true,
-          ),
-      ],
-    );
-  }
-}
-
-/// 分节标题。
-
-/// 交付物同步的「通道地图」。
-///
-/// ## 为什么需要这张卡
-///
-/// 下行同步有四条入口（手动 / 启动后一次 / 周期 / 进对话按需），它们共用
-/// 同一套目录与过滤配置，又各自有独立的开关。没有一张把它们说清的卡时，
-/// 用户只能靠「试」来理解：开了「周期同步」却问「为什么我没点它也在下载」，
-/// 或开了自动同步却发现什么都没发生（其实没选目录）。
-///
-/// ## 为什么把「不会上传」写在地图上
-///
-/// 四条下行通道**都是单向的**（云端 → 本地），而本地改动只能走「回传改动」
-/// 那一条显式通道。这两个方向极易被读成同一件事（「同步」在用户心里通常是
-/// 双向的），故单独占一行而不是只写在按钮下方的小字里。
-///
-/// [schedulesEnabled] 为 false（移动端）时，三条定时通道不列入——它们在
-/// 本端根本不会执行（后台定时器会被系统冻结/杀掉，见 §6.42），把它们写
-/// 成「可用」是在骗用户。
-class _SyncChannelsCard extends StatelessWidget {
-  const _SyncChannelsCard({required this.schedulesEnabled});
-
-  /// 本端是否装配了自动同步排程器（仅桌面端）。
-  final bool schedulesEnabled;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return Card(
-      key: const ValueKey('settings-sync-channels'),
-      child: ExpansionTile(
-        title: const Text('同步方式说明'),
-        subtitle: Text(schedulesEnabled ? '支持手动和自动下载' : '本设备仅支持手动下载'),
-        childrenPadding: SpbSpacing.cardPadding,
-        expandedCrossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            schedulesEnabled
-                ? '可立即同步，也可设置启动时、定时或进入对话时检查更新。所有下载共用本页的目录、范围与过滤设置。'
-                : '点击「立即同步」下载交付物。移动端不在后台定时下载，请在需要时打开应用同步。',
-            style: textTheme.bodyMedium,
-          ),
-          const SizedBox(height: SpbSpacing.sm),
-          Text(
-            '下载不会上传本地修改。需要交给 Agent 的改动，请先扫描并勾选文件，再选择「回传改动」。',
-            style: textTheme.bodySmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 同步目录卡片。
-class _DirectoryCard extends StatelessWidget {
-  const _DirectoryCard({
-    required this.localRoot,
-    required this.onPick,
-    this.isDefault = false,
-    this.onOpenDirectory,
-  });
-
-  final String? localRoot;
-  final VoidCallback onPick;
-
-  /// 目录是否为应用给的**默认值**（而非用户选过的）。
-  ///
-  /// 为 `true` 时在路径下方加一行「默认，可修改」：没有它，用户无法区分
-  /// 「这条路径是我配的」与「应用替我挑的」——而两者的心理预期不同
-  /// （前者不该动，后者可以换）。
-  final bool isDefault;
-
-  /// 打开目录回调（null = 不展示「打开目录」按钮）。桌面端注入。
-  final Future<void> Function()? onOpenDirectory;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final hasRoot = localRoot != null && localRoot!.trim().isNotEmpty;
-
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: SpbSpacing.cardPadding,
-        child: Row(
-          children: [
-            Icon(
-              hasRoot ? Icons.folder_outlined : Icons.folder_off_outlined,
-              color: hasRoot ? scheme.primary : scheme.onSurfaceVariant,
-            ),
-            const SizedBox(width: SpbSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    hasRoot ? localRoot! : '尚未选择（点右侧按钮选择）',
-                    key: const ValueKey('settings-local-root'),
-                    style: textTheme.bodyMedium?.copyWith(
-                      color: hasRoot ? null : scheme.onSurfaceVariant,
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 2,
-                  ),
-                  if (hasRoot && isDefault) ...[
-                    const SizedBox(height: SpbSpacing.xxs),
-                    Text(
-                      '默认，可修改',
-                      key: const ValueKey('settings-local-root-default'),
-                      style: textTheme.bodySmall?.copyWith(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: SpbSpacing.xxs),
-                  Text(
-                    // 「换目录会重置同步记录」必须写在用户能看到的地方：
-                    // 否则他会以为同步出错了（明明同步过，怎么又要重下）。
-                    // 「点保存才生效」同样必须写：本页现在直接带「立即同步」
-                    // 按钮，不提醒的话用户会拿未保存的新目录去跑一轮。
-                    '选择后需点右上角「保存」才生效；更换目录会重置同步记录'
-                    '（已下载的文件不会自动迁移）',
-                    style: textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: SpbSpacing.sm),
-            TextButton(
-              key: const ValueKey('settings-pick-directory'),
-              onPressed: onPick,
-              child: const Text('选择目录'),
-            ),
-            if (onOpenDirectory != null)
-              TextButton.icon(
-                key: const ValueKey('settings-open-directory'),
-                onPressed: onOpenDirectory,
-                icon: const Icon(Icons.folder_open_outlined),
-                label: const Text('打开目录'),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 本地统计 + 清理入口。
-class _StatsCard extends StatelessWidget {
-  const _StatsCard({
-    required this.stats,
-    required this.loading,
-    required this.pruning,
-    required this.canPrune,
-    required this.onPrune,
-  });
-
-  final LocalSyncStats? stats;
-  final bool loading;
-  final bool pruning;
-  final bool canPrune;
-  final VoidCallback onPrune;
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final s = stats;
-
-    return Card(
-      key: const ValueKey('settings-stats'),
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: SpbSpacing.cardPadding,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: SpbSpacing.sm),
-                child: LinearProgressIndicator(),
-              )
-            else if (s == null || s.isEmpty)
-              Text('本地还没有同步过数据', style: textTheme.bodyMedium)
-            else
-              Wrap(
-                spacing: SpbSpacing.lg,
-                runSpacing: SpbSpacing.sm,
-                children: [
-                  Text('${s.groupCount} 个对话目录', style: textTheme.bodyMedium),
-                  Text('${s.fileCount} 个文件', style: textTheme.bodyMedium),
-                  Text(humanBytes(s.totalBytes), style: textTheme.bodyMedium),
-                ],
-              ),
-            const SizedBox(height: SpbSpacing.md),
-            OutlinedButton.icon(
-              key: const ValueKey('settings-prune'),
-              onPressed: (!canPrune || pruning) ? null : onPrune,
-              icon: pruning
-                  ? const SizedBox(
-                      width: SpbSpacing.lg,
-                      height: SpbSpacing.lg,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cleaning_services_outlined),
-              label: Text(pruning ? '清理中…' : '清理本地文件'),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
