@@ -25,6 +25,7 @@ Future<AecStatus> probeSpeechAec() async {
       _ => AecStatus.unknown,
     };
   } catch (_) {
+    // 平台通道不可用/超时只影响诊断标签，不改采集策略。
     return AecStatus.unknown;
   }
 }

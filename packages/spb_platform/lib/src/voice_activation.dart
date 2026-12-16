@@ -398,6 +398,7 @@ class VoiceActivationController extends ChangeNotifier {
       await saveMuteDuringPlayback!(value);
       _muteDuringPlayback = value;
     } catch (_) {
+      // 保存失败已通过 error 文案告知用户，不改变已生效的内存状态。
       if (!_disposed) error = '保存播报麦克风设置失败';
     } finally {
       _savingPlaybackPreference = false;
@@ -1730,6 +1731,7 @@ class VoiceActivationController extends ChangeNotifier {
       return speakerSimilarity(reference, vector) >=
           speakerVerificationThresholdForDuration(segment.voicedDuration);
     } catch (_) {
+      // 声纹提取失败按「未匹配」处理：不放行，也不中断听写。
       return false;
     }
   }

@@ -498,6 +498,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         );
       }
     } catch (_) {
+      // 监听启动/关麦失败不能宣称已边播边听；保留明确恢复入口。
       if (_replyRoundCurrent(round, account, activity)) {
         _pauseReplyLoop(
           voice?.muteDuringPlayback == true ? '无法确认麦克风已关闭，已取消播报' : '无法开启播报监听',
