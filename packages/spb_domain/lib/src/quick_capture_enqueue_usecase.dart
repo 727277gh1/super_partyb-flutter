@@ -3,14 +3,7 @@ import 'package:spb_core/spb_core.dart';
 
 import 'submission_attempt.dart';
 
-/// 待发送的附件（已读入内存的字节 + 原始文件名）。
-///
-/// ## 为什么用「字节 + 文件名」而不是 `File` 路径
-///
-/// 本包是**纯 Dart 包**（禁止依赖 Flutter），而 `dart:io` 的 `File` 在 web
-/// 构建下不可用。更重要的是：桌面端拖拽给到的可能是内存中的字节（剪贴板粘贴、
-/// 拖入的虚拟文件），未必有可读的本地路径。故上层（`spb_platform`）负责把
-/// 各种来源归一成字节，本层只处理归一后的形态。
+/// 待发送的附件。有磁盘路径时流式上传，无路径时由上层提供字节。
 ///
 /// ## 为什么没有「上传进度」字段
 ///
@@ -191,17 +184,18 @@ class QuickCaptureEnqueueUseCase {
     // 事务一旦认领，正文与附件快照都以它为准：页面重建后即使输入框为空，
     // 重试也必须原样重发同一载荷。
     final text = (attempt?.input ?? input).trim();
-    final sources = attempt == null
-        ? attachments
-        : [
-            for (final attachment in attempt.attachments)
-              QuickCaptureAttachment(
-                bytes: attachment.bytes,
-                path: attachment.path,
-                filename: attachment.filename,
-                contentType: attachment.contentType,
-              ),
-          ];
+    // 快照允许暂缺来源（读取失败或尚待补传），由下面的逐项校验报告失败。
+    final sources =
+        attempt?.attachments ??
+        [
+          for (final attachment in attachments)
+            SubmissionAttachment(
+              bytes: attachment.bytes,
+              path: attachment.path,
+              filename: attachment.filename,
+              contentType: attachment.contentType,
+            ),
+        ];
     if (text.isEmpty && sources.isEmpty) {
       attempt?.markNotSubmitted();
       return QuickCaptureEnqueueResult(
@@ -230,17 +224,16 @@ class QuickCaptureEnqueueUseCase {
 
     for (var i = 0; i < sources.length; i++) {
       final att = sources[i];
-      final snapshot = attempt == null ? null : attempt.attachments[i];
       onUploadProgress?.call(i, sources.length);
       // 成功上传过的附件不重传：优先复用事务里已登记的 UFS 句柄。
-      final existingId = snapshot?.fileId;
+      final existingId = att.fileId;
       if (existingId != null) {
         uploaded.add(
           QuickCaptureUpload(fileId: existingId, fileName: att.filename),
         );
         continue;
       }
-      if (att.bytes == null && att.path == null) {
+      if (!att.hasSource) {
         failed.add(
           QuickCaptureFailedUpload(filename: att.filename, reason: '附件不可读'),
         );
@@ -253,7 +246,7 @@ class QuickCaptureEnqueueUseCase {
           filename: att.filename,
           contentType: att.contentType,
         );
-        if (up.isValid) snapshot?.fileId = up.fileId;
+        if (up.isValid) att.fileId = up.fileId;
         if (!up.isValid) {
           // 服务端返回了 2xx 但缺 file_id：契约漂移。当作该附件失败，
           // 而不是把一个空值带进投递（那会 400 且错误信息指向附件标识，

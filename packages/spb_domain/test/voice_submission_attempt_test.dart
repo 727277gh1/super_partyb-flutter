@@ -143,6 +143,35 @@ void main() {
     expect(api.enqueues.last.attachments, ['file_0']);
   });
 
+  for (final automatic in [true, false]) {
+    test('读取失败的附件按失败项处理，自动发送=$automatic', () async {
+      final attempt = store.claim(
+        accountId: 'user-a',
+        sessionId: 's1',
+        revision: 0,
+        input: '正文',
+        attachments: [
+          SubmissionAttachment(filename: 'missing.png'),
+          _attachment('ok.png'),
+        ],
+        requiresAllAttachments: automatic,
+      );
+      final result = await useCase.submit(attempt: attempt);
+      expect(result.delivered, !automatic);
+      expect(result.failedUploads.single.filename, 'missing.png');
+      expect(api.uploads, ['ok.png']);
+      if (automatic) {
+        expect(api.enqueues, isEmpty);
+        attempt.attachments.first.attachBytes([1]);
+        expect((await useCase.submit(attempt: attempt)).delivered, isTrue);
+        expect(api.uploads, ['ok.png', 'missing.png']);
+        expect(api.enqueues.single.attachments, ['file_1', 'file_0']);
+      } else {
+        expect(api.enqueues.single.attachments, ['file_0']);
+      }
+    });
+  }
+
   test('确定未入队可补传失败附件，成功上传不重传', () async {
     final attempt = store.claim(
       accountId: 'user-a',
