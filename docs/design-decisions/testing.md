@@ -191,7 +191,9 @@ Dart 的 import 只能引用包内的 `lib/`，测试辅助代码**无法**跨�
 ### 6.17 两端接线一致性守卫（issue #33/#39/#42）
 
 **脚本**：`tools/check_wiring_parity.sh` + `tools/check_wiring_parity_selftest.sh`
-（CI quality job，在 Analyze 之前）。
+（CI quality job，在 Analyze 之前）。两端页面宿主拆到 `lib/pages/` 后，守卫同时
+扫描 `router.dart` 和该目录下的全部 Dart 文件；自测覆盖嵌套目录中的调用点，防止
+文件搬迁让接线检查漏检。
 
 #### 它防的是什么
 

@@ -138,13 +138,35 @@ check('declared_params', sorted(declared_params(decl_src, 'SyncPage')),
 # ---- 7. 目标组件在源码中不存在时应返回空（调用方据此报错） ----
 check('不存在的组件', call_args_all('void f() {}', 'NoSuchPage'), [])
 
+# ---- 8. 宿主拆到嵌套 pages/ 后仍覆盖，且不扫描测试/无关源码 ----
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    entry = root / 'lib/router.dart'
+    host = root / 'lib/pages/settings/settings_host_page.dart'
+    entry.parent.mkdir(parents=True)
+    host.parent.mkdir(parents=True)
+    entry.write_text('Widget root() => SettingsPage(loadSettings: a);')
+    host.write_text('Widget host() => SettingsPage(onSignOut: b);')
+    (root / 'lib/unrelated.dart').write_text('SettingsPage(unrelated: c);')
+    (root / 'test').mkdir()
+    (root / 'test/router_test.dart').write_text('SettingsPage(testOnly: c);')
+    sources = wiring_sources(entry)
+    sites = [site for _, src in sources for site in call_args_all(src, 'SettingsPage')]
+    check('拆分宿主：入口与嵌套页面均覆盖', sites, [['loadSettings'], ['onSignOut']])
+    host.unlink()
+    check('拆分宿主：调用点移除可检测',
+          [site for _, src in wiring_sources(entry)
+           for site in call_args_all(src, 'SettingsPage')], [['loadSettings']])
+
 if failures:
     print('❌ check_wiring_parity 自测失败：')
     for f in failures:
         print('   - ' + f)
     raise SystemExit(1)
 
-print('✅ check_wiring_parity 自测通过（7 组解析器用例）')
+print('✅ check_wiring_parity 自测通过（8 组解析器与宿主扫描用例）')
 PY
 
 python3 /tmp/_wiring_parser.py

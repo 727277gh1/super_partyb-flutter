@@ -92,6 +92,17 @@ bash tools/bundle_linux_deps.sh
 (cd packages/spb_data && dart run build_runner build && dart format lib)
 ```
 
+### App 装配代码入口
+
+两端 `lib/router.dart` 保留路由表与认证重定向，路径定义在
+`lib/routing/route_paths.dart`；各功能的页面宿主放在 `lib/pages/<功能>/`，负责将
+provider 与共享页面连接。现有 `router.dart` import 仍可访问 `SpbRoutes`。
+
+`lib/providers.dart` 是 export 入口，实际定义位于 `lib/providers/`，按认证、网络、
+聊天、语音、同步等功能组织。模块内部直接 import 所需模块，避免通过 export 入口
+形成循环；provider 名称、实例定义与生命周期沿用原实现，两端各自装配。
+`tools/check_wiring_parity.sh` 同时扫描路由入口与 `pages/` 下的宿主。
+
 ### Melos（可选）
 
 `melos run analyze|layering|gen|build:linux|...` 等价上面的命令，清单见 `melos.yaml`。

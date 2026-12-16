@@ -93,6 +93,7 @@
 - [x] 发布流水线（`.github/workflows/release.yml`：tag 触发四端出包 → GitHub Release）
 - [x] Windows 出包（GitHub Actions `windows-2022`，见 `docs/windows-release.md`）
 - [x] macOS 出包（GitHub Actions `macos-14`，ad-hoc 签名 + 通用二进制，**仅 tag 触发**）
+- [x] 两端 App 装配文件按功能拆分：路由表留在 `router.dart`，页面宿主移至 `pages/`，provider 定义移至 `providers/` 并保留原 export 入口（[目录说明](development.md#app-装配代码入口)）；接线守卫覆盖拆分后的宿主。静态分析、全部仓库守卫及两端全部测试通过；聊天宿主与快速输入状态机的职责拆分待后续处理
 - [x] 测试文件拆分（issue #48）：11 个 >1000 行 → 34 个，全部 < 1500 行（见 [§6.27](design-decisions/testing.md)）
 - [x] SSE 端到端（issue #48）：纯 Dart `dart:io HttpServer`，13 条（见 [§6.27](design-decisions/testing.md)）
 - [x] 零调用者端点契约测试（issue #49）：31 条真实 `HttpServer`，并修掉 `groupConfirmations` 缺 `/api` 的真实缺陷（见 [§6.28](design-decisions/chat.md)）

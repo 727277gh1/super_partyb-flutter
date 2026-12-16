@@ -12,7 +12,7 @@
 | `tools/check_analysis_options.sh` | analysis_options 接线 |
 | `tools/check_test_support_sync.sh` | 重复的测试辅助文件一致 |
 | `tools/check_workflow_steps.sh` | workflow step 未被注释吞掉 |
-| `tools/check_wiring_parity.sh` | 两端接线一致 |
+| `tools/check_wiring_parity.sh` | 两端接线一致（扫描 `router.dart` 与 `lib/pages/` 下的宿主） |
 | `tools/check_unused_deps.sh` | 零 import 依赖 |
 | `tools/check_silent_catches.sh` | 静默吞异常 |
 | `tools/check_type_tokens.sh` | 字号必须来自 `SpbType` 令牌（禁止裸 `fontSize`、禁止无理由的 `labelSmall`）；小字文字样式不得叠加透明度（alpha 守卫，§6.118.3） |

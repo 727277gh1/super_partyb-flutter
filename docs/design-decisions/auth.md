@@ -845,7 +845,7 @@ API（Android Credential Manager / iOS `ASAuthorizationPlatformPublicKeyCredenti
 | 端 | 实现 | 为什么 |
 |---|---|---|
 | 桌面 | `openAccountSecurityPage`（`auth_browser.dart`）→ `openInBrowser` | 与 OIDC 登录、Markdown 链接共用 `spawnSystemOpen` 三平台分派，不引 `url_launcher` |
-| 移动 | `_openAccountSecurityPage`（`router.dart`）→ `launchUrl(externalApplication)` | 移动端本就用 `url_launcher`；**必须**是外部浏览器，WebView 里没有平台认证器 |
+| 移动 | `openAccountSecurityPage`（`pages/auth/account_security_action.dart`）→ `launchUrl(externalApplication)` | 移动端本就用 `url_launcher`；**必须**是外部浏览器，WebView 里没有平台认证器 |
 
 失败一律给可见提示（「无法打开浏览器，请在浏览器中手动访问账号安全页」）：这个
 入口的唯一动作就是「跳出去」，静默失败等于用户以为按钮坏了。

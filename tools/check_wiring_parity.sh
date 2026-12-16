@@ -58,6 +58,7 @@ fi
 python3 - <<'PY'
 import re
 import sys
+from pathlib import Path
 
 # 被检查的共享组件调用点。
 #
@@ -316,6 +317,13 @@ def declared_params(src, component):
     return re.findall(r'this\.(\w+)', code[k:end])
 
 
+def wiring_sources(entry):
+    """读取路由入口及其同级 pages/ 下的宿主，避免拆文件后漏检。"""
+    entry = Path(entry)
+    paths = [entry, *sorted((entry.parent / 'pages').rglob('*.dart'))]
+    return [(str(path), path.read_text(encoding='utf-8')) for path in paths]
+
+
 failed = False
 
 for t in TARGETS:
@@ -326,7 +334,11 @@ for t in TARGETS:
     per_end = {}
     site_counts = {}
     for end, path in t['sites'].items():
-        sites = call_args_all(open(path, encoding='utf-8').read(), comp)
+        sites = [
+            site
+            for _, source in wiring_sources(path)
+            for site in call_args_all(source, comp)
+        ]
         if not sites:
             print(f'❌ {path}: 找不到 {comp}( 构造点')
             failed = True
