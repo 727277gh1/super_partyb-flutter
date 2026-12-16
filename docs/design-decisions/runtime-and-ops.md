@@ -513,7 +513,7 @@ issue #40 给了三层。**本轮只做第一层**，后两层有意不做：
 | `b2a54b5a` 排程 DTO 重写 + 授权修复 | ⚠️ **真破坏**：`GET …/auto-schedules` 从 sqlc camelCase 行改为 `scheduleToDTO` **snake_case**（`policy` 对象化、新增 `schedule_state`、`last_error` 对象化、`trigger_status` 平串）——旧模型按 camelCase 解析**不报错但全部字段落空**（`?? ''` 吞掉），面板表现为「没有排程」。`ChatTurnSchedule` 整体重写为新 DTO；`AutoSchedulesUseCase` 的两步 workaround（GET group 拿 agentId）随服务端修复撤销，改单次请求 |
 
 **`HttpError.errorCode`（`spb_core`）**：服务端 2026-11 起给 409 带 `code` 键，但
-`ChatApi._bodyPreview` 存的是 `data.toString()`——Dio 已解析成 Map，故 body 实际是
+`ChatHttp._bodyPreview` 存的是 `data.toString()`——Dio 已解析成 Map，故 body 实际是
 **Dart Map 字面量**（键值不带引号），不是 JSON。getter 用宽松正则兼容两种形态；
 **不**解析成结构化字段——哪些错误带 code 由服务端决定，客户端按需特判。
 

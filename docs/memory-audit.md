@@ -34,7 +34,7 @@
 | A8 | 诊断日志环形缓冲 | 500 条 | `packages/spb_core/lib/src/logger.dart:139` |
 | A9 | 文件日志轮转（先删 `.maxFiles` 再后移，写前 `redactSecrets`） | 2MB × 3 份 | `packages/spb_core/lib/src/log_file_sink.dart:46`–`:47`、`:125`、`:140` |
 | A10 | 文本预览上限（超限截断，不持有全文） | 200×1024 字符 | `packages/spb_domain/lib/src/file_preview.dart:112` |
-| A11 | 上传走磁盘路径（MultipartFile from path），大文件不在内存里双份 | — | `packages/spb_api/lib/src/chat_api.dart:679` 附近、`packages/spb_features/lib/src/quick_capture/overlay_quick_capture_page.dart:212` 附近 |
+| A11 | 上传走磁盘路径（MultipartFile from path），大文件不在内存里双份 | — | `packages/spb_api/lib/src/chat_http.dart` 的 `ChatHttp.upload`、`packages/spb_features/lib/src/quick_capture/overlay_quick_capture_page.dart:212` 附近 |
 
 ### UI 层（spb_features / apps 两端）
 
