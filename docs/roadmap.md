@@ -101,6 +101,7 @@
 - [x] 设置页拆分即时保存与同步草稿。`InstantSettingsCards` 管理主题和生物识别，`SyncSettingsEditor` 按提交快照判断未保存改动，并丢弃旧目录的迟到统计。`SyncSettingsSection` 保留同步操作、清理确认与跨标签状态。设置页、同步区块和两端路由回归通过。
 - [x] 对话列表的分页、离线缓存、SSE 增量和轮次对账由 `GroupListController` 统一管理。`GroupListTile` 承载单行展示与操作菜单，页面保留筛选、布局和导航。列表竞态、管理操作、可访问性及两端路由回归通过。
 - [x] 两端聊天宿主通过 `ChatHostSession` 管理聚焦、订阅、初始快照、交付物与待确认变更。桌面端订阅 Gate 决策，移动端按需刷新独立弹层。两端保留各自的 provider 装配和路由。
+- [x] `ChatStreamController` 将用量基线、重连对账与增量交给 `GroupUsageTracker`，将裁剪统计、整段替换记录与诊断采样交给 `TimelineDiagnosticsTracker`。回归覆盖快速切回原对话与切组后统计归零。
 - [x] 测试文件拆分（issue #48）：11 个 >1000 行 → 34 个，全部 < 1500 行（见 [§6.27](design-decisions/testing.md)）
 - [x] SSE 端到端（issue #48）：纯 Dart `dart:io HttpServer`，13 条（见 [§6.27](design-decisions/testing.md)）
 - [x] 零调用者端点契约测试（issue #49）：31 条真实 `HttpServer`，并修掉 `groupConfirmations` 缺 `/api` 的真实缺陷（见 [§6.28](design-decisions/chat.md)）

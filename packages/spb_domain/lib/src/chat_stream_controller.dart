@@ -14,9 +14,11 @@ import 'event_reducer.dart';
 import 'execution_status.dart';
 import 'gate_decision.dart';
 import 'goal_update.dart';
+import 'group_usage_tracker.dart';
 import 'outbox.dart';
 import 'timeline_cache.dart';
 import 'timeline_diagnostics.dart';
+import 'timeline_diagnostics_tracker.dart';
 import 'todo_change.dart';
 import 'tts_status.dart';
 import 'turn_activity.dart';
@@ -185,17 +187,7 @@ class ChatStreamController {
   final _errorController = StreamController<SpbError>.broadcast();
   final _stateController = StreamController<SseState>.broadcast();
 
-  /// group 级 token 消耗合计流（与 [items] 平行，**不是**归约产物）。
-  final _usageSummaryController =
-      StreamController<GroupUsageSummary?>.broadcast();
-
-  /// 当前 group 的用量基线 + 本地增量（见 [usageSummary]）。
-  ///
-  /// **不走 `EventReducer`**：归约的输入是 [_buffer]，而缓冲有上限（2000 条，
-  /// 按整轮裁剪）——从缓冲求和会「越用越少」。真源是 `usage-summary` 端点
-  /// （服务端 `SUM(json_extract(...))`），这里只在拿到基线之后按 SSE 事件
-  /// 做本地增量，并把结果同时缓存为本字段与推给 [_usageSummaryController]。
-  GroupUsageSummary? _usageSummary;
+  late final _usage = GroupUsageTracker(_api.groupUsageSummary);
 
   /// 事件缓冲区上限（条）。
   ///
@@ -367,37 +359,18 @@ class ChatStreamController {
   /// 旧最大值会让缺口探测漏判）。
   int? _maxBufferedGlobalSeq;
 
-  /// 裁剪统计（诊断用，见 [timelineDiagnostics]）。
-  int _trimCount = 0;
-  int _lastTrimDropped = 0;
-  int _lastTrimKept = 0;
-  bool _lastTrimPerTurn = false;
-
-  /// 上一次把裁剪写进日志的时刻（节流用，见 [_recordTrim]）。
-  DateTime? _lastTrimLogAt;
-
-  /// 本 group 的裁剪是否已做过一次**完整**快照（见 [_recordTrim]）。
-  bool _trimEpisodeStarted = false;
-
-  /// 裁剪日志的最小间隔。
-  ///
-  /// 缓冲满了之后**每来一条新事件都会裁一次**，逐次 info 会在一秒内刷满 500 条
-  /// 的诊断环形缓冲（AGENTS.md §6.20），把真正的异常扫掉——与 §6.48 单轮降级
-  /// 路径只 warn 一次是同一教训。计数器不受节流影响，报告里永远是准的。
-  static const Duration _trimLogInterval = Duration(seconds: 30);
-
-  /// 本次聚焦期间「回放被截断 → 整段回填」的次数。
-  int _replayGapRepairs = 0;
-
-  /// 最近一次整段替换丢掉了多少条「已加载但不在这一页」的更早历史。
-  ///
-  /// 语义与用途见 [TimelineDiagnostics.lastReplaceDropped]：它是「中途丢了一大块
-  /// 内容、滚动才回来」那条通道的唯一数字证据。
-  int _lastReplaceDropped = 0;
-
-  /// 最近一次整段替换前后的翻页下界（`_oldestLoadedGlobalSeq`）。
-  int? _lastReplaceOldestBefore;
-  int? _lastReplaceOldestAfter;
+  late final _diagnostics = TimelineDiagnosticsTracker(
+    maxBufferEvents: maxBufferEvents,
+    readItems: () => _reduction.items,
+    metrics: () => (
+      groupId: _groupId,
+      bufferedEvents: _buffer.length,
+      oldestLoadedGlobalSeq: _oldestLoadedGlobalSeq,
+      newestBufferedGlobalSeq: _maxBufferedGlobalSeq,
+      fromCache: _fromCache,
+      sseCursorPresent: (_sse.lastEventId ?? '').isNotEmpty,
+    ),
+  );
 
   /// 挂起的缺口探测 / 已重试次数。
   Timer? _gapProbeTimer;
@@ -583,10 +556,10 @@ class ChatStreamController {
   ///
   /// 推 null 表示当前无可用数据（未拉取 / 拉取失败 / 已切到无 group 的模式），
   /// 消费方应隐藏该区域。
-  Stream<GroupUsageSummary?> get usageSummary => _usageSummaryController.stream;
+  Stream<GroupUsageSummary?> get usageSummary => _usage.changes;
 
   /// 用量快照（供 UI 首次渲染，同 [contextUsageSnapshot]）。
-  GroupUsageSummary? get usageSummarySnapshot => _usageSummary;
+  GroupUsageSummary? get usageSummarySnapshot => _usage.snapshot;
 
   /// 当前时间线是否来自**本地缓存**（而非服务端）。
   ///
@@ -1064,7 +1037,7 @@ class ChatStreamController {
     _oldestLoadedGlobalSeq = null;
     _resetTimelineTracking();
     _resetStaleWatch();
-    _resetUsageSummary(groupId);
+    _usage.focus(groupId);
     // 清屏立刻推给页面：回填是一次网络往返，期间不能让上一个 group 的时间线
     // 继续留在屏幕上（见 [_clearTimelineAndEmit]）。
     _clearTimelineAndEmit();
@@ -1113,7 +1086,7 @@ class ChatStreamController {
         // 断线期间错过的 `token_usage` 事件若不在回放窗口内，本地增量会偏小；
         // 重连即向服务端对一次账（成功才覆盖，失败保留本地读数）。同取向：
         // webapp 在 `use-workbench-state` 的重连路径上重拉 `usage-summary`。
-        unawaited(_loadUsageSummaryQuietly());
+        unawaited(_usage.refresh());
         // 同一次重连也要对一次**时间线**的账：服务端回放窗口只有 500 条，
         // 超出时它会静默返回空（与「没有事件」同形），见 [_probeReplayGap]。
         _scheduleReplayGapProbe();
@@ -1220,7 +1193,7 @@ class ChatStreamController {
     _resetTimelineTracking();
     _setFromCache(false);
     _resetStaleWatch();
-    _resetUsageSummary(groupId);
+    _usage.focus(groupId);
     // 分发进度属于**上一个对话**的那次发送：新页面不该显示它。
     // 同时在飞的 rid 一并作废（它属于旧上下文，晚到的帧不再归因到新页面）。
     _inFlightRequestIds.clear();
@@ -1429,24 +1402,12 @@ class ChatStreamController {
       // 且是「缺口修复」与「本来就只回填了一页」的分界线；没丢就只是 info
       // （每次重连都会走一次替换，全 warn 会把真正的异常淹没）。
       if (replaceBuffer) {
-        _lastReplaceDropped = replaceDropped;
-        _lastReplaceOldestBefore = replaceOldestBefore;
-        _lastReplaceOldestAfter = _oldestLoadedGlobalSeq;
-        final fields = {
-          'groupId': groupId,
-          'before_events': beforeLen,
-          'after_events': _buffer.length,
-          'page_events': events.length,
-          'dropped_loaded_events': replaceDropped,
-          'oldest_before': replaceOldestBefore,
-          'oldest_after': _oldestLoadedGlobalSeq,
-          'replay_gap_repairs': _replayGapRepairs,
-        };
-        if (replaceDropped > 0) {
-          SpbLog.warn('回放缺口修复整段替换：丢弃了已加载的更早历史（需重新翻页才取回）', fields);
-        } else {
-          SpbLog.info('回放缺口修复整段替换', fields);
-        }
+        _diagnostics.recordReplacement(
+          replaceDropped: replaceDropped,
+          replaceOldestBefore: replaceOldestBefore,
+          beforeLen: beforeLen,
+          pageEvents: events.length,
+        );
       }
       SpbLog.info('对话历史回填完成', {'groupId': groupId, 'count': events.length});
       // 回填后的基线写进诊断快照：
@@ -1690,13 +1651,7 @@ class ChatStreamController {
   /// 都是**上一个**对话的事实，留着会让诊断报告张冠李戴。
   void _resetTimelineTracking() {
     _maxBufferedGlobalSeq = null;
-    _trimCount = 0;
-    _lastTrimDropped = 0;
-    _lastTrimKept = 0;
-    _lastTrimPerTurn = false;
-    _lastTrimLogAt = null;
-    _trimEpisodeStarted = false;
-    _replayGapRepairs = 0;
+    _diagnostics.reset();
     _gapProbeAttempts = 0;
     _gapProbeTimer?.cancel();
     _gapProbeTimer = null;
@@ -1863,7 +1818,7 @@ class ChatStreamController {
     if (cut == null) {
       // 整个缓冲区都在同一个 turn 里，没有边界可切——退回逐条丢头部。
       _buffer.removeRange(0, excess);
-      _recordTrim(excess, perTurn: false);
+      _diagnostics.recordTrim(excess, perTurn: false);
       // 只在本降级时段的第一条记 warn（见 `_singleTurnTrimWarned`）。
       if (!_singleTurnTrimWarned) {
         _singleTurnTrimWarned = true;
@@ -1880,78 +1835,7 @@ class ChatStreamController {
 
     _singleTurnTrimWarned = false;
     _buffer.removeRange(0, cut);
-    _recordTrim(cut, perTurn: true);
-  }
-
-  /// 记一次裁剪：先更新**不受节流影响**的计数器，再按需写日志与诊断快照。
-  ///
-  /// ## 为什么日志要节流、计数器不能
-  ///
-  /// 缓冲满了之后**每来一条新事件就裁一次**（新事件 → 超限 → 丢一条）。逐次
-  /// info 会在一秒内刷满 500 条的诊断环形缓冲，把真正的异常扫掉——与
-  /// `_singleTurnTrimWarned` 是同一教训。而报障时要回答的「到底裁过没有、
-  /// 裁掉多少」必须**永远准**，故计数器不节流，只节流写日志。
-  ///
-  /// 裁剪日志从 debug 升 **info**：debug 在发布构建被过滤，等于没写
-  /// （AGENTS.md §6.57 的同一纠正）。
-  void _recordTrim(int dropped, {required bool perTurn}) {
-    _trimCount++;
-    _lastTrimDropped = dropped;
-    _lastTrimKept = _buffer.length;
-    _lastTrimPerTurn = perTurn;
-
-    // ① 计数与区间是 O(1) 的，**每次都**补到已有快照上：报障要回答的
-    // 「到底裁过没有、裁了多少」不能靠采样。
-    _patchProbeTrimStats();
-
-    // ② 完整快照（正文字符数与逐轮明细）要一次归约，故只在本 group 的
-    // **首次**裁剪与每 [_trimLogInterval] 采一次。
-    final now = DateTime.now();
-    final firstOfEpisode = !_trimEpisodeStarted;
-    final last = _lastTrimLogAt;
-    if (!firstOfEpisode &&
-        last != null &&
-        now.difference(last) < _trimLogInterval) {
-      return;
-    }
-    _trimEpisodeStarted = true;
-    _lastTrimLogAt = now;
-    SpbLog.info('事件缓冲区超出上限，已丢弃最旧事件', {
-      'dropped': dropped,
-      'kept': _buffer.length,
-      'limit': maxBufferEvents,
-      'per_turn': perTurn,
-      'trim_count': _trimCount,
-    });
-    // 裁剪是「内容从客户端消失」最直接的可疑原因，故顺手落一份诊断快照：
-    // 报告里能看到裁剪**之后**还剩多少正文。
-    TimelineProbe.record(timelineDiagnostics());
-  }
-
-  /// 把「计数与区间」补到已有快照上（**不重算归约**）。
-  ///
-  /// ## 为什么要判断 group
-  ///
-  /// 跨 group 的补丁会把上一个对话的裁剪史算到当前对话头上（`switchGroup`
-  /// 会清计数，但快照是进程级的）。不同 group 就什么都不做——本 group 的
-  /// 首次完整快照（和 `done`）会带上正确的累计值。
-  void _patchProbeTrimStats() {
-    final cur = TimelineProbe.latest;
-    if (cur == null || cur.groupId != _groupId) return;
-    TimelineProbe.record(
-      cur.withTrimStats(
-        bufferedEvents: _buffer.length,
-        trimCount: _trimCount,
-        lastTrimDropped: _lastTrimDropped,
-        lastTrimKept: _lastTrimKept,
-        lastTrimPerTurn: _lastTrimPerTurn,
-        oldestLoadedGlobalSeq: _oldestLoadedGlobalSeq,
-        newestBufferedGlobalSeq: _maxBufferedGlobalSeq,
-        replayGapRepairs: _replayGapRepairs,
-        sseCursorPresent: (_sse.lastEventId ?? '').isNotEmpty,
-        fromCache: _fromCache,
-      ),
-    );
+    _diagnostics.recordTrim(cut, perTurn: true);
   }
 
   /// 单轮降级裁剪是否已记过 warn（防日志洪水）。
@@ -1980,78 +1864,7 @@ class ChatStreamController {
 
   // ==================== 诊断：时间线数据面快照 ====================
 
-  /// 当前时间线的「数据面」快照（见 [TimelineDiagnostics]）。
-  ///
-  /// ## 成本与调用点（重要）
-  ///
-  /// 它需要**一次归约**（若缓存已失效）+ 一遍 O(items) 统计。故只在低频节点
-  /// 调用：一轮结束、裁剪、回填、回放修复。**不要**放进每帧/每条事件的路径。
-  ///
-  /// ## 它解决的判据
-  ///
-  /// 用户报「回复大块内容消失」时，先看这里的 `assistant_chars` 与 `trim_count`：
-  ///
-  /// | 快照 | 结论 |
-  /// |---|---|
-  /// | 字符数正常、搜索也能命中 | **渲染层**（§6.51 那一类），数据没丢 |
-  /// | 字符数本身就少 / `assistant_chars` 比记忆中少 | **数据层**：裁剪或回放截断 |
-  /// | `trim_count > 0` 且丢的轮次对得上 | 就是 2000 上限裁的（§6.48），不是新缺陷 |
-  TimelineDiagnostics timelineDiagnostics() {
-    final items = _reduction.items;
-    var assistantChars = 0;
-    final byTurn = <String, List<int>>{};
-    final streaming = <String>{};
-    for (final item in items) {
-      if (item is! AssistantMessageItem) continue;
-      final len = item.text.length;
-      assistantChars += len;
-      if (item.isStreaming) streaming.add(item.turnId);
-      // [字符数, 段数]
-      final acc = byTurn.putIfAbsent(item.turnId, () => <int>[0, 0]);
-      acc[0] += len;
-      acc[1] += 1;
-    }
-    final turns =
-        byTurn.entries
-            .map(
-              (e) => TurnTextStat(
-                turnId: e.key,
-                chars: e.value[0],
-                items: e.value[1],
-                isStreaming: streaming.contains(e.key),
-              ),
-            )
-            .toList()
-          ..sort((a, b) => b.chars.compareTo(a.chars));
-
-    return TimelineDiagnostics(
-      groupId: _groupId,
-      bufferedEvents: _buffer.length,
-      maxBufferEvents: maxBufferEvents,
-      itemCount: items.length,
-      assistantChars: assistantChars,
-      turns: turns,
-      oldestLoadedGlobalSeq: _oldestLoadedGlobalSeq,
-      newestBufferedGlobalSeq: _maxBufferedGlobalSeq,
-      trimCount: _trimCount,
-      lastTrimDropped: _lastTrimDropped,
-      lastTrimKept: _lastTrimKept,
-      lastTrimPerTurn: _lastTrimPerTurn,
-      fromCache: _fromCache,
-      replayGapRepairs: _replayGapRepairs,
-      sseCursorPresent: (_sse.lastEventId ?? '').isNotEmpty,
-      lastReplaceDropped: _lastReplaceDropped,
-      lastReplaceOldestBefore: _lastReplaceOldestBefore,
-      lastReplaceOldestAfter: _lastReplaceOldestAfter,
-    );
-  }
-
-  /// 把快照写进日志环形缓冲与 [TimelineProbe]（导出诊断报告读的就是它）。
-  void _logTimelineDigest(String reason) {
-    final d = timelineDiagnostics();
-    TimelineProbe.record(d);
-    SpbLog.info('时间线数据面快照', {'reason': reason, ...d.toLogFields()});
-  }
+  TimelineDiagnostics timelineDiagnostics() => _diagnostics.snapshot();
 
   // ==================== 断线回放缺口探测 ====================
 
@@ -2135,7 +1948,7 @@ class ChatStreamController {
       _reductionDirty = true;
       _noteMaxGlobalSeq(events);
       _trimBuffer();
-      if (fresh.isNotEmpty) _replayGapRepairs++;
+      if (fresh.isNotEmpty) _diagnostics.recordGapRepair();
       _gapProbeAttempts = 0;
       unawaited(_saveTimelineCache(groupId, events));
       _setFromCache(false);
@@ -2443,7 +2256,7 @@ class ChatStreamController {
     // （归约器无 case ⇒ 不产生时间线条目，只是保持「落库事件走通用路径」
     // 这条不变式不被特例破坏）。
     if (event.eventType == EventTypes.tokenUsage) {
-      _applyUsageIncrement(event);
+      _usage.applyIncrement(event);
     }
 
     // 缓冲消息续跑：把排队中的回显吸收进这一轮（issue #113）。
@@ -2472,7 +2285,7 @@ class ChatStreamController {
     // 若 `done` 丢失（turn worker 崩了 / 断线），还有裁剪与回填两个点会写快照，
     // 不会因为少一个对账点就什么都看不到。
     if (event.eventType == EventTypes.done) {
-      _logTimelineDigest('done');
+      _diagnostics.logDigest('done');
     }
   }
 
@@ -2630,90 +2443,7 @@ class ChatStreamController {
   /// 重拉当前 group 的用量基线（供页面主动刷新，如下拉 / 回到前台）。
   ///
   /// 无聚焦 group 时为空操作。失败静默（用量是非关键展示）。
-  Future<void> refreshUsageSummary() async {
-    final gid = _groupId;
-    if (gid == null) return;
-    await _loadUsageSummary(gid);
-  }
-
-  /// 重连时的对账（内部用，不暴露给页面）。
-  ///
-  /// 与 [refreshUsageSummary] 的差别只是「没有聚焦 group 时什么都不做」——
-  /// 列表页建的全局连接（`groupId == null`）也会收到 `SseState.connected`，
-  /// 那时既无账单可拉，也不该为一个没打开的对话发请求。
-  Future<void> _loadUsageSummaryQuietly() async {
-    final gid = _groupId;
-    if (gid == null || gid.isEmpty) return;
-    await _loadUsageSummary(gid);
-  }
-
-  /// 切换 group 时重置用量状态，并按需拉取新 group 的基线。
-  ///
-  /// 先重置再拉取：否则旧 group 的账单会在新对话的首帧继续显示
-  /// （那是一个会误导人的跨对话串数据）。
-  void _resetUsageSummary(String? groupId) {
-    _usageSummary = null;
-    if (!_usageSummaryController.isClosed) _usageSummaryController.add(null);
-    if (groupId != null && groupId.isNotEmpty) {
-      // 不 await：用量是非关键展示，不能拖慢首屏回填 / 切对话。
-      unawaited(_loadUsageSummary(groupId));
-    }
-  }
-
-  /// 拉一次 group 用量基线。
-  ///
-  /// ## 三条约束
-  ///
-  /// 1. **不重试、不报错**：只记 debug。用量是一块只读读数，拉取失败应静默
-  ///    降级为「不显示」，而不是给用户一个错误提示（同 webapp `loadUsageSummary`
-  ///    的 `catch {}`）。
-  /// 2. **结果必须校验归属**：请求在飞期间用户可能已切到另一个对话，晚到的响应
-  ///    会把 A 的账单挂到 B 上（跨对话串数据，比不显示更糟）。
-  /// 3. **失败时保留旧值？不**——失败时什么都不改，故旧值（此时一定为 null，
-  ///    因为 [_resetUsageSummary] 刚清过）保持不变。
-  Future<void> _loadUsageSummary(String groupId) async {
-    try {
-      final summary = await _api.groupUsageSummary(groupId);
-      if (_disposed || _groupId != groupId) return;
-      _usageSummary = summary;
-      if (!_usageSummaryController.isClosed) {
-        _usageSummaryController.add(summary);
-      }
-    } catch (e) {
-      SpbLog.debug('group 用量汇总拉取失败（静默降级为不显示）', {
-        'group': groupId,
-        'error': e.toString(),
-      });
-    }
-  }
-
-  /// 收到一条 `token_usage` 事件：把本轮账加到本地总量上。
-  ///
-  /// ## 基线未就绪时跳过（不是「先攒着」）
-  ///
-  /// 基线（[_usageSummary]）为 null 有两种情形：刚切 group、基线请求在飞。
-  /// 此时若先累加再叠加晚到的基线，会**双重计数**（基线快照通常已包含这条事件）。
-  /// 故跳过——基线落地后自会包含它。代价是「基线快照早于事件」时会少算一轮，
-  /// 下次拉取即纠正：偏好「少算」而非「多算」（与 webapp `if (!cur) return prev`
-  /// 同一取舍）。
-  void _applyUsageIncrement(ChatEvent event) {
-    final current = _usageSummary;
-    if (current == null) {
-      SpbLog.debug('token_usage 到达时用量基线未就绪，跳过本地增量', {
-        'group': event.groupId,
-        'turn': event.turnId,
-      });
-      return;
-    }
-    _usageSummary = current.incrementedByEvent(
-      event.payload ?? const <String, dynamic>{},
-      // 时间在**事件行**上（payload 不带），与服务端 `MIN/MAX(created_at)` 同源。
-      occurredAt: event.createdAt.toIso8601String(),
-    );
-    if (!_usageSummaryController.isClosed) {
-      _usageSummaryController.add(_usageSummary);
-    }
-  }
+  Future<void> refreshUsageSummary() => _usage.refresh();
 
   /// 发送消息（经完整前置链）。
   ///
@@ -3094,6 +2824,7 @@ class ChatStreamController {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    final usageClosed = _usage.dispose();
     _visualizationRecovery?.stop();
     _visualizationTimer?.cancel();
     _visualizations.clear();
@@ -3116,6 +2847,7 @@ class ChatStreamController {
     await _gateDecisionsController.close();
     await _activitiesController.close();
     await _contextUsageController.close();
+    await usageClosed;
     await _executionStatusController.close();
     await _ttsStatusController.close();
     await _staleTurnIdsController.close();
@@ -3127,7 +2859,6 @@ class ChatStreamController {
     await _noticeSignalsController.close();
     await _errorController.close();
     await _stateController.close();
-    await _usageSummaryController.close();
     await _dispatchProgressController.close();
   }
 

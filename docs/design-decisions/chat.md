@@ -922,8 +922,8 @@ getter 加参数、改所有调用点——那是一次接口变更，不是「�
 ```
 进入对话 / 切对话        → GET usage-summary（unawaited，失败静默）→ baseline
 SSE token_usage 到达      → 只在 _onFrame 实时路径增量（_backfill/loadOlder 不加，REST 基线已含）
-SSE 重连（connected）     → _loadUsageSummaryQuietly() 再对一次账（成功才覆盖，失败保留本地读数）
-切对话                    → _resetUsageSummary（防串场）
+SSE 重连（connected）     → GroupUsageTracker.refresh() 再对一次账（成功才覆盖，失败保留本地读数）
+切对话                    → GroupUsageTracker.focus() 重置基线，按聚焦代次丢弃迟到的请求结果
 ```
 
 三个易写错处：
@@ -1085,7 +1085,7 @@ resolve 响应。
 
 缓冲与裁剪状态全在 `ChatStreamController` 内存里，而导出报告只有「运行环境 +
 最近 500 条日志」（§6.20 / §6.57）。裁剪日志本身按 30s 节流（不节流会一秒刷满
-环形缓冲，见 `_recordTrim`），于是**「到底裁过没有」在报告里看不见**——报障时
+环形缓冲，见 `TimelineDiagnosticsTracker.recordTrim`），于是**「到底裁过没有」在报告里看不见**——报障时
 无法区分「内容在客户端就没了」与「内容在、只是没画出来」。
 
 #### 修法
