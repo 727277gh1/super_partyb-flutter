@@ -974,7 +974,7 @@ _loadMore():
 | `spb_data/lib/src/timeline_cache_store.dart` | `DriftTimelineCacheStore`（三层上限、upsert、静默降级） |
 | `apps/{spb_desktop,spb_mobile}/lib/providers.dart` | `timelineCacheStoreProvider` + 注入 `chatStreamControllerProvider` |
 | `spb_domain/.../chat_stream_controller.dart` | 构造参数 `TimelineCacheStore? timelineCache`；写点 `_backfill`/`loadOlder`；读点 `_fallbackToCache`；新流 `timelineFromCache` |
-| `spb_features/.../conversation_page.dart` | `_OfflineTimelineNotice` 提示条（订阅 + **初值取快照**） |
+| `spb_features/.../conversation_widgets.dart` | `ConversationOfflineTimelineNotice` 提示条（订阅 + **初值取快照**） |
 
 **验收用例（共 50 条：`spb_data` 31 + `spb_domain` 15 + `spb_features` 4）**：
 
@@ -1009,7 +1009,7 @@ _loadMore():
 | `_fromCacheController.add(...)`（只改字段不推流） | 1 |
 | `_setFromCache` 的去重 | 1 |
 | 迁移 `from < 4`（改 `from == 3`） | 1 |
-| 对话页 `_OfflineTimelineNotice` 渲染 | 2 |
+| 对话页 `ConversationOfflineTimelineNotice` 渲染 | 2 |
 | 对话页初值取快照（写死 false） | 2 |
 | 对话页 `_subscribeTimelineCache()` | 2 |
 

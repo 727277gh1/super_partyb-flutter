@@ -938,7 +938,7 @@ SSE 重连（connected）     → _loadUsageSummaryQuietly() 再对一次账（�
 
 #### 读数区 UI（2026-11 压缩：默认收起为一行）
 
-`_UsageBar`（`conversation_page.dart`）渲染条件
+`ConversationUsageBar`（`conversation_page.dart`）渲染条件
 `(_contextUsage?.hasData) || (_usageSummary?.hasData)`——只有上下文也渲染，
 只有账单也渲染，两者并存时同一条 bar。**初版把「Token 消耗 / 输入输出明细 /
 上下文水位」纵向堆三行，用户报「左上角统计占太多纵向空间」**——它是读数，
@@ -1037,7 +1037,7 @@ resolve 响应。
    **归约层是唯一守门员**。
 2. **新建优先于切换**：`fixed_new` 必然伴随 `group_switched=true`，徽标应显示
    「已新建对话」（发生了什么）而非「已切换对话」（怎么发生的）。
-3. **回退行 `_RoutingNotice` 文案与徽标共用同一映射**：旧文案「归属：
+3. **回退行 `ConversationRoutingNotice` 文案与徽标共用同一映射**：旧文案「归属：
    `create_new`」改为「已新建对话」，未知原因仍原样透传（fail-open）。
 
 #### 测试
@@ -1789,7 +1789,7 @@ v1 只定位已加载区间，越界就给一句「不在已加载范围内，�
   `tools/check_wiring_parity.sh` 要求「页面参数」两端一致，加一个参数就得两端各接
   一次，而这份数据本来就在页面内部（`_railEntries()`）。
 - 门槛与刻度条一致（`>= 2` 轮）：只有一轮时列表点了也毫无变化，不如不摆。
-  顺带把 `_OverflowMenu` 的渲染条件放宽为「有调用方条目 **或** 有轮次列表」，
+  顺带把 `ConversationOverflowMenu` 的渲染条件放宽为「有调用方条目 **或** 有轮次列表」，
   于是窄窗口的桌面端也能用到它（此前宽度 < 720 且 `overflowItems == null` 时，
   刻度条与溢出菜单同时消失，会话内跳轮彻底不可达）。
 

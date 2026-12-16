@@ -761,7 +761,7 @@ fail-closed 白名单，新类型要等微信审核才可见（`super_partyb#183
 增量帧的 `eventId` 为空、`seq` 也为 0，**不能直接用作列表 Key**；归约层为正文与
 思考段落生成稳定的本地展示标识，不写回事件，也不用于 SSE 游标（见 §6.85）。
 
-**`schedule_created` 已进时间线**（`EventTypes.timelineVisible` + 归约器显式 case + `_ScheduleCreatedNotice`）。
+**`schedule_created` 已进时间线**（`EventTypes.timelineVisible` + 归约器显式 case + `ConversationScheduleCreatedNotice`）。
 
 它与 `goal_gate_stopped` 是**一对**：前者说「即将继续」，后者说「已停止」。用户
 看到界面静止时需要知道是「它过一会儿会自己接着跑」还是「它已经停了」——只渲染
@@ -786,7 +786,7 @@ auto_turn_count, max_auto_turns}`（唯一产出点 `chatgate/goal_gate.go`）�
 **`goal_gate_replan`（2026-11-20）**：同一任务累计占用轮次达阈值时，本轮被换成
 「先诊断规划」的诊断轮。payload `{task_id, rounds, threshold}`，可选
 `{max_rounds_per_task, reason, task_title}`。**落库事件**（`timeline: true`）。
-本仓渲染为居中窄条提示（`GoalGateReplanItem` → `_GoalGateReplanNotice`，
+本仓渲染为居中窄条提示（`GoalGateReplanItem` → `ConversationGoalGateReplanNotice`，
 key `goal-gate-replan-notice`），文案「任务「<标题>」已占用 N 轮仍未完成，本轮先
 诊断规划是否合理。」；缺标题/缺轮次时退化为「当前任务…多轮」，**不兜底成 0 轮**。
 与 `goal_gate_stopped` 是相反结论（还在跑 vs 已停），故用不同组件与图标。

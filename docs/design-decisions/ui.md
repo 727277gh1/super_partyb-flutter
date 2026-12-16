@@ -2047,7 +2047,7 @@ SSE 的局部更新重建 `ChatGroup` 时漏传 `archiveSnapshot`，结项入口
   违规例、合法原色、非文字 alpha、有效豁免与空理由。
 - `outline` / `outlineVariant` 是 M3 的**边框角色**（浅色主题下 `outline` 在
   `surface` 上只有 4.27:1），不能当正文色；「已过期」这类小字改用
-  `onSurfaceVariant`，`_UnknownEventRow` 同时去掉合成斜体。
+  `onSurfaceVariant`，`ConversationUnknownEventRow` 同时去掉合成斜体。
 - 对比度断言用计算式（`test/support/contrast.dart` 的 WCAG 亮度/比值/合成），
   不给对比度加 golden（golden 逐像素比对，改一处配色就要重录，反而没人看）。
 
