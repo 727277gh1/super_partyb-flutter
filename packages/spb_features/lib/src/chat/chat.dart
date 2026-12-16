@@ -48,6 +48,7 @@ export 'error_code_display.dart';
 export 'feedback_request_card.dart';
 export 'flush_strategy_dialog.dart';
 export 'follow_up_chips.dart';
+export 'chat_host_session.dart';
 export 'chat_sidebar.dart';
 export 'goal_history_panel.dart';
 export 'goal_tasks_panel.dart';

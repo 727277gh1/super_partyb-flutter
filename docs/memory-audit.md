@@ -46,7 +46,7 @@
 | A15 | 展示行缓存 `_displayRows`（`identical` 判据，单份） | O(1) 份 | `conversation_timeline_controller.dart` |
 | A16 | `RowLocateRegistry` 键注册 + `recycle(liveIds)` 回收（不许 `clear()`，§6.18） | 只留当前时间线的行 | `packages/spb_features/lib/src/chat/row_locate_registry.dart:60`、`:126` |
 | A17 | `ToolCallTile._hasFailed` 派生量缓存（单份 bool） | O(1) | `packages/spb_features/lib/src/chat/tool_call_tile.dart:58` |
-| A18 | 桌面端文件通知去重 `_seenFileItemIds` | 切对话重置 | `apps/spb_desktop/lib/router.dart:918`、`:1438` |
+| A18 | 两端交付物刷新去重 `_seenFileItemIds` | 切对话重置 | `packages/spb_features/lib/src/chat/chat_host_session.dart` |
 | A19 | 移动端「动态」弹层刷新哨兵 `_activityTick` | 弹层关闭即 `dispose` + 置 null | `apps/spb_mobile/lib/router.dart:1652`、`:1689` |
 | A20 | 帧耗时批次（只统计不持久，超限 flush） | 120 帧 / 5s | `packages/spb_platform/lib/src/frame_timing.dart:172`–`:173` |
 | A21 | 内存采样环形缓冲 `MemoryProbe._samples`（每 60s 一条，**不写日志**） | 12 条 | `packages/spb_platform/lib/src/memory_probe.dart` |

@@ -94,32 +94,13 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
   /// 「解析/聚焦期间又被请求了一次」的标志（见 [_resolveUserAndFocus]）。
   bool _resolveAgain = false;
 
-  /// 已聚焦的 `userId:groupId`。去重键必须含 userId：只用 groupId 时，
-  /// userId 从「未就绪」变为「已就绪」不会改变键，于是新 userId 的控制器
-  /// 永不被 start（issue #2 的时序）。
-  String? _focused;
-
-  /// 已建立 SSE 连接的 userId。
-  ///
-  /// ## 为什么需要它（切 group 不重连）
-  ///
-  /// SSE 是 **user 级订阅**：同一 userId 下换 group 只需换聚焦目标，连接本身
-  /// 应复用。而 `SseClient.connect()` 会把 `_lastEventId` 置 null（游标清零），
-  /// 于是「切对话就重连」会**丢掉续接能力**——断线重连时无法带 cursor 回放，
-  /// 只能整段重拉。
-  ///
-  /// 故：首次聚焦该 userId 用 `start()`（建连），此后用 `switchGroup()`
-  /// （只清缓冲 + 重新回填，不重连）。
-  String? _connectedUserId;
-
-  /// controller.activities 的订阅（与桌面端同取向）。
-  ///
-  /// 移动端此前只订阅 `items`（未订阅 gate 决策），活动指示是它接入的
-  /// 第二条独立流。
-  StreamSubscription<Map<String, TurnActivitySnapshot>>? _activitiesSub;
-
-  /// controller.contextUsage 的订阅（与 activities 平行，见领域层说明）。
-  StreamSubscription<ContextUsage?>? _contextUsageSub;
+  late final _session = ChatHostSession(
+    onChanged: () => setState(() {}),
+    onConfirmationsChanged: () => ref.invalidate(pendingConfirmationsProvider),
+    onGoalUpdate: _onGoalUpdated,
+    onGroupUpdate: _onGroupMetadataChanged,
+    onActivityChanged: _bumpOpenSheets,
+  );
 
   /// 当前对话的权威 ChatGroup（设置弹层的目标文本与开关的真源）。
   ///
@@ -144,114 +125,6 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
   /// 与 [_resolveAgain] 同一取向：在途时**不能**直接丢弃后来的请求。
   bool _groupReloadAgain = false;
 
-  /// 最近一次归约出的执行中活动快照（按 turnId 索引）。
-  ///
-  /// 存 State 而非在 build 里读 `controller.activitiesSnapshot`：后者是同步
-  /// getter，建立不了依赖，事件到达时不会触发重建。
-  Map<String, TurnActivitySnapshot> _activities = const {};
-
-  /// 最近一次归约出的上下文用量快照（同上）。
-  ///
-  /// 为 null 表示尚无可用用量数据（服务端未发射或载荷无法解析），
-  /// 页面据此隐藏用量区。
-  ContextUsage? _contextUsage;
-
-  /// controller.usageSummary 的订阅（group 级 token 消耗合计）。
-  ///
-  /// 与 [_contextUsageSub] 平行，但**是两个量**：本流是「这个对话总共烧了
-  /// 多少 token」（账单），contextUsage 是「当前占多少上下文窗口」（水位）。
-  StreamSubscription<GroupUsageSummary?>? _usageSummarySub;
-
-  /// 最近一次 group 用量合计（`usage-summary` 基线 + `token_usage` 增量）。
-  ///
-  /// 为 null 表示尚无数据（未拉取 / 拉取失败 / 该 group 无记录），
-  /// 页面据此隐藏消耗区——不用 0 伪造「消耗为 0」。
-  GroupUsageSummary? _usageSummary;
-
-  /// controller.executionStatus 的订阅（queue_state / retry_scheduled）。
-  StreamSubscription<ExecutionStatus?>? _executionStatusSub;
-
-  /// 最近一次归约出的等待/重试状态；null 表示当前无等待。
-  ExecutionStatus? _executionStatus;
-
-  /// controller.dispatchProgress 的订阅（`dispatch_stage`，issue #114）。
-  ///
-  /// 首 token **之前**的等待：分类归属 / 匹配 Agent / 入队。与
-  /// [ExecutionStatus]（建 turn 之后）不重叠，故两条流各自一份状态。
-  StreamSubscription<DispatchStageProgress?>? _dispatchProgressSub;
-
-  /// 最近一次分发进度；null 表示没有在飞的分发。
-  DispatchStageProgress? _dispatchProgress;
-
-  /// controller.ttsStatus 的订阅（tts_started / tts_completed / tts_failed）。
-  StreamSubscription<TtsStatus?>? _ttsStatusSub;
-
-  /// controller.staleTurnIds 的订阅（超时兜底：长时间无进展的 turn）。
-  ///
-  /// 判据（「距最后一次事件」）与计时都在控制器里：它看得见 `turn_activity`
-  /// 这类**不进 items** 的续期信号。本页只消费结果，不自建计时。
-  StreamSubscription<Set<String>>? _staleTurnIdsSub;
-
-  /// 最近一次超时集合（同上，存在 State 里才能触发重建）。
-  Set<String> _staleTurnIds = const {};
-
-  /// controller.goalUpdates 的订阅（goal_updated）。
-  ///
-  /// 事件携带与 `GET /goals/current` 同构的完整快照，故直接套进 _group
-  /// 即可，无需再发一次 HTTP（见 GoalUpdate 类文档）。
-  StreamSubscription<GoalUpdate>? _goalUpdatesSub;
-
-  /// controller.groupUpdates 的订阅（本页只关心 metadata 变更）。
-  ///
-  /// ## 为什么对话页也要订阅（列表页已经在用了）
-  ///
-  /// `group_metadata_updated` 是 Goal Gate **后台**自动停用时的唯一通知：
-  /// 服务端改了 `chat_groups.metadata`（`markGoalGateCompleted` 写
-  /// `gate["enabled"] = false`），但没有任何 HTTP 响应回到客户端。
-  /// 不消费它，设置面板会继续显示「自动实现目标：开」——事实性错误。
-  ///
-  /// 列表页虽也收到该事件，但 `GroupListPage._onGroupUpdate` 对
-  /// `GroupUpdateOp.metadata` 是**刻意忽略**的（它只渲染标题与状态，
-  /// metadata 的开关在对话页/设置面板编辑）。故本页必须自己订阅。
-  StreamSubscription<GroupUpdate>? _groupUpdatesSub;
-
-  /// 最近一次归约出的播报状态；null 表示本群未开语音/尚无事件。
-  TtsStatus? _ttsStatus;
-
-  /// controller.items 的订阅（交付物弹层的刷新令牌用）。
-  ///
-  /// ## 为什么要订阅（本页此前只订阅独立流）
-  ///
-  /// 交付物弹层的内容由 UFS 取数，与时间线无关；但 agent 新产出文件时
-  /// **时间线不会自己刷新**——`agent.file.*` 事件只改变归约结果。若不监听
-  /// `items`，用户必须手动点刷新才能看到刚产出的文件。
-  StreamSubscription<List<ConversationItem>>? _itemsSub;
-
-  /// 最近一次归约出的对话项（供交付物弹层的刷新令牌与后续待办弹层复用）。
-  List<ConversationItem> _items = const [];
-
-  /// 交付物弹层的刷新令牌：出现新的 agent 文件时自增。
-  ///
-  /// 面板按令牌值变化重拉，而不是比较取数闭包的函数身份（后者每次 build
-  /// 都是新闭包，会变成每次 rebuild 都重拉）。见 `GroupDeliverablesPanel`
-  /// 的「刷新模型」类文档。
-  int _deliverablesReloadToken = 0;
-
-  /// 「见过的文件 id」基线，用于判断新文件（与桌面端同取向）。
-  final _seenFileItemIds = <String>{};
-
-  /// 上次见过的确认卡身份集合：用于判定「待确认集合是否变了」。
-  ///
-  /// 元素形如 `'<confirmation_id>:<resolved>'`——把 `resolved` 也编进身份，
-  /// 因为「一张卡被解决」同样是待确认集合的变化（角标要减 1）。
-  ///
-  /// ## 为什么是可空（null 表示「从未同步」）而不是空集合
-  ///
-  /// 用 `isEmpty` 判定首次同步有个错：**一个本来就没有确认卡的对话**，
-  /// 首次同步后集合仍是空的，于是第二张卡真的到来时也会被当成「首次」而跳过
-  /// 刷新。null 把「没同步过」与「同步过且为空」区分开。
-  Set<String>? _seenConfirmationIds;
-
   /// 正在提交作答的确认卡行 id（与桌面端同名集合，两端共享 busy 语义）。
   ///
   /// ## 为什么按卡行 id 去重
@@ -265,8 +138,8 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
   /// 本对话时间线里已出现的 agent 文件数（去重后），供 AppBar 徽标。
   ///
   /// 与 `_seenFileItemIds` 不同：后者是「刷新令牌的基线」，切对话时会清空；
-  /// 本值直接反映 `_items`，切对话后由 `_onItemsChanged` 重新填入。
-  int get _agentFileCount => _items
+  /// 本值直接反映 `_session.items`，切对话后由 `ChatHostSession` 重新填入。
+  int get _agentFileCount => _session.items
       .whereType<AgentFileItem>()
       .where((f) => !f.isDeleted)
       .map((f) => f.ufsFileId ?? f.relativePath)
@@ -279,8 +152,10 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
   /// 用 [ConfirmationItem.canResolve] 而非 `!resolved`：前者额外要求
   /// `confirmationId` 与 `groupId` 齐备。只统计能真正提交的卡——否则用户点开
   /// 弹层会看到一张按钮点不动、也没解释的卡（异常载荷的卡）。
-  int get _pendingConfirmationCount =>
-      _items.whereType<ConfirmationItem>().where((c) => c.canResolve).length;
+  int get _pendingConfirmationCount => _session.items
+      .whereType<ConfirmationItem>()
+      .where((c) => c.canResolve)
+      .length;
 
   @override
   void initState() {
@@ -293,16 +168,7 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
 
   @override
   void dispose() {
-    _itemsSub?.cancel();
-    _activitiesSub?.cancel();
-    _contextUsageSub?.cancel();
-    _usageSummarySub?.cancel();
-    _executionStatusSub?.cancel();
-    _dispatchProgressSub?.cancel();
-    _ttsStatusSub?.cancel();
-    _staleTurnIdsSub?.cancel();
-    _goalUpdatesSub?.cancel();
-    _groupUpdatesSub?.cancel();
+    _session.dispose();
     super.dispose();
   }
 
@@ -490,7 +356,7 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
             // 再去找。这里接上与时间线同一个预览页。
             onPreview: _agentFilePreviewCallbacks(),
             // SSE 推送新文件时 bump（见 _onItemsChanged）。
-            reloadToken: _deliverablesReloadToken,
+            reloadToken: _session.deliverablesReloadToken,
           ),
         ),
       ),
@@ -527,7 +393,7 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
             height: MediaQuery.sizeOf(sheetContext).height * 0.8,
             child: GroupTodosPanel(
               // 按轮次聚合（纯函数在领域层，见 TurnGroup 类文档）。
-              turns: groupItemsByTurn(_items),
+              turns: groupItemsByTurn(_session.items),
               onResolveConfirmation: _resolveConfirmation,
               resolvingIds: _resolvingConfirmations,
               // 切 group 时清空折叠状态（旧对话的展开位置对新对话无意义）。
@@ -536,7 +402,7 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
               showHeader: false,
               // 「工作区待处理」分区：数据来自页面 provider（弹层是独立 route，
               // 靠 `_todosTick` 哨兵跟随刷新，见 [_bumpOpenSheets]）。
-              syncSection: _syncTodoSection(groupItemsByTurn(_items)),
+              syncSection: _syncTodoSection(groupItemsByTurn(_session.items)),
             ),
           ),
         ),
@@ -1087,8 +953,8 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
   /// ## 为什么它也必须存在（与 [_activityTick] 同一根因）
   ///
   /// `_openTodos` 的 builder 闭包在弹层打开时**只跑一次**，而它捕获的是那一刻的
-  /// `_items` 与 `_resolvingConfirmations`。而这两个值随后都会变：SSE 推来
-  /// `done` / 确认卡被解决 → `_items` 换新；点「确认」→ 该 id 进 busy 集。
+  /// `_session.items` 与 `_resolvingConfirmations`。而这两个值随后都会变：SSE 推来
+  /// `done` / 确认卡被解决 → `_session.items` 换新；点「确认」→ 该 id 进 busy 集。
   /// 页面 `setState` 只重建页面，弹层是**独立 route**，于是打开着的待办列表
   /// 一直停在旧数据上：卡还在、按钮还能点、busy 转圈永远不出现（用户以为没点上，
   /// 再点一次又是一次 POST）。这与 [_activityTick] 是同一类缺陷，修法也相同。
@@ -1097,7 +963,7 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
   /// 打开「动态」底部弹层。
   ///
   /// 同 [_openSettings] / [_openGoalTasks]：用弹层而非新路由，共享同一份
-  /// State（`_items` / `_activities` / `_executionStatus` / `_staleTurnIds`）。
+  /// State（`_session.items` / `_session.activities` / `_session.executionStatus` / `_session.staleTurnIds`）。
   ///
   /// ## 为什么移动端不显示 gate 决策
   ///
@@ -1118,10 +984,10 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
           builder: (context, _, child) => SizedBox(
             height: MediaQuery.of(sheetContext).size.height * 0.8,
             child: GroupActivityPanel(
-              items: _items,
-              activities: _activities,
-              staleTurnIds: _staleTurnIds,
-              executionStatus: _executionStatus,
+              items: _session.items,
+              activities: _session.activities,
+              staleTurnIds: _session.staleTurnIds,
+              executionStatus: _session.executionStatus,
               decisions: null,
             ),
           ),
@@ -1293,195 +1159,13 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
     }
   }
 
-  /// 聚焦到当前 group。
-  ///
-  /// 用 `_focused` 去重：`start`/`switchGroup` 会清空缓冲并重新回填 timeline，
-  /// 若每次 rebuild 都调用会导致列表反复闪烁。
   Future<void> _focus(String userId) async {
-    final key = '$userId:${widget.groupId}';
-    if (!mounted || _focused == key) return;
-    _focused = key;
-
-    final controller = ref.read(chatStreamControllerProvider(userId));
-    // 交付物刷新令牌的基线：切对话时清空「见过的文件 id」，否则上一个对话里
-    // 见过的文件会把新对话的文件当成「旧文件」而不触发刷新。
-    _seenFileItemIds.clear();
-    // 同理重置确认卡基线（见该字段文档：null = 从未同步）。
-    _seenConfirmationIds = null;
-    if (_itemsSub == null) {
-      // 只订阅一次（controller 是 user 级单例，切 group 复用同一实例）。
-      // 立即同步一次当前快照，避免错过订阅前已存在的文件。
-      _itemsSub = controller.items.listen(_onItemsChanged);
-      _onItemsChanged(controller.snapshot);
-    }
-    if (_activitiesSub == null) {
-      // 执行中活动快照走独立流（见领域层 TurnActivitySnapshot 类文档）。
-      // 先订阅再同步一次快照，避免错过订阅前已到达的事件。
-      _activitiesSub = controller.activities.listen(_onActivitiesChanged);
-      _onActivitiesChanged(controller.activitiesSnapshot);
-    }
-    if (_contextUsageSub == null) {
-      // 上下文用量走独立流（见领域层 ContextUsage 类文档）。与 activities 同取向：
-      // 先订阅再同步一次快照，避免错过订阅前已到达的事件。
-      _contextUsageSub = controller.contextUsage.listen(_onContextUsageChanged);
-      _onContextUsageChanged(controller.contextUsageSnapshot);
-    }
-    if (_usageSummarySub == null) {
-      // group token 消耗走独立流（见 ChatStreamController.usageSummary）。
-      // 同样先订阅再同步一次快照：基线是在 start/switchGroup 里异步拉的，
-      // 晚于本页挂载到达，但**早于**它到达的情况也存在（复用已建立的控制器）。
-      _usageSummarySub = controller.usageSummary.listen(_onUsageSummaryChanged);
-      _onUsageSummaryChanged(controller.usageSummarySnapshot);
-    }
-    if (_executionStatusSub == null) {
-      // 等待/重试状态走独立流（见 ExecutionStatus 类文档）。
-      _executionStatusSub = controller.executionStatus.listen(
-        _onExecutionStatusChanged,
-      );
-      _onExecutionStatusChanged(controller.executionStatusSnapshot);
-    }
-    if (_dispatchProgressSub == null) {
-      // 首 token之前的分发进度走独立流（见 DispatchStageProgress 类文档）。
-      // 与 activities 同取向：先订阅再同步一次快照。
-      //
-      // 服务端 `SPB_DISPATCH_EVENTS` 关闭时这条流永远不会有值（连 null 都
-      // 不会推），页面拿到的 `_dispatchProgress` 恒为 null → 零行为变化。
-      _dispatchProgressSub = controller.dispatchProgress.listen(
-        _onDispatchProgressChanged,
-      );
-      _onDispatchProgressChanged(controller.dispatchProgressSnapshot);
-    }
-    if (_ttsStatusSub == null) {
-      // 语音播报状态走独立流（见 TtsStatus 类文档）。
-      _ttsStatusSub = controller.ttsStatus.listen(_onTtsStatusChanged);
-      _onTtsStatusChanged(controller.ttsStatusSnapshot);
-      if (_staleTurnIdsSub == null) {
-        // 超时兜底集合走独立流（见 ChatStreamController.staleTurnIds）。
-        // 与 activities 同取向：先订阅再同步一次快照。
-        _staleTurnIdsSub = controller.staleTurnIds.listen(
-          _onStaleTurnIdsChanged,
-        );
-        _onStaleTurnIdsChanged(controller.staleTurnIdsSnapshot);
-      }
-    }
-    // 目标变更通知走独立流（见 GoalUpdate 类文档）。
-    //
-    // ⚠️ 该事件在服务端漏设 Transient（见 GoalUpdate 的类文档），
-    // 控制器已按事件类型把它挡在游标推进之外——此处只消费快照。
-    _goalUpdatesSub ??= controller.goalUpdates.listen(_onGoalUpdated);
-    // group 变更通知走独立流。本页只处理 metadata 分支（见 _onGroupMetadataChanged）。
-    _groupUpdatesSub ??= controller.groupUpdates.listen(
-      _onGroupMetadataChanged,
+    if (!mounted) return;
+    await _session.focus(
+      ref.read(chatStreamControllerProvider(userId)),
+      userId: userId,
+      groupId: widget.groupId,
     );
-    if (_connectedUserId == userId || controller.isConnected) {
-      // 同一 userId 内切 group：复用已有连接（不调 connect，游标保留）。
-      await controller.switchGroup(widget.groupId);
-      _connectedUserId = userId;
-    } else {
-      // 首次聚焦：建立 SSE 连接。
-      await controller.start(groupId: widget.groupId);
-      _connectedUserId = userId;
-    }
-  }
-
-  /// 监听 controller.staleTurnIds：驱动对话页的超时兜底提示。
-  ///
-  /// 集合通常只有 0 或 1 个元素（同一 group 的 turn 串行执行）。
-  void _onStaleTurnIdsChanged(Set<String> ids) {
-    if (!mounted) return;
-    setState(() => _staleTurnIds = ids);
-    _bumpOpenSheets();
-  }
-
-  /// 监听 controller.activities：驱动对话页的空窗期进度指示。
-  void _onActivitiesChanged(Map<String, TurnActivitySnapshot> activities) {
-    if (!mounted) return;
-    setState(() => _activities = activities);
-    _bumpOpenSheets();
-  }
-
-  /// 监听 controller.contextUsage：驱动对话页顶部的用量读数。
-  ///
-  /// 快照可为 null（尚无数据），直接存下即可——页面按 `hasData` 决定是否渲染。
-  void _onContextUsageChanged(ContextUsage? usage) {
-    if (!mounted) return;
-    setState(() => _contextUsage = usage);
-  }
-
-  /// 监听 controller.usageSummary：驱动对话页顶部的 token 消耗读数。
-  void _onUsageSummaryChanged(GroupUsageSummary? summary) {
-    if (!mounted) return;
-    setState(() => _usageSummary = summary);
-  }
-
-  /// 监听 controller.items：出现新的 agent 文件时 bump 交付物刷新令牌。
-  ///
-  /// ## 为什么只 bump 令牌，不直接调 provider
-  ///
-  /// 弹层可能未打开（`groupDeliverablesProvider` 是 autoDispose，无人监听时
-  /// 本就不该取数）。bump 令牌是无副作用的；打开弹层后首帧会拉到最新。
-  void _onItemsChanged(List<ConversationItem> items) {
-    final ids = <String>{};
-    for (final item in items) {
-      if (item is AgentFileItem && !item.isDeleted) {
-        final id = item.ufsFileId;
-        if (id != null && id.isNotEmpty) ids.add(id);
-      }
-    }
-    // 首次建立基线：不 bump（避免刚打开页面就多拉一次——首帧本就要拉）。
-    final isFirstSync = _seenFileItemIds.isEmpty;
-    final hasNew = ids.difference(_seenFileItemIds).isNotEmpty;
-    _seenFileItemIds
-      ..clear()
-      ..addAll(ids);
-
-    // 系统通知由应用级 NoticeCenter 消费站内通知，避免 SSE 与轮询重复提醒。
-
-    if (!mounted) return;
-    setState(() {
-      _items = items;
-      if (!isFirstSync && hasNew) _deliverablesReloadToken++;
-    });
-    // 弹层（「动态」/「待办」）是独立 route，页面 setState 不会让它们重建
-    // → 显式转一次（见 [_activityTick] / [_todosTick]）。
-    _bumpOpenSheets();
-
-    // 对话页处理确认后使首页数据失效，下次返回时重新查询。
-    // 必须失效源列表；只刷新派生计数会继续读取旧的缓存结果。
-    //
-    // 首次建基线不刷新：对话列表页本就在拉，再刷一次是重复请求。
-    final confIds = <String>{
-      for (final item in items)
-        if (item is ConfirmationItem) '${item.confirmationId}:${item.resolved}',
-    };
-    final baseline = _seenConfirmationIds;
-    _seenConfirmationIds = confIds;
-    if (baseline != null && !_setEquals(baseline, confIds)) {
-      ref.invalidate(pendingConfirmationsProvider);
-    }
-  }
-
-  /// 集合内容相等（`Set` 的 `==` 是**引用**相等，不能用）。
-  static bool _setEquals(Set<String> a, Set<String> b) =>
-      a.length == b.length && a.containsAll(b);
-
-  /// 监听 controller.executionStatus：驱动对话页的等待/重试提示。
-  void _onExecutionStatusChanged(ExecutionStatus? status) {
-    if (!mounted) return;
-    setState(() => _executionStatus = status);
-    _bumpOpenSheets();
-  }
-
-  /// 监听 controller.dispatchProgress：驱动对话页的分发进度条。
-  void _onDispatchProgressChanged(DispatchStageProgress? progress) {
-    if (!mounted) return;
-    setState(() => _dispatchProgress = progress);
-  }
-
-  /// 监听 controller.ttsStatus：驱动对话页的播报状态条。
-  void _onTtsStatusChanged(TtsStatus? status) {
-    if (!mounted) return;
-    setState(() => _ttsStatus = status);
   }
 
   /// 监听 controller.goalUpdates：实时刷新本对话的目标快照。
@@ -1574,7 +1258,7 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
     // 待确认同步项由 provider 驱动（轮询 + `todo.changed`），**不经过时间线事件**
     // → 页面 setState 与 [_bumpOpenSheets] 都不会被它触发。而待办弹层是独立
     // route，页面重建到不了它，于是「弹层开着时又挂起一个文件」会一直看不到。
-    // 这里显式转一次哨兵（与 `_onItemsChanged` 同一手法）。
+    // 这里显式转一次哨兵（与 `ChatHostSession` 同一手法）。
     ref.listen(groupSyncTodoProvider(widget.groupId), (_, _) {
       if (mounted) _bumpOpenSheets();
     });
@@ -1655,32 +1339,32 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
       // 执行中活动指示（turn_activity）：长 turn 的静默期给用户可见进展。
       // 与桌面端同步接线（两端构造点必须一致，否则一端功能缺失而测试仍绿）。
       activities: controller.activities,
-      activitiesSnapshot: _activities,
+      activitiesSnapshot: _session.activities,
       // 上下文用量（context_update）：贴时间线顶部的诊断读数。
       // 与桌面端同步接线（两端构造点必须一致，否则一端功能缺失而测试仍绿）。
       contextUsage: controller.contextUsage,
-      contextUsageSnapshot: _contextUsage,
+      contextUsageSnapshot: _session.contextUsage,
       // group token 消耗（usage-summary 基线 + token_usage 增量）：与上下文
       // 水位同区但各成一行。与另一端同步接线（两端构造点必须一致，否则
       // 一端功能缺失而测试仍绿）。
       usageSummary: controller.usageSummary,
-      usageSummarySnapshot: _usageSummary,
+      usageSummarySnapshot: _session.usageSummary,
       // 等待/重试提示（queue_state / retry_scheduled）：与活动指示共用槽位。
       // 与桌面端同步接线（两端构造点必须一致，否则一端功能缺失而测试仍绿）。
       executionStatus: controller.executionStatus,
-      executionStatusSnapshot: _executionStatus,
+      executionStatusSnapshot: _session.executionStatus,
       // 首 token之前的分发进度（dispatch_stage）：与等待提示不同槽位（更早）。
       // 与另一端同步接线（两端构造点必须一致，否则一端功能缺失而测试仍绿）。
       dispatchProgress: controller.dispatchProgress,
-      dispatchProgressSnapshot: _dispatchProgress,
+      dispatchProgressSnapshot: _session.dispatchProgress,
       // 语音播报状态（tts_*）：只做状态展示，不引入播放（AGENTS.md §11）。
       // 与桌面端同步接线（两端构造点必须一致，否则一端功能缺失而测试仍绿）。
       ttsStatus: controller.ttsStatus,
-      ttsStatusSnapshot: _ttsStatus,
+      ttsStatusSnapshot: _session.ttsStatus,
       // 超时兜底（长时间无进展）：停掉流式光标 + 提示条，但**不禁用**取消。
       // 与桌面端同步接线（两端构造点必须一致，否则一端功能缺失而测试仍绿）。
       staleTurnIds: controller.staleTurnIds,
-      staleTurnIdsSnapshot: _staleTurnIds,
+      staleTurnIdsSnapshot: _session.staleTurnIds,
       // 离线写队列（issue #30）：断网时用户发的消息进「待发送」条而不是
       // 时间线——入队时还没有 turnId，而归约器按 turnId 去重，无 turnId 的
       // 本地项会在服务端 `user_message` 到达后渲染成两个气泡。
@@ -1906,7 +1590,7 @@ class _ChatPageState extends ConsumerState<ChatHostPage> {
       agentFileDownloadEntry(file, widget.groupId),
     );
     if (path.isNotEmpty && mounted) {
-      setState(() => _deliverablesReloadToken++);
+      _session.refreshDeliverables();
     }
   }
 
