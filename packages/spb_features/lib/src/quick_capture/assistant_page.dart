@@ -445,17 +445,17 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
   Widget _conversation() {
     final selected = _selectedTurn;
     final earlier = _groupTurns
-        .where((turn) => turn.turnId != _replyTurnId)
+        .where((turn) => turn.turnId != _currentReply.turnId)
         .toList();
     final identity = selected == null
         ? _currentIdentity
         : _identityOf(selected);
     final canSelect = !_selectingReply && !_busy && !_fillBusy;
     final noReply =
-        _voiceReplyInput.isEmpty &&
+        _currentReply.input.isEmpty &&
         _displayedReplyText.isEmpty &&
-        !_voiceReplyLoading &&
-        _voiceReplyHint == null;
+        !_currentReply.loading &&
+        _currentReply.hint == null;
     if (noReply &&
         earlier.isEmpty &&
         _controller.text.isEmpty &&
@@ -474,18 +474,18 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
       );
     }
     final tts = _ttsIconState();
-    final status = selected == null ? _voiceReplyHint : _historyPlaybackHint;
+    final status = selected == null ? _currentReply.hint : _historyPlaybackHint;
     final waitingLabel =
-        _replyProgress ??
-        (_voiceReplyText.isEmpty
+        _currentReply.progress ??
+        (_currentReply.text.isEmpty
             ? '正在想…'
-            : _voiceReplyTextComplete
+            : _currentReply.textComplete
             ? '等待语音…'
             : '仍在生成回复…');
     final silent =
         _displayedReplyAudio.isNotEmpty &&
-        !_voiceReplyAutoPlay &&
-        !_voiceReplyManualPlay;
+        !_currentReply.autoPlay &&
+        !_currentReply.manualPlay;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -503,12 +503,12 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
               ),
             ],
           ),
-          if (_voiceReplyLoading)
+          if (_currentReply.loading)
             AssistantThinking(
               label: '最新一轮 · $waitingLabel',
               onStop: _stopVoiceReplyWaiting,
             )
-          else if (_voiceReplyHint case final latestHint?)
+          else if (_currentReply.hint case final latestHint?)
             Text(
               '最新一轮 · $latestHint',
               style: Theme.of(context).textTheme.bodyMedium,
@@ -543,20 +543,20 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         ],
         AssistantExchange(
           bodyKey: _replyAnchorKey,
-          utterance: selected?.input ?? _voiceReplyInput,
+          utterance: selected?.input ?? _currentReply.input,
           reply: _displayedReplyText,
           identity: identity,
           showIdentity: !identity.sameAssistantAs(_currentIdentity),
           streaming:
               selected == null &&
-              _voiceReplyLoading &&
-              !_voiceReplyTextComplete,
+              _currentReply.loading &&
+              !_currentReply.textComplete,
         ),
-        if (selected == null && _voiceReplyLoading)
+        if (selected == null && _currentReply.loading)
           AssistantThinking(
             label: waitingLabel,
             onStop: _stopVoiceReplyWaiting,
-            onMute: _voiceReplyAutoPlay && !_hasPlayer
+            onMute: _currentReply.autoPlay && !_hasPlayer
                 ? _revokeAutoplayThisRound
                 : null,
           ),
@@ -602,29 +602,29 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
       !_busy &&
       !_fillBusy &&
       !_selectingReply &&
-      !_voiceReplyLoading &&
+      !_currentReply.loading &&
       _displayedReplyAudio.isNotEmpty;
 
   AssistantTtsState _ttsIconState() {
     if (_isReplyPlaying &&
-        _voiceReplyAudio.isEmpty &&
-        _voiceReplyPlaybackAudio.isNotEmpty &&
+        _currentReply.audio.isEmpty &&
+        _currentReply.playbackAudio.isNotEmpty &&
         _selectedTurn == null) {
       return AssistantTtsState.thinking;
     }
     if (_displayedReplyAudio.isNotEmpty) {
       if (_isReplyPlaying) return AssistantTtsState.playing;
-      return _voiceReplyAutoPlay || _voiceReplyManualPlay
+      return _currentReply.autoPlay || _currentReply.manualPlay
           ? AssistantTtsState.ready
           : AssistantTtsState.muted;
     }
     if (_selectedTurn != null) return AssistantTtsState.unavailable;
-    if (_voiceReplyLoading) {
-      return _voiceReplyAutoPlay && _voiceReplyTextComplete
+    if (_currentReply.loading) {
+      return _currentReply.autoPlay && _currentReply.textComplete
           ? AssistantTtsState.preparing
           : AssistantTtsState.hidden;
     }
-    return switch (_voiceReplyTtsStatus) {
+    return switch (_currentReply.ttsStatus) {
       null ||
       QuickCaptureTtsStatus.completed ||
       QuickCaptureTtsStatus.partial => AssistantTtsState.hidden,
@@ -632,12 +632,13 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     };
   }
 
-  List<AgentFileItem> get _playerAudio =>
-      _selectedTurn == null ? _voiceReplyPlaybackAudio : _displayedReplyAudio;
+  List<AgentFileItem> get _playerAudio => _selectedTurn == null
+      ? _currentReply.playbackAudio
+      : _displayedReplyAudio;
   bool get _hasPlayer =>
-      (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
+      (_currentReply.autoPlay || _currentReply.manualPlay) &&
       _pageActive &&
-      (widget.submissionAccountId?.call() ?? '') == _voiceReplyAccountId &&
+      (widget.submissionAccountId?.call() ?? '') == _currentReply.accountId &&
       _playerAudio.isNotEmpty &&
       widget.loadVoiceReplyMedia != null &&
       widget.createVoiceReplyPlayer != null;
@@ -648,7 +649,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     final audio = _playerAudio;
     final activityEpoch = _pageActivityEpoch;
     final account = widget.submissionAccountId?.call() ?? '';
-    final playbackEpoch = _voiceReplyPlaybackEpoch;
+    final playbackEpoch = _currentReply.playbackEpoch;
     final round = _handsFreeRound;
     return SizedBox(
       key: ValueKey(playbackEpoch),
@@ -657,16 +658,16 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         key: const ValueKey('hands-free-voice-reply-player'),
         file: audio.first,
         siblings: audio,
-        awaitingAudio: _selectedTurn == null && _voiceReplyLoading,
+        awaitingAudio: _selectedTurn == null && _currentReply.loading,
         orderedTts: _selectedTurn == null,
         siblingUpdates: _selectedTurn == null
-            ? _voiceReplyAudioUpdates.stream
+            ? _currentReply.audioUpdates
             : null,
         load: widget.loadVoiceReplyMedia!,
         createPlayer: widget.createVoiceReplyPlayer!,
         controller: _voiceReplyPlayerControl,
         compactActions: [
-          if (_voiceReplyAutoPlay)
+          if (_currentReply.autoPlay)
             IconButton(
               key: const ValueKey('hands-free-skip-tts-once'),
               onPressed: _revokeAutoplayThisRound,
@@ -687,8 +688,8 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
             _replyPlaybackEnded(round, account, activityEpoch, end),
         playbackActive: () =>
             mounted &&
-            (_voiceReplyAutoPlay || _voiceReplyManualPlay) &&
-            playbackEpoch == _voiceReplyPlaybackEpoch &&
+            (_currentReply.autoPlay || _currentReply.manualPlay) &&
+            playbackEpoch == _currentReply.playbackEpoch &&
             activityEpoch == _pageActivityEpoch &&
             _pageActive &&
             account == (widget.submissionAccountId?.call() ?? ''),

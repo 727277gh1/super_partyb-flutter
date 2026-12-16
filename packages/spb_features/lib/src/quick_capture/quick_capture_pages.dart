@@ -15,6 +15,7 @@ import 'package:spb_ui/spb_ui.dart';
 import '../chat/agent_media_preview.dart';
 import '../settings/voice_activation_card.dart';
 import 'assistant_view.dart';
+import 'current_reply_session.dart';
 import 'voice_command.dart';
 import 'voice_draft_edit_panel.dart';
 
@@ -419,13 +420,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 免手页自动播报：偏好、等待器与已取到的语音分段。
   /// 免手页自动播报：偏好、等待器与已取到的语音分段。
   bool get _ttsEnabled => widget.handsFreeTtsEnabled;
-  QuickCaptureVoiceReply? _voiceReply;
-  String? _voiceReplyAccountId;
-  String _voiceReplyText = '';
-  QuickCaptureTtsStatus? _voiceReplyTtsStatus;
-  bool _voiceReplyAutoPlay = false;
-  bool _voiceReplyManualPlay = false;
-  final _replyPlayback = ReplyPlaybackController();
+  late final _currentReply = CurrentReplySession(logEnabled: handsFree);
+  ReplyPlaybackController get _replyPlayback => _currentReply.playback;
   ReplyPlaybackStage get _handsFreeStage => _replyPlayback.stage;
   int get _handsFreeRound => _replyPlayback.round;
   bool get _roundMonitoring => _replyPlayback.monitoring;
@@ -504,8 +500,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _pauseReplyLoop(String message) {
     _invalidateHandsFree();
     _continuousStarting = false;
-    _voiceReplyAutoPlay = false;
-    _voiceReplyManualPlay = false;
+    _currentReply.stopPlayback();
     _continuousSession.stop();
     unawaited(widget.voiceActivation?.stopReplyMonitoring());
     _setPlaybackHint(message);
@@ -551,13 +546,13 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   // 正文已到且本轮无需出声时，TTS 只负责补齐可重播的音频。
   void _settleSilentReplyIfReady() {
     if (_handsFreeStage == ReplyPlaybackStage.waiting &&
-        !_voiceReplyAutoPlay &&
-        _voiceReplyTextComplete &&
-        _voiceReplyText.isNotEmpty) {
+        !_currentReply.autoPlay &&
+        _currentReply.textComplete &&
+        _currentReply.text.isNotEmpty) {
       unawaited(
         _settleReplyRound(
           _handsFreeRound,
-          _voiceReplyAccountId!,
+          _currentReply.accountId!,
           _pageActivityEpoch,
         ),
       );
@@ -575,8 +570,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       isCurrent: () => _replyRoundCurrent(round, account, activity),
       stopPlayback: _voiceReplyPlayerControl.stop,
       onPlaybackStopped: () => setState(() {
-        _voiceReplyAutoPlay = false;
-        _voiceReplyManualPlay = false;
+        _currentReply.stopPlayback();
       }),
       stopMonitoring: () async {
         await widget.voiceActivation?.stopReplyMonitoring();
@@ -632,7 +626,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   ) {
     if (!_replyRoundCurrent(round, account, activity)) return;
     if (end == AgentMediaPlaybackEnd.completed) {
-      if (_selectedTurn == null && _voiceReplyLoading) return;
+      if (_selectedTurn == null && _currentReply.loading) return;
       unawaited(
         _settleReplyRound(round, account, activity, playbackCompleted: true),
       );
@@ -644,25 +638,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   }
 
   final _voiceReplyPlayerControl = AgentMediaPreviewController();
-  int _voiceReplyPlaybackEpoch = 0;
-  List<AgentFileItem> _voiceReplyAudio = const [];
-  List<AgentFileItem> _voiceReplyPlaybackAudio = const [];
-  bool _voiceReplyTextComplete = false;
-
-  /// 本轮 TTS 分段增量：首段挂载播放器后，晚到分段经此追加进播放队列。
-  /// 播放器按 turnId 过滤，跨轮旧列表不会混入。
-  final _voiceReplyAudioUpdates =
-      StreamController<List<AgentFileItem>>.broadcast();
-  bool _voiceReplyLoading = false;
-
-  /// 当前轮反馈与生成进度分开，回看时不会把进度挂在历史消息下面。
-  String? _voiceReplyHint;
-  String? _replyProgress;
   String? _historyPlaybackHint;
 
   void _setPlaybackHint(String? message) {
     if (_selectedTurn == null) {
-      _voiceReplyHint = message;
+      _currentReply.setHint(message);
     } else {
       _historyPlaybackHint = message;
     }
@@ -675,10 +655,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 草稿的滚动锚点（语音追加后把草稿带回可见区，见 [_revealDraft]）。
   /// 草稿的滚动锚点（语音追加后把草稿带回可见区，见 [_revealDraft]）。
   final _draftAnchorKey = GlobalKey();
-
-  /// 当前轮落到的 group 与轮次 id（由服务端判定，提交前为空）。
-  String _replyGroupId = '';
-  String _replyTurnId = '';
 
   /// 该 group 最近的几轮（历史来自 group 时间线，不在本页攒副本，§11.29）。
   List<HandsFreeTurn> _groupTurns = const [];
@@ -694,40 +670,20 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   final _replyAudioByTurn = <String, List<AgentFileItem>>{};
   static const _replyAudioCacheLimit = 6;
 
-  /// 等待回复正文的看门狗。
-  ///
-  /// 服务端不返回、代理吞包、连接挂起时，免手用户看不见转圈也点不到
-  /// 「停止等待」——必须走到屏幕前才能自救。超时后如实收尾并恢复采集
-  /// （§6.125 §11.20）。
-  Timer? _replyWatchdog;
-  static const _replyWaitTimeout = Duration(seconds: 90);
-
   /// 正在回看的那一轮；null 表示看当前轮（§11.29 起历史轮没有音频）。
   HandsFreeTurn? _selectedTurn;
   bool _selectingReply = false;
   bool _historyExpanded = false;
   bool _readingEarlier = false;
 
-  /// 本轮回复的身份：由服务端判定的轮次解析，**不是**本地落点猜测。
-  ///
-  /// 提交前为空（无归属入口本来就没有 group，§6.7）；绑定到轮次后才有值，
-  /// 助手页标题与头像由此渲染。切账号/换轮次时必须清空，否则会把上一轮
-  /// （甚至上一账号）的 agent 名挂到新对话上。
-  String _replyAgentId = '';
-  String _replyGroupTitle = '';
-
-  /// 当前这轮回复对应的问题（对话流里用户那一侧）。
-  /// 当前这轮回复对应的问题（对话流里用户那一侧）。
-  String _voiceReplyInput = '';
-
   /// 助手身份：agent 名由宿主注入的名称表解析，未注入时只显示对话标题。
   /// 助手身份：agent 名由宿主注入的名称表解析，未注入时只显示对话标题。
   AssistantIdentity get _currentIdentity => AssistantIdentity(
-    agentId: _replyAgentId,
-    agentName: _replyAgentId.isEmpty
+    agentId: _currentReply.agentId,
+    agentName: _currentReply.agentId.isEmpty
         ? ''
-        : (widget.agentNameOf?.call(_replyAgentId) ?? ''),
-    groupTitle: _replyGroupTitle,
+        : (widget.agentNameOf?.call(_currentReply.agentId) ?? ''),
+    groupTitle: _currentReply.groupTitle,
   );
 
   /// 回看更早的轮次时，身份跟着那一轮走（group 标题仍是当前 group）。
@@ -736,15 +692,15 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     agentName: turn.agentId.isEmpty
         ? ''
         : (widget.agentNameOf?.call(turn.agentId) ?? ''),
-    groupTitle: _replyGroupTitle,
+    groupTitle: _currentReply.groupTitle,
   );
 
-  String get _displayedReplyText => _selectedTurn?.reply ?? _voiceReplyText;
+  String get _displayedReplyText => _selectedTurn?.reply ?? _currentReply.text;
 
   /// 回看历史轮时的语音：只有本次会话听过的那几轮有（见 [_replyAudioByTurn]）。
   List<AgentFileItem> get _displayedReplyAudio {
     final turn = _selectedTurn;
-    if (turn == null) return _voiceReplyAudio;
+    if (turn == null) return _currentReply.audio;
     return _replyAudioByTurn[turn.turnId] ?? const [];
   }
 
@@ -808,6 +764,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         lifecycle != AppLifecycleState.hidden &&
         lifecycle != AppLifecycleState.paused &&
         lifecycle != AppLifecycleState.detached;
+    _currentReply.addListener(_onCurrentReplyChanged);
     _accountScope = widget.submissionAccountId?.call() ?? '';
     _controller.text = widget.initialText;
     _continuousSession = ContinuousVoiceSession(
@@ -936,29 +893,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   }
 
   void _cancelVoiceReply() {
-    _cancelReplyWatchdog();
-    _invalidateHandsFree();
-    _voiceReply?.dispose();
-    _voiceReply = null;
-    _voiceReplyAccountId = null;
-    _voiceReplyLoading = false;
-    _voiceReplyText = '';
-    _voiceReplyInput = '';
+    _currentReply.clear();
+    _handsFreeNotice = null;
     _historyExpanded = false;
     _readingEarlier = false;
     _selectedTurn = null;
-    _voiceReplyTtsStatus = null;
-    _voiceReplyAutoPlay = false;
-    _voiceReplyManualPlay = false;
-    _voiceReplyPlaybackEpoch++;
-    // 包含手动重播（此时可能没有连续听写会话），离页也必须释放监听。
+    // 包含手动重播，离页也必须释放监听。
     unawaited(widget.voiceActivation?.stopReplyMonitoring());
-    _voiceReplyAudio = const [];
-    _voiceReplyPlaybackAudio = const [];
-    _voiceReplyTextComplete = false;
-    _replyProgress = null;
     _historyPlaybackHint = null;
-    _voiceReplyHint = null;
   }
 
   /// 免手页是否应保持亮屏：页面在前台且仍为当前路由。
@@ -992,15 +934,13 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (oldWidget.handsFreeTtsEnabled != widget.handsFreeTtsEnabled) {
       if (!_ttsEnabled) {
         _revokeAutoplayThisRound();
-        if (_voiceReplyTtsStatus != null) {
-          _voiceReplyHint = _ttsResultHint(_voiceReplyTtsStatus!);
-        }
+        _currentReply.refreshTtsHint();
       }
     }
     super.didUpdateWidget(oldWidget);
     _syncAccountScope();
-    if (_voiceReplyAccountId != null &&
-        _voiceReplyAccountId != (widget.submissionAccountId?.call() ?? '')) {
+    if (_currentReply.accountId != null &&
+        _currentReply.accountId != (widget.submissionAccountId?.call() ?? '')) {
       _cancelVoiceReply();
     }
     if (oldWidget.fillController != widget.fillController) {
@@ -1130,7 +1070,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     if (_busy || _fillBusy || _continuousStarting) return;
-    if (_voiceReplyAccountId != null) _stopVoiceReplyWaiting(resume: false);
+    if (_currentReply.accountId != null) _stopVoiceReplyWaiting(resume: false);
     if (_handsFreeManaged) {
       _invalidateHandsFree();
       _continuousSession.stop();
@@ -1680,7 +1620,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         if (_reentry.hasUnresolved ||
             _rerecordPlan != null ||
             _editSession.hasPending ||
-            _voiceReplyLoading ||
+            _currentReply.loading ||
             _selectingReply ||
             _displayedReplyAudio.isEmpty ||
             widget.loadVoiceReplyMedia == null ||
@@ -1732,8 +1672,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       );
       _listeningPaused = false;
       _handsFreeNotice = null;
-      _voiceReplyAutoPlay = false;
-      _voiceReplyManualPlay = false;
+      _currentReply.stopPlayback();
     }
     _logHandsFree('开始听写');
     _cancelInFlightVoice('开始新的连续听写');
@@ -1859,8 +1798,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       _invalidateHandsFree();
       _handsFreeNotice = '已结束采集';
       await _voiceReplyPlayerControl.stop();
-      _voiceReplyAutoPlay = false;
-      _voiceReplyManualPlay = false;
+      _currentReply.stopPlayback();
     }
     _cancelInFlightVoice('结束连续听写');
     _continuousSession.stop();
@@ -1957,11 +1895,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _replyAudioByTurn.clear();
     _turnsEpoch++;
     _historyExpanded = false;
-    _replyGroupId = '';
-    _replyTurnId = '';
-    _replyAgentId = '';
-    _replyGroupTitle = '';
-    _voiceReplyInput = '';
     _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     // 上一账号的转写不能落进新账号的草稿：先丢弃结果再停采集，否则控制器里
     // 残留的 transcript 会在「非连续模式」分支被当作正文追加。
@@ -2657,8 +2590,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   @override
   void dispose() {
-    _cancelReplyWatchdog();
-    unawaited(_voiceReplyAudioUpdates.close());
+    _currentReply.removeListener(_onCurrentReplyChanged);
     WidgetsBinding.instance.removeObserver(this);
     // 先排队关闭常亮，再走原有清理；异步平台调用不阻塞 dispose。
     _pageActivityEpoch++;
@@ -2686,6 +2618,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     widget.fillMode?.removeListener(_onFillChanged);
     if (_fillBusy) widget.fillController?.cancel();
     _cancelVoiceReply();
+    _currentReply.dispose();
     _voiceReplyPlayerControl.dispose();
     widget.voiceActivation?.removeListener(_onVoiceChanged);
     _controller
@@ -3131,191 +3064,55 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
   }
 
+  void _onCurrentReplyChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _startVoiceReply({required String input, required String requestId}) {
     _handsFreeNotice = null;
     _replyPlayback.wait();
-    final round = _handsFreeRound;
     final factory = widget.createVoiceReply;
     if (factory == null || !_pageActive) return;
-    final activityEpoch = _pageActivityEpoch;
+    final round = _handsFreeRound;
+    final activity = _pageActivityEpoch;
     final account = widget.submissionAccountId?.call() ?? '';
-    bool current(QuickCaptureVoiceReply reply) =>
-        mounted &&
-        activityEpoch == _pageActivityEpoch &&
-        _pageActive &&
-        account == (widget.submissionAccountId?.call() ?? '') &&
-        identical(_voiceReply, reply);
-    final previous = _voiceReply;
-    previous?.dispose();
-    final reply = factory();
-
-    void armWatchdog() {
-      _cancelReplyWatchdog();
-      _replyWatchdog = Timer(_replyWaitTimeout, () {
-        // 续听后仍需结束挂起的音频等待；只有原收音轮次可以操作麦克风。
-        // 首段已开播时不打断播放；TTS 任务自带总超时，结果终会回来。
-        if (current(reply) && _voiceReplyLoading && _voiceReplyAudio.isEmpty) {
-          _timeoutVoiceReplyWaiting(round, account, activityEpoch);
-        }
-      });
-    }
-
-    setState(() {
-      _voiceReply = reply;
-      _voiceReplyAccountId = account;
-      _voiceReplyText = '';
-      _voiceReplyTextComplete = false;
-      _voiceReplyPlaybackAudio = const [];
-      _voiceReplyTtsStatus = null;
-      _voiceReplyAutoPlay = _ttsEnabled;
-      _voiceReplyManualPlay = false;
-      _voiceReplyPlaybackEpoch++;
-      _voiceReplyInput = input;
-      // 新一轮还没绑定轮次：上一轮的身份不能跟着新问题一起显示。
-      _replyAgentId = '';
-      _replyGroupTitle = '';
-      // 新一轮还没绑定轮次：上一轮的身份与「当前轮」标记都作废，但上一组
-      // 轮次仍留着——等待回复时用户还能回看刚才那几轮（§11.29）。
-      _replyTurnId = '';
-      _selectedTurn = null;
-      _voiceReplyAudio = const [];
-      _voiceReplyLoading = true;
-      _replyProgress = null;
-      _voiceReplyHint = null;
-    });
-    void updateText(String text, {required bool complete}) {
-      if (!current(reply)) return;
-      armWatchdog();
-      final first = _voiceReplyText.isEmpty;
-      setState(() {
-        _voiceReplyText = text;
-        _voiceReplyTextComplete = complete;
-        _replyProgress = null;
-      });
-      if (text.trim().isEmpty) return;
-      if (first) {
-        _handsFreeCue(_HandsFreeCue.replyArrived);
-        _revealReplyText();
-      }
-      // 正文到了，「这句没被收」就不再是最该看的信息。
-      _handsFreeNotice = null;
-      if (complete) _settleSilentReplyIfReady();
-    }
-
-    void appendAudio(List<AgentFileItem> prefix, {bool narration = false}) {
-      if (!current(reply) || prefix.isEmpty) return;
-      // 正文语音已开始后，不再插入迟到的思考填充语。
-      if (narration && _voiceReplyAudio.isNotEmpty) return;
-      armWatchdog();
-      final known = _voiceReplyPlaybackAudio.map((file) => file.id).toSet();
-      final fresh = prefix.where((file) => known.add(file.id)).toList();
-      setState(() {
-        if (!narration) _voiceReplyAudio = prefix;
-        _voiceReplyPlaybackAudio = [..._voiceReplyPlaybackAudio, ...fresh];
-      });
-      _voiceReplyAudioUpdates.add(_voiceReplyPlaybackAudio);
-    }
-
-    _logHandsFree('等待回复', {'audio': _voiceReplyAudio.length});
-    unawaited(() async {
-      armWatchdog();
-      try {
-        final result = await reply.run(
-          input: input,
-          clientRequestId: requestId,
-          onReplyDelta: (text) => updateText(text, complete: false),
-          onReplyText: (text) => updateText(text, complete: true),
-          onNarration: (prefix) => appendAudio(prefix, narration: true),
-          onAudio: appendAudio,
-          onProgress: (status) {
-            if (!current(reply)) return;
-            armWatchdog();
-            setState(() => _replyProgress = status);
-          },
-        );
-        if (!current(reply)) return;
-        _cancelReplyWatchdog();
-        final firstText = _voiceReplyText.isEmpty;
-        // 超时/部分结果可能不带音频；已开播的前缀不能被清空。
-        final keepPrefix = result.audio.length < _voiceReplyAudio.length;
-        if (!keepPrefix && result.audio.isNotEmpty) appendAudio(result.audio);
-        setState(() {
-          _voiceReplyLoading = false;
-          _voiceReplyTextComplete = true;
-          _voiceReplyText = result.text;
-          if (!keepPrefix) _voiceReplyAudio = result.audio;
-          _voiceReplyTtsStatus = result.ttsStatus;
-          _voiceReplyHint = _ttsResultHint(result.ttsStatus);
-          // 身份只从服务端判定的轮次取：agent 名再经宿主名称表解析。
-          if (result.agentId.isNotEmpty) _replyAgentId = result.agentId;
-          if (result.groupTitle.isNotEmpty) {
-            _replyGroupTitle = result.groupTitle;
+    _selectedTurn = null;
+    unawaited(
+      _currentReply.start(
+        createReply: factory,
+        input: input,
+        requestId: requestId,
+        accountId: account,
+        autoPlay: _ttsEnabled,
+        playbackAvailable: () =>
+            widget.loadVoiceReplyMedia != null &&
+            widget.createVoiceReplyPlayer != null,
+        isCurrent: () =>
+            mounted &&
+            _pageActive &&
+            activity == _pageActivityEpoch &&
+            account == (widget.submissionAccountId?.call() ?? ''),
+        onEvent: (event) {
+          switch (event) {
+            case CurrentReplyEvent.firstText:
+              _handsFreeCue(_HandsFreeCue.replyArrived);
+              _revealReplyText();
+              _handsFreeNotice = null;
+            case CurrentReplyEvent.textChanged:
+              _handsFreeNotice = null;
+            case CurrentReplyEvent.completed:
+              _rememberReplyAudio();
+              unawaited(_loadGroupTurns());
+            case CurrentReplyEvent.settle:
+              unawaited(_settleReplyRound(round, account, activity));
           }
-          // 落点与轮次：历史按 group 读，并排掉这一轮自己（§11.29）。
-          _replyGroupId = result.groupId;
-          _replyTurnId = result.turnId;
-          _rememberReplyAudio();
-        });
-        unawaited(_loadGroupTurns());
-        _voiceReplyAudioUpdates.add(_voiceReplyPlaybackAudio);
-        _logHandsFree('回复完成', {
-          'tts': result.ttsStatus.name,
-          'audio': result.audio.length,
-          'chars': result.text.length,
-        });
-        if (firstText && _voiceReplyText.trim().isNotEmpty) {
-          _handsFreeCue(_HandsFreeCue.replyArrived);
-          _revealReplyText();
-        }
-        if (!_voiceReplyAutoPlay ||
-            _voiceReplyPlaybackAudio.isEmpty ||
-            widget.loadVoiceReplyMedia == null ||
-            widget.createVoiceReplyPlayer == null) {
-          unawaited(_settleReplyRound(round, account, activityEpoch));
-        }
-      } on Object catch (error) {
-        if (!current(reply)) return;
-        _cancelReplyWatchdog();
-        _logHandsFree('回复失败', {'error': error.runtimeType.toString()});
-        setState(() {
-          _voiceReplyLoading = false;
-          _voiceReplyHint = _voiceReplyText.isEmpty
-              ? '等待回复失败，可在主窗口查看；消息不会重新发送'
-              : '语音回复暂不可用，已保留回复正文';
-        });
-        unawaited(_settleReplyRound(round, account, activityEpoch));
-      }
-    }());
+        },
+      ),
+    );
   }
 
-  String? _ttsResultHint(QuickCaptureTtsStatus status) => switch (status) {
-    QuickCaptureTtsStatus.completed =>
-      _voiceReplyAudio.isEmpty
-          ? '本轮没有生成语音，回复正文已保留'
-          : _voiceReplyAutoPlay
-          ? null
-          : '语音回复已保留，本次不会自动播报',
-    // 超时但前缀已开播时，不能说成「等待语音超时」与播放矛盾。
-    QuickCaptureTtsStatus.timedOut when _voiceReplyAudio.isNotEmpty =>
-      '已取得部分语音，后续分段可能缺失；回复正文已保留',
-    QuickCaptureTtsStatus.partial => '仅部分语音可用，可能缺少分段；回复正文已保留',
-    QuickCaptureTtsStatus.disabled => '该群未开启语音回复，可在此阅读正文',
-    QuickCaptureTtsStatus.failed => '语音合成失败，可在此阅读正文',
-    QuickCaptureTtsStatus.timedOut => '等待语音超时，可在此阅读正文',
-    QuickCaptureTtsStatus.cancelled => '已停止本地等待，消息仍在服务端处理',
-    QuickCaptureTtsStatus.unavailable => '没有可播放的语音回复，可在此阅读正文',
-  };
-
   void _stopVoiceReplyWaiting({bool resume = true}) {
-    _cancelReplyWatchdog();
-    setState(() {
-      _voiceReply?.dispose();
-      _voiceReply = null; // 身份检查使已排队的进度/正文/音频回调永久失效。
-      _voiceReplyLoading = false;
-      _voiceReplyAutoPlay = false;
-      _voiceReplyManualPlay = false;
-      _voiceReplyHint = '已停止本地等待，消息仍在服务端处理；已取得的回复已保留';
-    });
+    setState(_currentReply.stopWaiting);
     if (resume &&
         (_handsFreeStage == ReplyPlaybackStage.waiting ||
             _handsFreeStage == ReplyPlaybackStage.playing)) {
@@ -3335,11 +3132,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _busy ||
         _fillBusy ||
         _selectingReply ||
-        _voiceReplyLoading) {
+        _currentReply.loading) {
       return;
     }
     final account = widget.submissionAccountId?.call() ?? '';
-    if (account != _voiceReplyAccountId || _displayedReplyAudio.isEmpty) {
+    if (account != _currentReply.accountId || _displayedReplyAudio.isEmpty) {
       setState(() => _setPlaybackHint('当前没有可重播的回复语音，不会重新生成或发送'));
       return;
     }
@@ -3348,10 +3145,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       setState(() => _setPlaybackHint('回复语音暂不可播放，正文仍可阅读'));
       return;
     }
-    final alreadyPlaying = _voiceReplyAutoPlay || _voiceReplyManualPlay;
+    final alreadyPlaying = _currentReply.autoPlay || _currentReply.manualPlay;
     final replaceNarration =
         _selectedTurn == null &&
-        _voiceReplyPlaybackAudio.any(
+        _currentReply.playbackAudio.any(
           (file) => file.ttsKind == TtsStreamKind.narration,
         );
     final round = _replyPlayback.begin(
@@ -3377,11 +3174,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     if (!await _prepareReplyPlayback(round, account, activity)) return;
     setState(() {
-      if (replaceNarration) {
-        _voiceReplyPlaybackAudio = _voiceReplyAudio;
-        _voiceReplyPlaybackEpoch++;
-      }
-      _voiceReplyManualPlay = true;
+      _currentReply.replay(replaceNarration: replaceNarration);
       _setPlaybackHint(null);
     });
     // 首次挂载本来就从第 1 段打开；已有队列则显式回首段并 seek(0)。
@@ -3401,15 +3194,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 多半是临时的（在会议室、旁边有人睡）。只让用户改开关，等于用一次性需求
   /// 改写长期配置，下次还得再改回来（§6.125 §11.18）。
   void _revokeAutoplayThisRound() {
-    if (!_voiceReplyAutoPlay) return;
+    if (!_currentReply.autoPlay) return;
     _logHandsFree('本轮不播报');
-    setState(() {
-      _voiceReplyAutoPlay = false;
-      // 不能说成「正在自动播报」：`_ttsResultHint` 描述的是偏好开启时的行为。
-      _voiceReplyHint = _voiceReplyAudio.isEmpty
-          ? '本次不自动播报；正文会显示在这里'
-          : '本次不自动播报；回复已保留';
-    });
+    setState(_currentReply.mute);
     if (_handsFreeStage == ReplyPlaybackStage.waiting) {
       _settleSilentReplyIfReady();
       return;
@@ -3418,12 +3205,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     unawaited(
       _voiceReplyPlayerControl.stop().catchError((Object _) {
         if (!mounted) return;
-        setState(() => _voiceReplyHint = '无法停止播放');
+        setState(() => _currentReply.setHint('无法停止播放'));
       }),
     );
     if (_handsFreeStage == ReplyPlaybackStage.playing &&
-        !_voiceReplyManualPlay) {
-      if (_voiceReplyLoading) {
+        !_currentReply.manualPlay) {
+      if (_currentReply.loading) {
         setState(() => _replyPlayback.wait());
         _settleSilentReplyIfReady();
         return;
@@ -3652,33 +3439,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     SpbLog.info('免手 $event', fields);
   }
 
-  void _cancelReplyWatchdog() {
-    _replyWatchdog?.cancel();
-    _replyWatchdog = null;
-  }
-
-  /// 等不到回复正文：停掉本地等待，保留已取得的正文，并恢复采集。
-  /// 等不到回复正文：停掉本地等待，保留已取得的正文，并恢复采集。
-  void _timeoutVoiceReplyWaiting(int round, String account, int activity) {
-    _cancelReplyWatchdog();
-    final hadText = _voiceReplyText.trim().isNotEmpty;
-    setState(() {
-      _voiceReply?.dispose();
-      _voiceReply = null;
-      _voiceReplyLoading = false;
-      _voiceReplyAutoPlay = false;
-      _voiceReplyManualPlay = false;
-      _voiceReplyHint = hadText ? '等不到回复语音；回复正文已保留' : '等待回复超时；消息已发送，可在主窗口查看';
-    });
-    _logHandsFree('回复等待超时', {'hadText': hadText});
-    unawaited(_settleReplyRound(round, account, activity));
-  }
-
   /// 记下这一轮的语音分段（有界）；回看历史时用来判断能否重播。
   void _rememberReplyAudio() {
-    if (_replyTurnId.isEmpty || _voiceReplyAudio.isEmpty) return;
-    _replyAudioByTurn.remove(_replyTurnId);
-    _replyAudioByTurn[_replyTurnId] = _voiceReplyAudio;
+    if (_currentReply.turnId.isEmpty || _currentReply.audio.isEmpty) return;
+    _replyAudioByTurn.remove(_currentReply.turnId);
+    _replyAudioByTurn[_currentReply.turnId] = _currentReply.audio;
     while (_replyAudioByTurn.length > _replyAudioCacheLimit) {
       _replyAudioByTurn.remove(_replyAudioByTurn.keys.first);
     }
@@ -3691,7 +3456,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// `ChatStreamController` 对 usage-summary 的处理）。
   Future<void> _loadGroupTurns() async {
     final load = widget.loadTurns;
-    final groupId = _replyGroupId;
+    final groupId = _currentReply.groupId;
     if (load == null || groupId.isEmpty) return;
     final epoch = ++_turnsEpoch;
     final activity = _pageActivityEpoch;
@@ -3718,15 +3483,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     final activity = _pageActivityEpoch;
-    final playbackEpoch = ++_voiceReplyPlaybackEpoch;
+    final playbackEpoch = _currentReply.selectHistory();
     final round = _handsFreeRound;
     setState(() {
       _selectingReply = true;
-      _voiceReplyAutoPlay = false;
-      _voiceReplyManualPlay = false;
+      _currentReply.stopPlayback();
     });
     try {
-      if (_handsFreeManaged && !_voiceReplyLoading) {
+      if (_handsFreeManaged && !_currentReply.loading) {
         await _settleReplyRound(round, account, activity);
       } else {
         await _voiceReplyPlayerControl.stop();
@@ -3734,7 +3498,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       if (!mounted ||
           !_pageActive ||
           activity != _pageActivityEpoch ||
-          playbackEpoch != _voiceReplyPlaybackEpoch ||
+          playbackEpoch != _currentReply.playbackEpoch ||
           account != (widget.submissionAccountId?.call() ?? '')) {
         return;
       }
@@ -3743,7 +3507,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _historyPlaybackHint = turn != null && _displayedReplyAudio.isEmpty
             ? '这条没有语音'
             : null;
-        if (_voiceReplyLoading &&
+        if (_currentReply.loading &&
             _handsFreeStage == ReplyPlaybackStage.playing) {
           _replyPlayback.wait();
         }
@@ -3805,7 +3569,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       handsFree &&
       _handsFreeManaged &&
       _handsFreeStage == ReplyPlaybackStage.playing &&
-      (_voiceReplyAutoPlay || _voiceReplyManualPlay);
+      (_currentReply.autoPlay || _currentReply.manualPlay);
 
   Future<bool> _confirmStopPlayback() async {
     if (_playbackCloseDialog != null) return false;
