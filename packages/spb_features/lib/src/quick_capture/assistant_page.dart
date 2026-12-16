@@ -167,7 +167,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         _continuousSession.phase == ContinuousVoicePhase.paused ||
         voice?.continuousIdle == true;
     final error = voice?.phase == VoiceActivationPhase.error;
-    final playing = _handsFreeStage == _HandsFreeStage.playing;
+    final playing = _handsFreeStage == ReplyPlaybackStage.playing;
     final protectedPlayback =
         playing &&
         _roundMonitoring &&
@@ -210,7 +210,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
           ? null
           : () {
               if (_handsFreeManaged) {
-                if (_handsFreeStage == _HandsFreeStage.playing) {
+                if (_handsFreeStage == ReplyPlaybackStage.playing) {
                   _stopReplyPlaybackAndListen();
                 } else {
                   _listeningPaused = true;
@@ -236,15 +236,15 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         if (_roundMonitoring &&
             voice?.muteDuringPlayback == true &&
             voice?.replySuspended == true) {
-          return _handsFreeStage == _HandsFreeStage.playing
+          return _handsFreeStage == ReplyPlaybackStage.playing
               ? '播报时已关麦，请用按钮跳过或停止'
               : '等待回复，麦克风已关闭';
         }
         return '麦克风未开启';
       }
       return switch (_handsFreeStage) {
-        _HandsFreeStage.playing => '只听口令：“跳过”或“停止”',
-        _HandsFreeStage.waiting => _handsFreeNotice ?? '只听口令：“算了”',
+        ReplyPlaybackStage.playing => '只听口令：“跳过”或“停止”',
+        ReplyPlaybackStage.waiting => _handsFreeNotice ?? '只听口令：“算了”',
         _ => '麦克风已开启，暂不接收下一句',
       };
     }

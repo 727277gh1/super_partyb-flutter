@@ -425,20 +425,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   QuickCaptureTtsStatus? _voiceReplyTtsStatus;
   bool _voiceReplyAutoPlay = false;
   bool _voiceReplyManualPlay = false;
-  _HandsFreeStage _handsFreeStage = _HandsFreeStage.idle;
+  final _replyPlayback = ReplyPlaybackController();
+  ReplyPlaybackStage get _handsFreeStage => _replyPlayback.stage;
+  int get _handsFreeRound => _replyPlayback.round;
+  bool get _roundMonitoring => _replyPlayback.monitoring;
+  int get _handsFreeLeaseRevision => _replyPlayback.leaseRevision;
   String? _handsFreeNotice;
-
-  /// 本轮提交时麦克风开着吗：决定播完后回到听写还是保持关闭（§11.30）。
-  ///
-  /// 只看提交那一刻的意愿（用户有没有主动暂停监听）；提交之后不再就
-  /// 「播完要不要听」再协商一次。
-  bool _replyListening = false;
-
-  /// 本轮是否允许等待口令，播报时另按本机偏好决定是否关麦。
-  ///
-  /// 与 [_replyListening] 分开：手动重播也会开命令监听（这样能说「停止」），
-  /// 但结束后不应把用户刚结束的听写会话重新拉起来。
-  bool _roundMonitoring = false;
 
   /// 用户主动暂停/结束了监听：在用户重新开启之前，回复轮次也不开麦。
   ///
@@ -446,19 +438,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 隐私意愿，提交一条消息不能把它推翻。
   bool _listeningPaused = false;
 
-  /// 正在收尾本轮播放（停音频 → 恢复听）：防重入，不是用户可见相位。
-  bool _settlingReply = false;
-  int _handsFreeRound = 0;
-  int _handsFreeLeaseRevision = 0;
   bool get _handsFreeManaged =>
-      handsFree && _handsFreeStage != _HandsFreeStage.idle;
+      handsFree && _handsFreeStage != ReplyPlaybackStage.idle;
 
   void _invalidateHandsFree() {
-    _handsFreeRound++;
+    _replyPlayback.invalidate();
     _handsFreeNotice = null;
-    _replyListening = false;
-    _roundMonitoring = false;
-    _handsFreeStage = _HandsFreeStage.idle;
   }
 
   bool _replyRoundCurrent(int round, String account, int activity) =>
@@ -477,7 +462,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (!_roundMonitoring) {
       // 本轮没有命令监听（用户提前暂停过，或监听没开起来）：不替用户开麦。
       setState(() {
-        _handsFreeStage = _HandsFreeStage.playing;
+        _replyPlayback.play();
         _handsFreeNotice = null;
       });
       return true;
@@ -510,7 +495,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     if (!_replyRoundCurrent(round, account, activity)) return false;
     setState(() {
-      _handsFreeStage = _HandsFreeStage.playing;
+      _replyPlayback.play();
       _handsFreeNotice = null;
     });
     return true;
@@ -565,7 +550,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   // 正文已到且本轮无需出声时，TTS 只负责补齐可重播的音频。
   // 正文已到且本轮无需出声时，TTS 只负责补齐可重播的音频。
   void _settleSilentReplyIfReady() {
-    if (_handsFreeStage == _HandsFreeStage.waiting &&
+    if (_handsFreeStage == ReplyPlaybackStage.waiting &&
         !_voiceReplyAutoPlay &&
         _voiceReplyTextComplete &&
         _voiceReplyText.isNotEmpty) {
@@ -585,61 +570,58 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     int activity, {
     bool playbackCompleted = false,
   }) async {
-    if (!_replyRoundCurrent(round, account, activity) || _settlingReply) {
-      return;
-    }
-    _settlingReply = true;
-    try {
-      await _voiceReplyPlayerControl.stop();
-      if (!_replyRoundCurrent(round, account, activity)) return;
-      setState(() {
+    final result = await _replyPlayback.settle(
+      round: round,
+      isCurrent: () => _replyRoundCurrent(round, account, activity),
+      stopPlayback: _voiceReplyPlayerControl.stop,
+      onPlaybackStopped: () => setState(() {
         _voiceReplyAutoPlay = false;
         _voiceReplyManualPlay = false;
-      });
-      final voice = widget.voiceActivation;
-      // 全程监听（§11.30）：播完总是回到听，不再就「要不要继续听」协商。
-      // 唯一例外是提交时用户就暂停了监听，那就不替他重新开麦。
-      if (!_replyListening) {
-        await voice?.stopReplyMonitoring();
-        if (!_replyRoundCurrent(round, account, activity)) return;
-        _handsFreeRound++;
+      }),
+      stopMonitoring: () async {
+        await widget.voiceActivation?.stopReplyMonitoring();
+      },
+      canResume: (lease) {
+        final voice = widget.voiceActivation;
+        return voice != null &&
+            voice.canResumeAfterReply &&
+            voice.leaseLossRevision == lease;
+      },
+      onResuming: () => _continuousStarting = true,
+      resume: () async =>
+          await widget.voiceActivation?.resumeAfterReply(
+            onLocalCommand: _consumeLocalCommand,
+          ) ??
+          false,
+    );
+    // Future 完成到页面消费之间也可能开启新轮次，旧结果不能改动新页面状态。
+    final completed =
+        result == ReplyPlaybackSettlement.resumed ||
+        result == ReplyPlaybackSettlement.keptStopped;
+    if (!_replyRoundCurrent(completed ? round + 1 : round, account, activity)) {
+      return;
+    }
+    switch (result) {
+      case ReplyPlaybackSettlement.discarded:
+        return;
+      case ReplyPlaybackSettlement.keptStopped:
         if (playbackCompleted) {
           _setPlaybackHint(null);
           _handsFreeNotice = '播放已完成，采集已停止';
         }
-        setState(() => _handsFreeStage = _HandsFreeStage.idle);
-        return;
-      }
-      if (voice == null ||
-          !voice.canResumeAfterReply ||
-          voice.leaseLossRevision != _handsFreeLeaseRevision) {
+      case ReplyPlaybackSettlement.resumed:
+        _handsFreeNotice = null;
+        _continuousSession.resume();
+        if (playbackCompleted) _setPlaybackHint(null);
+      case ReplyPlaybackSettlement.deviceChanged:
         _pauseReplyLoop('设备或输入会话已变化');
-        return;
-      }
-      _continuousStarting = true;
-      final resumed = await voice.resumeAfterReply(
-        onLocalCommand: _consumeLocalCommand,
-      );
-      if (!_replyRoundCurrent(round, account, activity)) return;
-      if (!resumed) {
+      case ReplyPlaybackSettlement.resumeFailed:
         _pauseReplyLoop('无法恢复麦克风');
-        return;
-      }
-      _handsFreeNotice = null;
-      _continuousSession.resume();
-      if (playbackCompleted) _setPlaybackHint(null);
-      _continuousStarting = false;
-      _handsFreeRound++; // 该回复的重复/迟到完成通知不再拥有开麦权限。
-      setState(() => _handsFreeStage = _HandsFreeStage.idle);
-    } catch (_) {
-      // 停止/恢复失败不能循环重开设备。
-      if (_replyRoundCurrent(round, account, activity)) {
+      case ReplyPlaybackSettlement.failed:
         _pauseReplyLoop('恢复监听失败');
-      }
-    } finally {
-      _settlingReply = false;
-      if (round == _handsFreeRound) _continuousStarting = false;
     }
+    _continuousStarting = false;
+    if (mounted) setState(() {});
   }
 
   void _replyPlaybackEnded(
@@ -1642,16 +1624,16 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     // 其余录音一律丢掉——它们要么是外放的 TTS，要么是「下一句」而当前
     // 轮次还没结束，两者都不能进草稿。
     switch (_handsFreeStage) {
-      case _HandsFreeStage.idle:
+      case ReplyPlaybackStage.idle:
         break;
-      case _HandsFreeStage.sending:
+      case ReplyPlaybackStage.sending:
         // 请求已发出且不可撤销；摇头也没用，不要说成听懂了。
         return false;
-      case _HandsFreeStage.waiting:
+      case ReplyPlaybackStage.waiting:
         if (command != LocalVoiceCommand.cancelWait) return false;
         _stopVoiceReplyWaiting();
         return true;
-      case _HandsFreeStage.playing:
+      case ReplyPlaybackStage.playing:
         switch (command) {
           case LocalVoiceCommand.skipPlayback:
             _skipReplyPlayback();
@@ -1720,7 +1702,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 否则用户会以为这句话进去了。
   void _onReplyUtteranceIgnored() {
     if (!mounted || !_pageActive) return;
-    if (_handsFreeStage != _HandsFreeStage.waiting) return;
+    if (_handsFreeStage != ReplyPlaybackStage.waiting) return;
     // 用状态行而不是回复区的小字：免手页的回复区在等回复时可能整块隐藏，
     // 而“这句话没被收”必须被看到（否则用户会以为在排队）。
     setState(() => _handsFreeNotice = '正在等回复，这句没有收；可以说“算了”');
@@ -1742,12 +1724,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     if (_continuousActive) return;
     if (handsFree) {
-      _handsFreeRound++;
-      _replyListening = true;
+      _replyPlayback.begin(
+        stage: ReplyPlaybackStage.idle,
+        resumeListening: true,
+        monitoring: _roundMonitoring,
+        leaseRevision: voice.leaseLossRevision,
+      );
       _listeningPaused = false;
-      _handsFreeStage = _HandsFreeStage.idle;
       _handsFreeNotice = null;
-      _handsFreeLeaseRevision = voice.leaseLossRevision;
       _voiceReplyAutoPlay = false;
       _voiceReplyManualPlay = false;
     }
@@ -2953,10 +2937,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
     _cancelVoiceReply();
     if (handsFree) {
-      _replyListening = listenDuringReply;
-      _roundMonitoring = monitorRound;
-      _handsFreeStage = _HandsFreeStage.sending;
-      _handsFreeLeaseRevision = widget.voiceActivation?.leaseLossRevision ?? 0;
+      _replyPlayback.begin(
+        stage: ReplyPlaybackStage.sending,
+        resumeListening: listenDuringReply,
+        monitoring: monitorRound,
+        leaseRevision: widget.voiceActivation?.leaseLossRevision ?? 0,
+      );
       _continuousSession.fail('发送中，采集已暂停');
       _continuousSession.pause();
     }
@@ -2985,8 +2971,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         } catch (_) {
           // 关麦已确认，开不了监听只意味着本轮没有语音控制，不能拦发送；
           // 页面的听写会话也随之中止，顶栏开关回到「开始听」而不是假装还在听。
-          _replyListening = false;
-          _roundMonitoring = false;
+          _replyPlayback.disableMonitoring();
           _continuousSession.stop();
           _hint = const Hint('麦克风暂不可用，本轮只能用按钮停止或跳过', HintKind.info);
         }
@@ -3148,7 +3133,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   void _startVoiceReply({required String input, required String requestId}) {
     _handsFreeNotice = null;
-    _handsFreeStage = _HandsFreeStage.waiting;
+    _replyPlayback.wait();
     final round = _handsFreeRound;
     final factory = widget.createVoiceReply;
     if (factory == null || !_pageActive) return;
@@ -3332,8 +3317,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       _voiceReplyHint = '已停止本地等待，消息仍在服务端处理；已取得的回复已保留';
     });
     if (resume &&
-        (_handsFreeStage == _HandsFreeStage.waiting ||
-            _handsFreeStage == _HandsFreeStage.playing)) {
+        (_handsFreeStage == ReplyPlaybackStage.waiting ||
+            _handsFreeStage == ReplyPlaybackStage.playing)) {
       unawaited(
         _settleReplyRound(
           _handsFreeRound,
@@ -3369,19 +3354,18 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _voiceReplyPlaybackAudio.any(
           (file) => file.ttsKind == TtsStreamKind.narration,
         );
-    final round = ++_handsFreeRound;
+    final round = _replyPlayback.begin(
+      stage: ReplyPlaybackStage.playing,
+      // 重播可监听口令；结束后只恢复原先仍在进行的听写。
+      resumeListening:
+          _continuousActive &&
+          _continuousSession.phase != ContinuousVoicePhase.paused,
+      monitoring: !_listeningPaused,
+      leaseRevision: widget.voiceActivation?.leaseLossRevision ?? 0,
+    );
     final activity = _pageActivityEpoch;
-    _handsFreeLeaseRevision = widget.voiceActivation?.leaseLossRevision ?? 0;
-    // 重播也在命令监听里播：这样「停止」仍能把声音闭上。但结束后是否回到
-    // 听写，只看用户现在是不是在听写——不能把刚结束的会话重新拉起来。
-    _replyListening =
-        _continuousActive &&
-        _continuousSession.phase != ContinuousVoicePhase.paused;
-    // 用户主动暂停过监听就不开麦（重播只出声），否则重播也在命令监听里播。
-    _roundMonitoring = !_listeningPaused;
     _continuousSession.pause();
     _handsFreeNotice = null;
-    _handsFreeStage = _HandsFreeStage.playing;
     try {
       await _voiceReplyPlayerControl.stop();
     } catch (_) {
@@ -3426,7 +3410,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           ? '本次不自动播报；正文会显示在这里'
           : '本次不自动播报；回复已保留';
     });
-    if (_handsFreeStage == _HandsFreeStage.waiting) {
+    if (_handsFreeStage == ReplyPlaybackStage.waiting) {
       _settleSilentReplyIfReady();
       return;
     }
@@ -3437,9 +3421,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         setState(() => _voiceReplyHint = '无法停止播放');
       }),
     );
-    if (_handsFreeStage == _HandsFreeStage.playing && !_voiceReplyManualPlay) {
+    if (_handsFreeStage == ReplyPlaybackStage.playing &&
+        !_voiceReplyManualPlay) {
       if (_voiceReplyLoading) {
-        setState(() => _handsFreeStage = _HandsFreeStage.waiting);
+        setState(() => _replyPlayback.wait());
         _settleSilentReplyIfReady();
         return;
       }
@@ -3758,8 +3743,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _historyPlaybackHint = turn != null && _displayedReplyAudio.isEmpty
             ? '这条没有语音'
             : null;
-        if (_voiceReplyLoading && _handsFreeStage == _HandsFreeStage.playing) {
-          _handsFreeStage = _HandsFreeStage.waiting;
+        if (_voiceReplyLoading &&
+            _handsFreeStage == ReplyPlaybackStage.playing) {
+          _replyPlayback.wait();
         }
         _historyExpanded = false;
         _readingEarlier = turn != null;
@@ -3818,7 +3804,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   bool get _isReplyPlaying =>
       handsFree &&
       _handsFreeManaged &&
-      _handsFreeStage == _HandsFreeStage.playing &&
+      _handsFreeStage == ReplyPlaybackStage.playing &&
       (_voiceReplyAutoPlay || _voiceReplyManualPlay);
 
   Future<bool> _confirmStopPlayback() async {
@@ -4166,13 +4152,6 @@ class _VoiceActionScope {
   final int? transcriptRevision;
   final String? transcript;
 }
-
-/// 免手页与回复相关的相位。
-///
-/// 不再有 `paused`/`resuming`：麦克风关不关由用户是否暂停监听见决定，播完
-/// 总是回到听；「正在收尾」用 [_QuickCaptureCore._settlingReply] 做重入保护，
-/// 不应占一个用户可见相位（§11.30）。
-enum _HandsFreeStage { idle, sending, waiting, playing }
 
 /// 免手页的非视觉提示事件。
 ///

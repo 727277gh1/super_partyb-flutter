@@ -95,6 +95,7 @@
 - [x] macOS 出包（GitHub Actions `macos-14`，ad-hoc 签名 + 通用二进制，**仅 tag 触发**）
 - [x] 两端 App 装配文件按功能拆分：路由表留在 `router.dart`，页面宿主移至 `pages/`，provider 定义移至 `providers/` 并保留原 export 入口（[目录说明](development.md#app-装配代码入口)）；接线守卫覆盖拆分后的宿主。静态分析、全部仓库守卫及两端全部测试通过；聊天宿主与快速输入状态机的职责拆分待后续处理
 - [x] 快速输入草稿改写职责提取（[§11.28.1](design-decisions/hands-free-quick-chat.md#11281-草稿改写请求独立管理)）：`VoiceDraftEditController` 管理请求、取消和 busy 所有权，`VoiceDraftEditPanel` 独立展示；快速输入完整回归、相关 domain 与两端宿主接线测试通过。采集、回复播放、附件及提交协调仍待继续拆分
+- [x] 回复播放轮次与监听恢复提取（[§11.28.2](design-decisions/hands-free-quick-chat.md#11282-回复轮次与恢复监听独立管理)）：`ReplyPlaybackController` 持有轮次、监听意愿、租约和异步收尾锁，旧回调不能阻塞或释放新轮次收尾；快速输入、助手页、媒体预览与两端接线回归通过，真实设备验收待完成
 - [x] 测试文件拆分（issue #48）：11 个 >1000 行 → 34 个，全部 < 1500 行（见 [§6.27](design-decisions/testing.md)）
 - [x] SSE 端到端（issue #48）：纯 Dart `dart:io HttpServer`，13 条（见 [§6.27](design-decisions/testing.md)）
 - [x] 零调用者端点契约测试（issue #49）：31 条真实 `HttpServer`，并修掉 `groupConfirmations` 缺 `/api` 的真实缺陷（见 [§6.28](design-decisions/chat.md)）
