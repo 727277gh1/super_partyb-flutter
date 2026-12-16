@@ -202,7 +202,10 @@ void main() {
     final controller = tester
         .widget<TextField>(find.byKey(const ValueKey('overlay-input')))
         .controller;
-    await tester.tap(find.byKey(const ValueKey('overlay-continuous-voice')));
+    // 结束听写（§11.31：顶栏麦克风是暂停/继续，结束听写收进「更多」）。
+    await tester.tap(find.byKey(const ValueKey('hands-free-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('hands-free-end-capture')));
     await tester.pumpAndSettle();
     // 注入唤醒结果已到达的相位；实际采集流接管在 platform 套件验证。
     final starts = audio.starts;
