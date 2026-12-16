@@ -1,0 +1,201 @@
+import 'dart:async';
+
+import 'package:spb_api/spb_api.dart';
+import 'package:spb_core/spb_core.dart';
+import 'package:spb_domain/spb_domain.dart';
+import 'package:spb_models/spb_models.dart';
+import 'package:test/test.dart';
+
+VoiceDecisionResponse _response(
+  VoiceDecisionRequest request, {
+  VoiceIntent intent = VoiceIntent.append,
+  VoiceDecisionAction? action,
+  bool ambiguous = false,
+}) => VoiceDecisionResponse(
+  sessionId: request.sessionId,
+  utteranceId: request.utteranceId,
+  baseRevision: request.baseRevision,
+  decisionId: 'decision',
+  candidates: [
+    for (final item in VoiceIntent.values)
+      VoiceIntentCandidate(intent: item, score: item == intent ? 1 : 0),
+  ],
+  action: action,
+  margin: 1,
+  concentration: 1,
+  negatedOrConditional: VoiceEvidence.no,
+  compoundOrAmbiguous: ambiguous ? VoiceEvidence.yes : VoiceEvidence.no,
+  requiresClarification: false,
+  modelVersion: 'model',
+  policyVersion: 'policy',
+);
+
+void main() {
+  late ContinuousVoiceSession voice;
+  late VoiceDecisionFlow flow;
+  late List<VoiceDecisionResult> results;
+  late List<VoiceReentryReason> cues;
+  late int finished;
+
+  setUp(() {
+    voice = ContinuousVoiceSession()..start();
+    results = [];
+    cues = [];
+    finished = 0;
+    flow = VoiceDecisionFlow(
+      VoiceDraftEditSession(
+        voice: voice,
+        decisions: VoiceDecisionSession(voice: voice),
+      ),
+      onReentry: cues.add,
+    );
+  });
+
+  Future<void> decide(
+    String text, {
+    bool handsFree = false,
+    bool Function()? isCurrent,
+    Future<VoiceDecisionResponse> Function(VoiceDecisionRequest, CancelSignal)?
+    request,
+    Future<void> Function(VoiceDecisionResult)? consume,
+  }) {
+    expect(
+      voice.stageTranscript(voice.beginUtterance()!, text),
+      VoiceStageOutcome.staged,
+    );
+    return flow.run(
+      sessionId: 'session',
+      handsFree: handsFree,
+      canEdit: () => true,
+      isCurrent: isCurrent ?? () => true,
+      decide: request ?? (req, _) async => _response(req),
+      consume: consume ?? (result) async => results.add(result),
+      onFinished: () => finished++,
+    );
+  }
+
+  for (final fails in [false, true]) {
+    test('取消后旧请求的${fails ? '失败' : '成功'}和收尾不影响新暂存句', () async {
+      final old = Completer<void>();
+      final latest = Completer<void>();
+      late CancelSignal oldSignal;
+      final first = decide(
+        '旧句',
+        request: (req, signal) async {
+          oldSignal = signal;
+          await old.future;
+          if (fails) throw const VoiceApiException(VoiceErrorCategory.timeout);
+          return _response(req);
+        },
+      );
+      flow.cancel('手改');
+      expect(oldSignal.isCancelled, isTrue);
+      voice.releaseStaged();
+      final next = decide(
+        '新句',
+        request: (req, _) async {
+          await latest.future;
+          return _response(req);
+        },
+      );
+      old.complete();
+      await first;
+      expect(flow.busy, isTrue);
+      expect(voice.staged?.text, '新句');
+      expect(results, isEmpty);
+      expect(cues, isEmpty);
+      expect(finished, 0);
+      latest.complete();
+      await next;
+      expect(voice.text, '新句');
+      expect(finished, 1);
+      expect(flow.busy, isFalse);
+    });
+  }
+
+  test('页面资格检查同步撤销时也不落稿', () async {
+    await decide(
+      '旧句',
+      isCurrent: () {
+        flow.cancel('账号切换');
+        return true;
+      },
+    );
+    expect(voice.text, isEmpty);
+    expect(results, isEmpty);
+    expect(finished, 0);
+  });
+
+  test('歧义进入重说，重说成功只提交新句并解除门控', () async {
+    await decide(
+      '待确认',
+      request: (req, _) async => _response(req, ambiguous: true),
+    );
+    expect(cues, [VoiceReentryReason.clarification]);
+    expect(voice.text, isEmpty);
+    expect(flow.hasUnresolved, isTrue);
+    await decide('完整新句');
+    expect(voice.text, '完整新句');
+    expect(flow.hasUnresolved, isFalse);
+  });
+
+  test('普通听写拒绝意外的两阶段动作', () async {
+    await decide(
+      '一句',
+      request: (req, _) async =>
+          _response(req, action: VoiceDecisionAction.append),
+    );
+    expect(
+      (results.single as VoiceDecisionFailed).category,
+      VoiceErrorCategory.invalidOutput,
+    );
+    expect(cues, [VoiceReentryReason.serviceFailure]);
+    expect(voice.text, isEmpty);
+  });
+
+  test('免手页的非整句发送动作只能提示用户确认', () async {
+    await decide(
+      '这个要发送吗',
+      handsFree: true,
+      request: (req, _) async {
+        expect(req.resolveAction, isTrue);
+        expect(req.allowedIntents, isNot(contains(VoiceIntent.unknown)));
+        return _response(req, action: VoiceDecisionAction.send);
+      },
+    );
+    expect(
+      (results.single as VoiceDecisionApplied).effect,
+      VoiceDecisionEffect.promptSend,
+    );
+    expect(voice.staged, isNull);
+    expect(voice.text, isEmpty);
+  });
+
+  test('发送保留暂存句供独立授权，消费结束才释放 busy', () async {
+    await decide(
+      '确认发送',
+      request: (req, _) async => _response(req, intent: VoiceIntent.send),
+      consume: (result) async {
+        expect((result as VoiceSendRequested).utterance, same(voice.staged));
+        await Future<void>.value();
+        expect(flow.busy, isTrue);
+        expect(voice.text, isEmpty);
+      },
+    );
+    expect(flow.busy, isFalse);
+  });
+
+  test('跳过重录清除替换目标，下一句不能覆盖原稿', () async {
+    await decide('原稿');
+    await decide(
+      '重录',
+      request: (req, _) async => _response(req, intent: VoiceIntent.rerecord),
+    );
+    expect(flow.hasRerecordTarget, isTrue);
+    flow.skip();
+    expect(flow.replaceIfPending('补充'), isNull);
+    expect(flow.hasUnresolved, isFalse);
+    await decide('补充');
+    expect(voice.text, '原稿\n补充');
+  });
+}

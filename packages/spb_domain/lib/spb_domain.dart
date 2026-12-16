@@ -157,6 +157,7 @@ export 'src/timeline_diagnostics.dart';
 export 'src/tool_call_batch.dart';
 export 'src/continuous_voice_session.dart';
 export 'src/voice_decision.dart';
+export 'src/voice_decision_flow.dart';
 export 'src/voice_draft_edit.dart';
 export 'src/voice_draft_edit_controller.dart';
 export 'src/reply_playback_controller.dart';

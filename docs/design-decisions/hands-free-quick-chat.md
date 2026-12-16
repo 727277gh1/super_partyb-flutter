@@ -808,7 +808,7 @@ desktop 95），全仓分析与 27 个守卫脚本通过，Android arm64 debug A
   修复：`_handsFreeCue` 分三级事件（`sent` / `needsRepeat` / `replyArrived`），
   分别用 `mediumImpact` + `SystemSoundType.click`、`heavyImpact` + `alert`、
   `mediumImpact` + `alert`；桌面与不支持触觉的平台为退化为空操作。所有进入重输的
-  路径统一经 `_beginReentry` 包装，避免新的失败类型静默进入「发送被禁用却无提示」。
+  路径统一经 `VoiceDecisionFlow.beginReentry` 通知页面，避免新的失败类型静默进入「发送被禁用却无提示」。
 - **回复到达不可见**。回复区在滚动区底部，长草稿时正文停在折叠线以下。
   修复：正文首次到手（流式 `onReplyText` 或最终结果两条路径都算）调用
   `_revealReplyText`，用 `Scrollable.ensureVisible(alignment: 0.0)` 把正文开头带到
@@ -1388,6 +1388,12 @@ desktop 313 项、mobile 282 项通过；`dart analyze .`、`dart format`、
 `CaptureSubmission` 先同步认领请求，再调用页面的采集暂停回调。它按路径或内存来源准备附件，跟踪上传进度，向 `QuickCaptureEnqueueUseCase` 传入入队前复核回调。账号、采集会话、前台代次、正文版本或附件版本变化时撤销入队资格。仅当前事务可以更新进度，页面销毁后不再回调。
 
 受理未知时，重试沿用原请求键与冻结载荷，入队资格按本次点击时的上下文判断。清空草稿还需匹配原事务的正文、正文版本、附件名和附件版本。同名替换也会改变附件版本。读取失败的附件保留在事务快照里，手动提交汇总失败项，自动提交等全部附件就绪后才能入队。
+
+### 11.28.6 语音决策与重录目标
+
+`VoiceDecisionFlow` 用暂存句构造请求，核对会话、句子和草稿版本，处理响应证据及追加、撤销、重录和重说。取消请求时同步撤销旧请求的写权限。改写和发送会保留暂存句，直到各自流程完成。发送仍需本地整句匹配和独立授权。
+
+重录目标与重说问题一起管理。此前点「跳过」只清掉问题，下一句仍会替换原稿。按钮、本地口令和转写出的跳过指令现在都调用 `VoiceDecisionFlow.skip()`，下一句恢复正常决策。停止采集只撤销替换目标，保留未解决问题，防止误发。
 
 ### 11.29 历史改读 group 的 turn（不再在页面里攒副本）
 

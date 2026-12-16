@@ -356,17 +356,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 改写/重录会话：快照、diff、撤销与重录目标。
   late VoiceDraftEditSession _editSession;
 
-  /// 无法识别后的重输上下文（同一时间最多一个待恢复问题）。
-  ///
-  /// 本句转写先暂存在 [ContinuousVoiceSession]：明确追加才写草稿，其余情况保留
-  /// 原稿、记录本上下文并恢复采集，等用户完整重说。
-  late VoiceReentrySession _reentry;
-
-  /// 已说「重录」后待用户重说的替换目标；null 表示没有待重录。
-  ///
-  /// 计划在开始时快照了草稿与版本，下一句只按该快照替换；草稿已变则作废，
-  /// 绝不用旧快照覆盖用户后来的编辑。
-  VoiceRerecordPlan? _rerecordPlan;
+  late final VoiceDecisionFlow _decisions;
 
   late VoiceDraftEditController _draftEditor;
 
@@ -659,9 +649,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     return _replyAudioByTurn[turn.turnId] ?? const [];
   }
 
-  /// 在途决策/改写的取消信号；null 表示没有在途请求。
-  /// 在途决策/改写的取消信号；null 表示没有在途请求。
-  CancelSignal? _decideSignal;
   int _voiceActionEpoch = 0;
 
   /// 本页当前绑定的账号（首次事件时初始化）；变化即视为切账号/换会话。
@@ -704,7 +691,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 决策请求的会话关联 ID（每次重新开启连续输入更换；不是凭证）。
   late String _voiceSessionId;
 
-  bool _decideBusy = false;
+  bool get _decideBusy => _decisions.busy;
   bool _switchingToHandsFree = false;
 
   bool get _continuousActive =>
@@ -733,7 +720,13 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       decisions: _decisionSession,
     );
     _draftEditor = VoiceDraftEditController(_editSession);
-    _reentry = VoiceReentrySession();
+    _decisions = VoiceDecisionFlow(
+      _editSession,
+      onReentry: (reason) {
+        _logHandsFree('进入重输', {'reason': reason.name});
+        _handsFreeCue(_HandsFreeCue.needsRepeat);
+      },
+    );
     _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     if (widget.initialError != null) {
       _hint = Hint(widget.initialError!, HintKind.error);
@@ -819,9 +812,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _commandMode ||
         (widget.voiceActivation?.monitoringReply ?? false);
     _continuousSession.stop();
-    _decisionSession.clear();
-    _reentry.clear();
-    _rerecordPlan = null;
+    _decisions.clear();
     _editSession.invalidate('输入页已不可见');
     _commandMode = false;
     _commandArmed = false;
@@ -1032,8 +1023,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (_continuousActive &&
         !(widget.voiceActivation?.continuousMode ?? false)) {
       _continuousSession.stop();
-      _decisionSession.clear();
-      _rerecordPlan = null;
+      _decisions.stopCapture();
       _editSession.invalidate('唤醒后重新接管连续输入');
     }
     if (!_continuousActive) {
@@ -1063,8 +1053,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       // 回到显式「开始听」，不能留下虚假的监听态或不可继续的 processing。
       _cancelInFlightVoice('连续采集已结束');
       session.stop();
-      _decisionSession.clear();
-      _rerecordPlan = null;
+      _decisions.stopCapture();
       _editSession.invalidate('连续采集已结束');
       _hint = Hint(
         voice.error ?? voice.leaseLossReason ?? '连续听写已结束，草稿已保留',
@@ -1102,8 +1091,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         };
         if (command != null && _consumeLocalCommand(command)) return;
         if (handsFree &&
-            _rerecordPlan == null &&
-            !_reentry.hasUnresolved &&
+            !_decisions.hasRerecordTarget &&
+            !_decisions.hasUnresolved &&
             !_editSession.hasPending &&
             matchHandsFreePlaybackCommand(text)) {
           session.discardUtterance(token);
@@ -1133,35 +1122,28 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           return;
         }
         // 重输流程中的「跳过这句」：只在有未完成问题时生效，且只清除该问题。
-        if (_reentry.hasUnresolved && matchVoiceReentryControl(text)) {
+        if (_decisions.hasUnresolved && matchVoiceReentryControl(text)) {
           session.discardUtterance(token);
           voice.acknowledgeTranscript(voice.transcriptRevision);
-          _rerecordPlan = null;
-          _reentry.skip();
+          _decisions.skip();
           setState(() => _hint = const Hint('已跳过这句，草稿未变', HintKind.info));
           return;
         }
         // 说了「重录」之后的下一句是替换文本：它不进正文，也不请求决策。
-        final rerecord = _rerecordPlan;
-        if (rerecord != null) {
-          _rerecordPlan = null;
+        if (_decisions.hasRerecordTarget) {
           session.discardUtterance(token);
+          final replacement = _decisions.replaceIfPending(text)!;
           voice.acknowledgeTranscript(voice.transcriptRevision);
-          final replaced = _editSession.applyRerecord(rerecord, text);
-          if (replaced) {
-            _reentry.accept();
+          if (replacement.applied) {
             _syncDraftFromSession();
             setState(
-              () => _hint = Hint(
-                '已用重录替换「${rerecord.replacementTarget}」',
-                HintKind.info,
-              ),
+              () =>
+                  _hint = Hint('已用重录替换「${replacement.target}」', HintKind.info),
             );
           } else {
-            _reentry.clear();
             setState(
               () => _hint = Hint(
-                rerecord.reason ?? '草稿已变化，替换未执行；原稿保留',
+                replacement.reason ?? '草稿已变化，替换未执行；原稿保留',
                 HintKind.warn,
               ),
             );
@@ -1179,10 +1161,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         );
         switch (staged) {
           case VoiceStageOutcome.staged:
-            _startVoiceDecision(
-              utteranceId: token.utteranceId,
-              latestText: text.trim(),
-            );
+            _startVoiceDecision();
             setState(() {});
             return;
           case VoiceStageOutcome.duplicate:
@@ -1251,10 +1230,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           _editSession.hasPending ||
           _editSession.retryInstruction != null,
       hasPendingCandidate: _decisionSession.hasPending,
-      hasRerecordTarget: _rerecordPlan != null,
-      unresolvedReentry: _reentry.hasUnresolved,
+      hasRerecordTarget: _decisions.hasRerecordTarget,
+      unresolvedReentry: _decisions.hasUnresolved,
       unknownAttempt: _hasUnknownAttempt,
-      recoveryEpoch: _reentry.epoch,
+      recoveryEpoch: _decisions.epoch,
     );
     return authorizeVoiceSend(
       settings: settings,
@@ -1384,7 +1363,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return '正在转写…';
     }
     // 重输提示常驻：这是免手流程里唯一告知用户「可以重新说」的位置。
-    if (_reentry.hasUnresolved) return _reentryNotice;
+    if (_decisions.hasUnresolved) return _reentryNotice;
     if (_decisionSession.hasPending) {
       return '有 ${_decisionSession.pendingCount} 条语音候选待处理';
     }
@@ -1569,17 +1548,16 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         unawaited(_applySend(session.staged!));
         return true;
       case LocalVoiceCommand.skip:
-        if (!_reentry.hasUnresolved) return false;
-        return consume(() {
-          _rerecordPlan = null;
-          _skipUnresolvedUtterance();
-        });
+        if (!_decisions.hasUnresolved) return false;
+        return consume(_skipUnresolvedUtterance);
       case LocalVoiceCommand.pause:
-        if (_rerecordPlan != null || _editSession.hasPending) return false;
+        if (_decisions.hasRerecordTarget || _editSession.hasPending) {
+          return false;
+        }
         return consume(() => unawaited(_toggleContinuousPause()));
       case LocalVoiceCommand.replay:
-        if (_reentry.hasUnresolved ||
-            _rerecordPlan != null ||
+        if (_decisions.hasUnresolved ||
+            _decisions.hasRerecordTarget ||
             _editSession.hasPending ||
             _currentReply.loading ||
             _selectingReply ||
@@ -1763,10 +1741,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     _cancelInFlightVoice('结束连续听写');
     _continuousSession.stop();
-    _decisionSession.clear();
-    _rerecordPlan = null;
+    _decisions.stopCapture();
     _editSession.invalidate('连续听写已结束');
-    final unresolved = _reentry.hasUnresolved;
+    final unresolved = _decisions.hasUnresolved;
     _logHandsFree('结束听写', {'unresolved': unresolved});
     setState(
       () => _hint = Hint(
@@ -1790,10 +1767,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 即使假接口或网络取消来不及，旧成功/失败/finally 也不能再影响新请求。
   void _cancelInFlightVoice(String reason) {
     _voiceActionEpoch++;
-    _decideBusy = false;
-    final decide = _decideSignal;
-    _decideSignal = null;
-    if (decide != null && !decide.isCancelled) decide.cancel(reason);
+    _decisions.cancel(reason);
     _draftEditor.cancel(reason);
   }
 
@@ -1808,11 +1782,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     transcriptRevision: widget.voiceActivation?.transcriptRevision,
     transcript: widget.voiceActivation?.transcript,
   );
-
-  bool _voiceActionCurrent(_VoiceActionScope scope, CancelSignal signal) =>
-      !signal.isCancelled &&
-      identical(_decideSignal, signal) &&
-      _voiceScopeCurrent(scope);
 
   bool _voiceScopeCurrent(_VoiceActionScope scope) {
     if (!mounted || !_pageActive || scope.epoch != _voiceActionEpoch) {
@@ -1848,9 +1817,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _cancelVoiceReply();
     _cancelInFlightVoice(reason);
     _continuousSession.stop();
-    _decisionSession.clear();
-    _reentry.clear();
-    _rerecordPlan = null;
+    _decisions.clear();
     _editSession.invalidate(reason);
     _groupTurns = const [];
     _replyAudioByTurn.clear();
@@ -1889,136 +1856,82 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     setState(() => _hint = const Hint('已撤销上一句语音追加', HintKind.info));
   }
 
-  /// 发起一次语音决策（回调为 null 时不做任何事，保持 V1 直接追加）。
-  ///
-  /// 请求绑定暂存句及草稿快照；迟到结果不能重新绑定返回时的新正文。
-  void _startVoiceDecision({
-    required String utteranceId,
-    required String latestText,
-  }) {
+  void _startVoiceDecision() {
     final decide = widget.voiceDecide;
-    if (decide == null) return;
-    if (_syncAccountScope()) return;
-    final request = VoiceDecisionRequest(
-      sessionId: _voiceSessionId,
-      utteranceId: utteranceId,
-      baseRevision: _continuousSession.revision,
-      draftText: _continuousSession.text,
-      latestText: latestText,
-      resolveAction: handsFree,
-      allowedIntents: [
-        for (final intent in VoiceIntent.values)
-          if (!handsFree || intent != VoiceIntent.unknown) intent,
-      ],
-    );
+    if (decide == null || _syncAccountScope()) return;
     final scope = _captureVoiceAction();
-    final staged = scope.staged;
-    if (staged == null ||
-        staged.utteranceId != request.utteranceId ||
-        staged.baseRevision != request.baseRevision ||
-        staged.text != request.latestText) {
+    final cancellable = widget.voiceDecideCancellable;
+    unawaited(
+      _decisions.run(
+        sessionId: scope.sessionId,
+        handsFree: handsFree,
+        canEdit: () => widget.voiceEdit != null,
+        isCurrent: () => _voiceScopeCurrent(scope),
+        decide: (request, signal) => cancellable != null
+            ? cancellable(request, signal)
+            : decide(request),
+        onResponse: (response) => _logHandsFree('决策', {
+          'intent': response.topIntent.name,
+          if (response.action != null) 'action': response.action!.name,
+          'clarify': response.requiresClarification,
+          'negated': response.negatedOrConditional.name,
+          'compound': response.compoundOrAmbiguous.name,
+        }),
+        consume: (result) => _consumeDecision(result, scope),
+        onFinished: _onSessionChanged,
+      ),
+    );
+  }
+
+  Future<void> _consumeDecision(
+    VoiceDecisionResult result,
+    _VoiceActionScope scope,
+  ) async {
+    // 发送和改写持有暂存句，必须由对应流程在授权或改写后消费转写。
+    if (result is VoiceSendRequested) return _applySend(result.utterance);
+    if (result is VoiceEditRequested) {
+      await _runDraftEdit(instruction: result.instruction);
       return;
     }
-    final signal = CancelSignal();
-    _decideSignal = signal;
-    setState(() => _decideBusy = true);
-    unawaited(_runVoiceDecision(decide, request, scope, signal));
-  }
-
-  Future<void> _runVoiceDecision(
-    VoiceDecide decide,
-    VoiceDecisionRequest request,
-    _VoiceActionScope scope,
-    CancelSignal signal,
-  ) async {
-    try {
-      final cancellable = widget.voiceDecideCancellable;
-      final response = cancellable != null
-          ? await cancellable(request, signal)
-          : await decide(request);
-      if (!_voiceActionCurrent(scope, signal)) return;
-      await _applyDecision(request, response, scope, signal);
-    } on Object catch (error) {
-      if (!_voiceActionCurrent(scope, signal)) return;
-      await _recordDecisionFailure(request, error);
-    } finally {
-      if (mounted && identical(_decideSignal, signal)) {
-        _decideSignal = null;
-        setState(() => _decideBusy = false);
-      }
+    scope.voice?.acknowledgeTranscript(scope.transcriptRevision!);
+    if (result is VoiceDecisionFailed) {
+      final category = result.category;
+      _logHandsFree('决策失败', {'category': category?.name ?? 'unknown'});
+      final message = _failureMessage(category ?? VoiceErrorCategory.unknown);
+      _hint = Hint(
+        canRepeatVoiceRequest(category)
+            ? '$message；草稿未变，可重新说一次'
+            : '$message；草稿未变',
+        HintKind.warn,
+      );
+      return;
     }
-  }
-
-  /// 意图或证据不明确时保留草稿等待重说；明确的发送意图还需独立授权。
-  /// 意图或证据不明确时保留草稿等待重说；明确的发送意图还需独立授权。
-  Future<void> _applyDecision(
-    VoiceDecisionRequest request,
-    VoiceDecisionResponse response,
-    _VoiceActionScope scope,
-    CancelSignal signal,
-  ) async {
-    if (!_voiceActionCurrent(scope, signal)) return;
-    if (response.sessionId != request.sessionId ||
-        response.utteranceId != request.utteranceId ||
-        response.baseRevision != request.baseRevision) {
-      throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+    final applied = result as VoiceDecisionApplied;
+    switch (applied.effect) {
+      case VoiceDecisionEffect.appended:
+        _syncDraftFromSession();
+        _hint = Hint('已追加：${applied.detail}', HintKind.info);
+      case VoiceDecisionEffect.stale:
+        _hint = Hint(applied.detail ?? '这句结果已过期，草稿未变', HintKind.warn);
+      case VoiceDecisionEffect.noStaged:
+        _hint = const Hint('这句语音已结束，未写入草稿', HintKind.warn);
+      case VoiceDecisionEffect.undone:
+        _syncDraftFromSession();
+        _hint = const Hint('已撤销上一句语音追加', HintKind.info);
+      case VoiceDecisionEffect.nothingToUndo:
+        _hint = const Hint('没有可撤销的语音追加', HintKind.info);
+      case VoiceDecisionEffect.cancel:
+        return _applyCancel();
+      case VoiceDecisionEffect.promptSend:
+        final hint = widget.voiceSendSettings?.enabled == true
+            ? '要发送当前草稿，请单独说“确认”或点发送按钮'
+            : '要发送当前草稿，请点发送按钮';
+        _hint = Hint(hint, HintKind.info);
+      case VoiceDecisionEffect.repeat:
+        _hint = null;
+      case VoiceDecisionEffect.noRerecordTarget:
+        _hint = Hint(applied.detail ?? '没有可替换的语音追加', HintKind.warn);
     }
-    _logHandsFree('决策', {
-      'intent': response.topIntent.name,
-      if (response.action != null) 'action': response.action!.name,
-      'clarify': response.requiresClarification,
-      'negated': response.negatedOrConditional.name,
-      'compound': response.compoundOrAmbiguous.name,
-    });
-    final evidenceClear =
-        !response.requiresClarification &&
-        response.negatedOrConditional == VoiceEvidence.no &&
-        response.compoundOrAmbiguous == VoiceEvidence.no;
-    final action = response.action;
-    if (action != null && !request.resolveAction) {
-      throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
-    }
-    if (action == VoiceDecisionAction.clarify) {
-      return _enterReentry(request, response);
-    }
-    final intent = action == null
-        ? response.topIntent
-        : parseVoiceIntent(action.name);
-    if (action != null && !request.allowedIntents.contains(intent)) {
-      throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
-    }
-    if (action != null || evidenceClear) {
-      if (intent == VoiceIntent.append) {
-        return _applyAppend(request, response);
-      }
-      if (intent == VoiceIntent.edit && widget.voiceEdit != null) {
-        return _applyEdit(request);
-      }
-      if (intent == VoiceIntent.undo) {
-        return _applyUndo(request);
-      }
-      if (intent == VoiceIntent.rerecord) {
-        return _applyRerecord(request);
-      }
-      if (intent == VoiceIntent.send) {
-        if (handsFree && !matchStrictVoiceSend(request.latestText).matched) {
-          _continuousSession.releaseStaged();
-          final voice = widget.voiceActivation;
-          voice?.acknowledgeTranscript(voice.transcriptRevision);
-          final hint = widget.voiceSendSettings?.enabled == true
-              ? '要发送当前草稿，请单独说“确认”或点发送按钮'
-              : '要发送当前草稿，请点发送按钮';
-          setState(() => _hint = Hint(hint, HintKind.info));
-          return;
-        }
-        return _applySend(_continuousSession.staged!);
-      }
-      // 用户明确要求取消：结束本次语音交互并保留草稿，不落回重说。
-      if (intent == VoiceIntent.cancel) {
-        return _applyCancel(request);
-      }
-    }
-    await _enterReentry(request, response);
   }
 
   /// 严格发送：本地识别和远端意图共用整句匹配及领域资格。
@@ -2059,7 +1972,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (!authorization.allowed) {
       if (authorization.rejection == VoiceSendRejection.notStrictMatch) {
         // 模型说是发送、但整句不是纯确认：不轻信分数，要求用户重说或跳过。
-        _beginReentry(
+        _decisions.beginReentry(
           utteranceId: utterance.utteranceId,
           baseRevision: utterance.baseRevision,
           originalText: utterance.text,
@@ -2083,7 +1996,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         revision: session.revision,
         echoedRevision: session.revision,
         attachmentVersion: _attachments.revision,
-        recoveryEpoch: _reentry.epoch,
+        recoveryEpoch: _decisions.epoch,
       ),
     )) {
       // 释放暂存会短暂进出相位；若这期间版本/轮次已变，旧授权就作废。
@@ -2091,61 +2004,16 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     // 授权成立：草稿已是待发正文，确认句不在其中；请一次只走既有提交事务。
-    _rerecordPlan = null;
-    _reentry.accept();
+    _decisions.clearReentry();
     _syncDraftFromSession();
     setState(() => _hint = null);
     await _claimAndSubmit(automatic: true);
   }
 
-  Future<void> _applyAppend(
-    VoiceDecisionRequest request,
-    VoiceDecisionResponse response,
-  ) async {
+  /// 取消本次交互时保留草稿，等待设备停止后再显示提示。
+  Future<void> _applyCancel() async {
     final session = _continuousSession;
     final voice = widget.voiceActivation;
-    final outcome = session.commitStaged(
-      expectedUtteranceId: response.utteranceId,
-    );
-    voice?.acknowledgeTranscript(voice.transcriptRevision);
-    switch (outcome) {
-      case VoiceCommitOutcome.applied:
-        _reentry.accept();
-        _syncDraftFromSession();
-        setState(
-          () => _hint = Hint('已追加：${request.latestText}', HintKind.info),
-        );
-      case VoiceCommitOutcome.stale:
-        setState(
-          () => _hint = Hint(session.message ?? '这句结果已过期，草稿未变', HintKind.warn),
-        );
-      case VoiceCommitOutcome.noStaged:
-        setState(() => _hint = const Hint('这句语音已结束，未写入草稿', HintKind.warn));
-    }
-  }
-
-  /// 修改指令：暂存文本只作为 instruction，`original_text` 是最后有效草稿。
-  ///
-  /// 改写完成前不消费控制器结果（否则改写与下一句会同时改同一个草稿），完成后
-  /// 才恢复采集。失败保留原稿与可重试的修改要求，不自动发送。
-  Future<void> _applyEdit(VoiceDecisionRequest request) async {
-    final instruction = request.latestText;
-    // 改写仍持有原暂存句；结果落地或失败时由改写请求自己消费，
-    // 不能在 await 后按当时控制器的新 revision 消费下一句。
-    await _runDraftEdit(instruction: instruction);
-  }
-
-  /// 取消：结束连续采集，保留当前草稿；确认句不进入正文。
-  ///
-  /// 只有整句证据干净（非否定/条件/复合句）才会走到这里，见 [_applyDecision]。
-  /// 取消不是发送授权，也不撤销已有操作。
-  Future<void> _applyCancel(VoiceDecisionRequest request) async {
-    final session = _continuousSession;
-    final voice = widget.voiceActivation;
-    session.releaseStaged();
-    voice?.acknowledgeTranscript(voice.transcriptRevision);
-    _reentry.clear();
-    _rerecordPlan = null;
     _cancelInFlightVoice('取消本次语音输入');
     final epoch = _voiceActionEpoch;
     if (_continuousActive) {
@@ -2156,120 +2024,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     setState(() => _hint = const Hint('已取消本次语音输入，草稿已保留', HintKind.info));
   }
 
-  /// 撤销：只回退最近一次仍可撤销的语音操作；撤销不了就如实提示。
-  /// 撤销：只回退最近一次仍可撤销的语音操作；撤销不了就如实提示。
-  Future<void> _applyUndo(VoiceDecisionRequest request) async {
-    final session = _continuousSession;
-    final voice = widget.voiceActivation;
-    session.releaseStaged();
-    final undone = session.undo();
-    voice?.acknowledgeTranscript(voice.transcriptRevision);
-    // 用户已经明确表达了撤销，不再把该句当作「未完成输入」阻塞提交。
-    _reentry.clear();
-    if (undone) _syncDraftFromSession();
-    setState(
-      () => _hint = Hint(undone ? '已撤销上一句语音追加' : '没有可撤销的语音追加', HintKind.info),
-    );
-  }
-
-  /// 重录：先确定唯一替换目标，再让下一句按快照替换。
-  ///
-  /// 目标不明确时如实说明且不改稿；有明确目标才进入待重录，并保持提交门控。
-  Future<void> _applyRerecord(VoiceDecisionRequest request) async {
-    final session = _continuousSession;
-    final voice = widget.voiceActivation;
-    final plan = _editSession.planRerecord();
-    session.releaseStaged();
-    voice?.acknowledgeTranscript(voice.transcriptRevision);
-    if (plan.requiresClarification) {
-      _reentry.clear();
-      setState(() => _hint = Hint(plan.reason ?? '没有可替换的语音追加', HintKind.warn));
-      return;
-    }
-    _rerecordPlan = plan;
-    _beginReentry(
-      utteranceId: request.utteranceId,
-      baseRevision: plan.baseRevision,
-      originalText: plan.replacementTarget,
-      reason: VoiceReentryReason.rerecordPending,
-      intent: VoiceIntent.rerecord,
-    );
-    setState(() => _hint = null);
-  }
-
-  /// 无法识别/需要澄清/尚未接通的动作：草稿保持原样，恢复采集等完整重说。
-  /// 无法识别/需要澄清/尚未接通的动作：草稿保持原样，恢复采集等完整重说。
-  Future<void> _enterReentry(
-    VoiceDecisionRequest request,
-    VoiceDecisionResponse response,
-  ) async {
-    final session = _continuousSession;
-    final voice = widget.voiceActivation;
-    final text = session.staged?.text ?? request.latestText;
-    _beginReentry(
-      utteranceId: response.utteranceId,
-      baseRevision: request.baseRevision,
-      originalText: text,
-      reason: _reentryReasonFor(response),
-      intent: response.topIntent,
-    );
-    session.releaseStaged();
-    voice?.acknowledgeTranscript(voice.transcriptRevision);
-    setState(() => _hint = null);
-  }
-
-  /// 决策服务失败：保留本句为可重输上下文，并如实告知不是“听不懂”。
-  /// 决策服务失败：保留本句为可重输上下文，并如实告知不是“听不懂”。
-  Future<void> _recordDecisionFailure(
-    VoiceDecisionRequest request,
-    Object error,
-  ) async {
-    final session = _continuousSession;
-    final voice = widget.voiceActivation;
-    final text = session.staged?.text ?? request.latestText;
-    final category = error is VoiceApiException ? error.category : null;
-    _logHandsFree('决策失败', {'category': category?.name ?? 'unknown'});
-    if (_respellHelps(category)) {
-      // 只有「服务暂时不可用/结果异常」才值得让用户重复说一遍。
-      _beginReentry(
-        utteranceId: request.utteranceId,
-        baseRevision: request.baseRevision,
-        originalText: text,
-        reason: VoiceReentryReason.serviceFailure,
-        failure: category?.name ?? 'unknown',
-      );
-    } else if (category == VoiceErrorCategory.canceled) {
-      // 用户/宿主取消：不是失败，也不要求重说。
-      _reentry.clear();
-    }
-    session.releaseStaged();
-    voice?.acknowledgeTranscript(voice.transcriptRevision);
-    final message = category == null
-        ? '语音理解失败；草稿未变，可重新说一次'
-        : _failureMessage(category);
-    setState(
-      () => _hint = Hint(
-        _respellHelps(category) ? '$message；草稿未变，可重新说一次' : '$message；草稿未变',
-        HintKind.warn,
-      ),
-    );
-  }
-
-  /// 这次失败「再说一次」有没有意义。
-  ///
-  /// 未配置/鉴权/限流/请求不合法：重说一遍还是同样的结果，不能诱导用户反复
-  /// 重说（那会让免手流程变成死循环）。这类失败只如实说明，草稿保持原样。
-  bool _respellHelps(VoiceErrorCategory? category) => switch (category) {
-    null => true,
-    VoiceErrorCategory.timeout ||
-    VoiceErrorCategory.upstream ||
-    VoiceErrorCategory.busy ||
-    VoiceErrorCategory.invalidOutput ||
-    VoiceErrorCategory.unknown => true,
-    _ => false,
-  };
-
-  /// 固定失败文案（不拼接上游消息，避免把 provider 细节展示给用户）。
   /// 固定失败文案（不拼接上游消息，避免把 provider 细节展示给用户）。
   String _failureMessage(VoiceErrorCategory category) => switch (category) {
     VoiceErrorCategory.notConfigured => '语音理解服务未配置，请联系管理员',
@@ -2286,26 +2040,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     VoiceErrorCategory.unknown => '语音理解失败',
   };
 
-  VoiceReentryReason _reentryReasonFor(VoiceDecisionResponse response) {
-    if (response.action == VoiceDecisionAction.clarify) {
-      return VoiceReentryReason.clarification;
-    }
-    if (response.topIntent == VoiceIntent.unknown) {
-      return VoiceReentryReason.unknown;
-    }
-    // 否定/条件/复合句与显式澄清同样是「没听准」，不能当成可执行的追加。
-    if (response.requiresClarification ||
-        response.negatedOrConditional != VoiceEvidence.no ||
-        response.compoundOrAmbiguous != VoiceEvidence.no) {
-      return VoiceReentryReason.clarification;
-    }
-    return VoiceReentryReason.unsupported;
-  }
-
-  /// 未完成重输时的产品文案（不暴露 `unknown` 等内部状态）。
   /// 未完成重输时的产品文案（不暴露 `unknown` 等内部状态）。
   String get _reentryNotice {
-    final problem = _reentry.problem;
+    final problem = _decisions.problem;
     if (problem == null) return '';
     return switch (problem.reason) {
       VoiceReentryReason.unknown => '没听懂这句，请重新说一次',
@@ -2354,13 +2091,13 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       );
       _consumeEditTranscript(scope);
       if (outcome == VoiceEditOutcome.applied) {
-        _reentry.accept();
+        _decisions.clearReentry();
         _syncDraftFromSession();
         setState(() => _hint = const Hint('已改写草稿；可撤销或继续编辑', HintKind.info));
         return true;
       }
       // 版本已变化（用户手改/另一次改写先落地）：旧上下文立即失效，不再阻塞提交。
-      _reentry.clear();
+      _decisions.clearReentry();
       setState(() => _hint = const Hint('改写结果已过期，草稿未变；可重试', HintKind.warn));
       return false;
     } finally {
@@ -2379,9 +2116,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     final category = error is VoiceApiException ? error.category : null;
     final failure = category?.name ?? 'unknown';
     _editSession.fail(failure);
-    if (_respellHelps(category)) {
+    if (canRepeatVoiceRequest(category)) {
       // 修改要求仍未执行：保留为可重输/可跳过的上下文，避免旧稿被静默发送。
-      _beginReentry(
+      _decisions.beginReentry(
         utteranceId: result.request.utteranceId,
         baseRevision: result.request.baseRevision,
         originalText: instruction,
@@ -2391,7 +2128,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     } else {
       // 重试也没用（未配置/鉴权/取消）：撤掉待重试要求，别把用户卡在旧稿上。
       _editSession.invalidate(_failureMessage(category!));
-      if (category == VoiceErrorCategory.canceled) _reentry.clear();
+      if (category == VoiceErrorCategory.canceled) _decisions.clearReentry();
     }
     setState(
       () => _hint = Hint(
@@ -2562,9 +2299,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _cancelInFlightVoice('输入页已关闭');
     if (_continuousActive || _commandMode) {
       _continuousSession.stop();
-      _decisionSession.clear();
-      _reentry.clear();
-      _rerecordPlan = null;
+      _decisions.clear();
       unawaited(
         (_commandMode
                 ? widget.voiceActivation?.stop()
@@ -2607,9 +2342,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       }
       // 以旧稿为基准的重输/重录上下文立即失效（§7.2「用户手改草稿」）：
       // 否则旧问题会一直卡住提交，而用户以为自己已经改好了。
-      if (_reentry.hasUnresolved) {
-        _reentry.clear();
-        _rerecordPlan = null;
+      if (_decisions.hasUnresolved) {
+        _decisions.clearReentry();
         _hint = const Hint('已手动修改草稿，未完成的那句语音已作废', HintKind.info);
       }
     }
@@ -2661,7 +2395,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     return _commandMode ||
         _continuousActive ||
         _decisionSession.hasPending ||
-        _reentry.hasUnresolved ||
+        _decisions.hasUnresolved ||
         _editSession.hasPending ||
         _editSession.retryInstruction != null ||
         voice?.phase == VoiceActivationPhase.recording ||
@@ -2687,7 +2421,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       // 改写失败的可重试要求也算「正在修改」：先重试或撤销，不能在旧稿上发送。
       _editSession.retryInstruction == null &&
       // 未完成的重输/澄清与候选共用同一门控：按钮、Enter、语音都不能跳过。
-      !_reentry.hasUnresolved &&
+      !_decisions.hasUnresolved &&
       // 有未解决语音候选时按钮/Enter 都不能绕过领域资格（V2 不自动发送）。
       _decisionSession.sendAllowed;
 
@@ -3526,7 +3260,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (!continuousStatusVisible) {
       if (_continuousSession.isProcessing) return '上一句还在处理，稍后再发';
       if (_decideBusy) return '正在听懂这句话…';
-      if (_reentry.hasUnresolved) return _reentryNotice;
+      if (_decisions.hasUnresolved) return _reentryNotice;
       if (!_decisionSession.sendAllowed) {
         return '有 ${_decisionSession.pendingCount} 条语音候选待处理';
       }
@@ -3543,35 +3277,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 跳过没听清的那一句：只清掉这道门控，草稿不变，继续听下一句。
   /// 跳过没听清的那一句：只清掉这道门控，草稿不变，继续听下一句。
   void _skipUnresolvedUtterance() {
-    if (!_reentry.hasUnresolved) return;
+    if (!_decisions.hasUnresolved) return;
     _logHandsFree('跳过没听清的一句');
-    _reentry.skip();
+    _decisions.skip();
     setState(() => _hint = const Hint('已跳过没听清的那句，草稿未变；可以重新说一次', HintKind.info));
-  }
-
-  /// 免手模式状态行：优先说明当前采集相位，其次才回落到提示。
-  /// 记录一次「需要重说」，并给免手用户一个可辨的非视觉提示。
-  ///
-  /// 包装 [VoiceReentrySession.begin]：所有进入重输的路径都必须经过这里，
-  /// 否则新的失败类型会静默进入「发送被禁用但没有任何提示」的状态。
-  void _beginReentry({
-    required String utteranceId,
-    required int baseRevision,
-    required String originalText,
-    required VoiceReentryReason reason,
-    VoiceIntent? intent,
-    String? failure,
-  }) {
-    _reentry.begin(
-      utteranceId: utteranceId,
-      baseRevision: baseRevision,
-      originalText: originalText,
-      reason: reason,
-      intent: intent,
-      failure: failure,
-    );
-    _logHandsFree('进入重输', {'reason': reason.name});
-    _handsFreeCue(_HandsFreeCue.needsRepeat);
   }
 
   /// 免手页的非视觉提示：不同事件给不同的触觉强度与系统提示音。

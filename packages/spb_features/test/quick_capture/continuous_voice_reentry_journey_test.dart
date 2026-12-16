@@ -398,6 +398,22 @@ void main() {
     }
   }
 
+  testWidgets('点跳过后下一句正常追加，不再替换上一句', (tester) async {
+    createVoice();
+    await tester.binding.setSurfaceSize(const Size(1000, 1800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(build(handsFree: true));
+    await startContinuous(tester);
+    await speak(tester, '保留草稿');
+    transport.decisions.add(const _DecisionScript(VoiceIntent.rerecord));
+    await speak(tester, '重说上一句');
+    await tester.tap(find.byKey(const ValueKey('hands-free-skip-utterance')));
+    await tester.pump();
+    await speak(tester, '继续补充');
+    expect(draftText(tester), '保留草稿\n继续补充');
+    expect(transport.decisionRequests, hasLength(3));
+  });
+
   testWidgets('免手页的本地跳过消解待重说句子，草稿保留且不再上传', (tester) async {
     var skip = false;
     createVoice(recognize: (_) async => skip ? LocalVoiceCommand.skip : null);

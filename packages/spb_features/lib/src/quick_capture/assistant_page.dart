@@ -367,7 +367,9 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         _editSession.retryInstruction != null;
     final showHint =
         hint != null &&
-        (gate == null || hint.kind != HintKind.info || _reentry.hasUnresolved);
+        (gate == null ||
+            hint.kind != HintKind.info ||
+            _decisions.hasUnresolved);
     final children = <Widget>[
       if (_dragging)
         Text(
@@ -421,7 +423,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
             ),
           ],
         ),
-      if (_reentry.hasUnresolved)
+      if (_decisions.hasUnresolved)
         TextButton(
           key: const ValueKey('hands-free-skip-utterance'),
           onPressed: _busy || _fillBusy ? null : _skipUnresolvedUtterance,
