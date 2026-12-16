@@ -81,7 +81,7 @@
 | K1 | 桌面侧边栏 `Offstage` 常驻（`_sidebarEverShown` 惰性守卫） | ~130KB 固定 + 已加载交付物清单（5666 文件约 2.6MB） | 换「再展开零延迟、零请求、滚动位置保留」；`RenderOffstage` 实测收起时释放 0 elements | AGENTS.md §6.46（`apps/spb_desktop/lib/router.dart:745`、`:1835`） |
 | K2 | `scrollCacheExtent = viewport(1.5)`（+ `addRepaintBoundaries: false`，§6.51） | 同时挂载行数变多 | 换掉「帧内 Markdown 冷解析」（实测合计帧时 326.9→240.7ms）；§6.51 的整行绘制缓存移除是规避设备故障的局部规避，**待故障设备复核** | AGENTS.md §6.47 / §6.51（`conversation_page.dart` 的 `_buildTimeline`） |
 | K3 | `maxBufferEvents = 2000` / `_keepAliveWindow = 12` / `_bubbleCacheLimit = 200` | 时间线数据 + 解析缓存常驻 | 三者都经实测校准（归约 2000 条 1767µs；短回复不值得常驻），有测试钉住契约 | AGENTS.md §6.47 / §6.48 |
-| K4 | `GroupListPage._groups` 无条数上限（offset 分页累积，仅 refresh 清空；另有 `_seenIds` 同步无界） | 每条一个 group 对象 | 列表语义=用户 group 总数；清空会丢「已加载的分页」，需重拉 | AGENTS.md §6.10（`packages/spb_features/lib/src/chat/group_list_page.dart:223`、`:466`） |
+| K4 | `GroupListController._groups` 无条数上限（offset 分页累积，仅 refresh 清空；另有 `_seenIds` 同步无界） | 每条一个 group 对象 | 列表语义=用户 group 总数；清空会丢「已加载的分页」，需重拉 | AGENTS.md §6.10（`packages/spb_features/lib/src/chat/group_list_controller.dart`） |
 | K5 | `Agenda`/目标历史等面板 State（`IndexedStack` 已激活 tab 常驻挂载） | 数面板份的 State 与已加载数据 | 同 K1 的取向（切 tab 不销毁，issue #16），载体本身是设计 | AGENTS.md §6.46 |
 | K6 | 移动端深链/弹层等 `ValueNotifier` 生命周期 | 已在关闭时 dispose | 已核实无泄漏（A19），列出仅作对照 | A19 |
 

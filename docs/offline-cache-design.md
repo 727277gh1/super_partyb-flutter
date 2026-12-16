@@ -335,7 +335,7 @@ bool isCacheableEvent(ChatEvent event);
 的是变更前的旧列表（新建的消失、删掉的还在）。这比没有缓存更容易误导——用户会
 以为自己建的对话丢了 / 删的没删掉。
 
-**修法**：上述每一条路径在 `setState` 之后调用 `_saveCache()`（`_saveCache` 已是
+**修法**：`GroupListController` 在列表变更后调用 `_saveCache()`（`_saveCache` 已是
 整表替换语义，见 §3.3，故不需要新的失效策略，也不需要改 `GroupCacheStore` 契约）。
 
 **这不与 §4.2 矛盾**：§4.2 否掉的是「**用事件载荷本身**写缓存」（`GroupUpdate`
@@ -918,7 +918,7 @@ abstract interface class GroupCacheStore {
 ### 8.3 回落逻辑（**关键**）
 
 ```
-_loadMore():
+loadMore():
   try:
     page = await api.listGroups(...)
     cache?.save(userId, _groups + page)      ← 成功时覆盖
