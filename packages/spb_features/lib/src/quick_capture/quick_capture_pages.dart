@@ -1292,11 +1292,18 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     // 本方法在控制器的监听回调里同步执行；提交要读写输入框与附件，
     // 放到下一帧再原子认领，避免在通知回调中重入页面状态。
     final revision = session.revision;
-    final attachmentRevision = _attachments.revision;
+    final activity = _pageActivityEpoch;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
+          activity != _pageActivityEpoch ||
+          _fillMode ||
+          _hasUnknownAttempt ||
+          authorization.accountId !=
+              (widget.submissionAccountId?.call() ?? '') ||
+          authorization.sessionId != _voiceSessionId ||
+          authorization.recoveryEpoch != _decisions.epoch ||
           session.revision != revision ||
-          _attachments.revision != attachmentRevision) {
+          _attachments.revision != authorization.attachmentVersion) {
         return;
       }
       unawaited(_claimAndSubmit(automatic: true));
@@ -1776,6 +1783,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     accountId: widget.submissionAccountId?.call() ?? '',
     sessionId: _voiceSessionId,
     baseRevision: _continuousSession.revision,
+    attachmentVersion: _attachments.revision,
     draftText: _continuousSession.text,
     staged: _continuousSession.staged,
     voice: widget.voiceActivation,
@@ -1888,7 +1896,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _VoiceActionScope scope,
   ) async {
     // 发送和改写持有暂存句，必须由对应流程在授权或改写后消费转写。
-    if (result is VoiceSendRequested) return _applySend(result.utterance);
+    if (result is VoiceSendRequested) {
+      return _applySend(
+        result.utterance,
+        attachmentVersion: scope.attachmentVersion,
+      );
+    }
     if (result is VoiceEditRequested) {
       await _runDraftEdit(instruction: result.instruction);
       return;
@@ -1938,7 +1951,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   ///
   /// 确认句已暂存而从未进入正文；授权后在同一同步流程里释放暂存、消费控制器
   /// 结果、认领事务并提交。未授权时不追加、不发送，把本句留给重说/跳过。
-  Future<void> _applySend(VoiceStagedUtterance utterance) async {
+  Future<void> _applySend(
+    VoiceStagedUtterance utterance, {
+    int? attachmentVersion,
+  }) async {
     final session = _continuousSession;
     final voice = widget.voiceActivation;
     final settings = widget.voiceSendSettings;
@@ -1988,17 +2004,20 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       );
       return;
     }
-    if (!authorization.validFor(
-      VoiceSendContext(
-        accountId: widget.submissionAccountId?.call() ?? '',
-        sessionId: _voiceSessionId,
-        draftText: session.text.trim(),
-        revision: session.revision,
-        echoedRevision: session.revision,
-        attachmentVersion: _attachments.revision,
-        recoveryEpoch: _decisions.epoch,
-      ),
-    )) {
+    // 决策期间换过附件时仍消费本句，避免卡在复核相位，但必须重新确认。
+    if ((attachmentVersion != null &&
+            attachmentVersion != _attachments.revision) ||
+        !authorization.validFor(
+          VoiceSendContext(
+            accountId: widget.submissionAccountId?.call() ?? '',
+            sessionId: _voiceSessionId,
+            draftText: session.text.trim(),
+            revision: session.revision,
+            echoedRevision: session.revision,
+            attachmentVersion: _attachments.revision,
+            recoveryEpoch: _decisions.epoch,
+          ),
+        )) {
       // 释放暂存会短暂进出相位；若这期间版本/轮次已变，旧授权就作废。
       setState(() => _hint = const Hint('草稿已变化，确认未生效；请重新说一次', HintKind.warn));
       return;
@@ -3385,6 +3404,7 @@ class _VoiceActionScope {
     required this.accountId,
     required this.sessionId,
     required this.baseRevision,
+    required this.attachmentVersion,
     required this.draftText,
     required this.staged,
     required this.voice,
@@ -3396,6 +3416,7 @@ class _VoiceActionScope {
   final String accountId;
   final String sessionId;
   final int baseRevision;
+  final int attachmentVersion;
   final String draftText;
   final VoiceStagedUtterance? staged;
   final VoiceActivationController? voice;

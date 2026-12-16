@@ -173,6 +173,7 @@ void main() {
     bool withDecide = true,
     String initialText = '明天下午三点开会',
     String Function()? account,
+    List<DroppedFile> initialFiles = const [],
   }) => MaterialApp(
     home: OverlayQuickCapturePage(
       submit: submit.call,
@@ -186,6 +187,7 @@ void main() {
       voiceSendSettings: settings,
       voiceprintEvidence: voiceprint,
       initialText: initialText,
+      initialFiles: initialFiles,
     ),
   );
 
@@ -293,6 +295,36 @@ void main() {
     await deliverUtterance(tester, '发送');
     expect(submit.calls, ['明天下午三点开会']);
     expect(submit.attempts.single!.accountId, 'user-b');
+    await stopVoice(tester);
+  });
+
+  testWidgets('决策等待中移除附件，旧确认不发送，下一次确认可提交现稿', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        settings: const VoiceSendSettings(enabled: true),
+        initialFiles: [
+          DroppedFile.fromBytes(name: 'note.txt', bytes: [1]),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await startContinuous(tester);
+    final held = decide.hold = Completer<VoiceDecisionResponse>();
+    await deliverUtterance(tester, '确认发送');
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pump();
+    expect(find.text('note.txt'), findsNothing);
+    held.complete(decide.response(decide.requests.single));
+    await _pumpPending(tester);
+    expect(submit.calls, isEmpty);
+    expect(voice.transcript, isNull);
+    expect(draftText(tester), '明天下午三点开会');
+    expect(submitEnabled(tester), isTrue);
+    decide.hold = null;
+    await deliverUtterance(tester, '确认发送');
+    expect(submit.calls, ['明天下午三点开会']);
+    expect(submit.attempts.single!.attachments, isEmpty);
     await stopVoice(tester);
   });
 
@@ -435,6 +467,41 @@ void main() {
     expect(store.attemptFor('user-a')!.requestId, pending.requestId);
     await stopVoice(tester);
   });
+
+  for (final switchAccount in [false, true]) {
+    testWidgets('直接听写在下一帧认领发送，切换账号=$switchAccount', (tester) async {
+      createVoice();
+      var account = 'user-a';
+      await tester.pumpWidget(
+        build(
+          withDecide: false,
+          settings: const VoiceSendSettings(enabled: true),
+          account: () => account,
+        ),
+      );
+      await startContinuous(tester);
+      voice
+        ..phase = VoiceActivationPhase.transcribing
+        ..notifyListeners();
+      await tester.pump();
+      _deliverTranscript(voice, '确认发送');
+      await tester.pump();
+      expect(voice.transcript, isNull);
+      expect(draftText(tester), '明天下午三点开会');
+      expect(store.attemptFor('user-a'), isNull);
+      if (switchAccount) account = 'user-b';
+      await _pumpPending(tester);
+      if (switchAccount) {
+        expect(submit.calls, isEmpty);
+        expect(store.attemptFor('user-b'), isNull);
+        expect(draftText(tester), '明天下午三点开会');
+      } else {
+        expect(submit.calls, ['明天下午三点开会']);
+        expect(submit.attempts.single!.accountId, 'user-a');
+      }
+      await stopVoice(tester);
+    });
+  }
 
   testWidgets('未启用时严格确认按 V1 听写写正文（确认句只在授权时才不进正文）', (tester) async {
     createVoice();

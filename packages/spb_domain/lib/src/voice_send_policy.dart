@@ -261,6 +261,8 @@ class VoiceSendAuthorization {
     required this.allowed,
     this.rejection,
     this.match,
+    this.accountId,
+    this.attachmentVersion,
     this.sessionId,
     this.draftText,
     this.revision,
@@ -272,6 +274,8 @@ class VoiceSendAuthorization {
   final StrictVoiceSendMatch? match;
 
   /// 授权绑定的上下文（仅允许时填写）；认领前用它复核，防旧授权被重用。
+  final String? accountId;
+  final int? attachmentVersion;
   final String? sessionId;
   final String? draftText;
   final int? revision;
@@ -279,11 +283,11 @@ class VoiceSendAuthorization {
 
   /// 授权是否仍对当前上下文有效。
   ///
-  /// 授权是一次性的：只要会话、正文、草稿版本或重输轮次有任何一项变化（
-  /// 用户改稿、撤销、跳过、重说、开头新会话），旧授权就必须失效——即使
-  /// 界面在异步间隙里又拿它去认领，也不能发出与确认时不同的内容。
+  /// 账号、会话、正文、附件或重输轮次变化后，旧确认不能用于新的提交。
   bool validFor(VoiceSendContext context) =>
       allowed &&
+      context.accountId == accountId &&
+      context.attachmentVersion == attachmentVersion &&
       context.sessionId == sessionId &&
       context.draftText == draftText &&
       context.revision == revision &&
@@ -380,6 +384,8 @@ VoiceSendAuthorization authorizeVoiceSend({
   return VoiceSendAuthorization(
     allowed: true,
     match: match,
+    accountId: context.accountId,
+    attachmentVersion: context.attachmentVersion,
     sessionId: context.sessionId,
     draftText: context.draftText,
     revision: context.revision,

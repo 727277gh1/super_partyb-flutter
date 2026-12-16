@@ -13,13 +13,15 @@ VoiceSendContext _context({
   bool unknownAttempt = false,
   int epoch = 0,
   String session = 's1',
+  String account = 'user-a',
+  int attachmentVersion = 0,
 }) => VoiceSendContext(
-  accountId: 'user-a',
+  accountId: account,
   sessionId: session,
   draftText: draft,
   revision: revision,
   echoedRevision: echoed,
-  attachmentVersion: 0,
+  attachmentVersion: attachmentVersion,
   foreground: foreground,
   processing: processing,
   hasPendingCandidate: pending,
@@ -330,6 +332,20 @@ void main() {
         reason: '正文变化后旧确认不能复用',
       );
       expect(auth.validFor(_context(session: 's2')), isFalse);
+    });
+
+    test('确认后切账号或更换附件必须重新授权', () {
+      final auth = authorizeVoiceSend(
+        settings: _enabled,
+        context: _context(attachmentVersion: 2),
+        rawTranscript: '确认发送',
+      );
+      expect(auth.validFor(_context(attachmentVersion: 2)), isTrue);
+      expect(auth.validFor(_context(attachmentVersion: 3)), isFalse);
+      expect(
+        auth.validFor(_context(account: 'user-b', attachmentVersion: 2)),
+        isFalse,
+      );
     });
 
     test('授权记录所绑定的正文与版本', () {
