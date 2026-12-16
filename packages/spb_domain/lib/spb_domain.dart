@@ -158,6 +158,7 @@ export 'src/tool_call_batch.dart';
 export 'src/continuous_voice_session.dart';
 export 'src/voice_decision.dart';
 export 'src/voice_draft_edit.dart';
+export 'src/voice_draft_edit_controller.dart';
 export 'src/voice_reentry.dart';
 export 'src/tts_audio_path.dart';
 export 'src/wake_word.dart';

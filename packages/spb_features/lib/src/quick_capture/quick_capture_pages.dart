@@ -16,6 +16,7 @@ import '../chat/agent_media_preview.dart';
 import '../settings/voice_activation_card.dart';
 import 'assistant_view.dart';
 import 'voice_command.dart';
+import 'voice_draft_edit_panel.dart';
 
 part 'overlay_quick_capture_page.dart';
 part 'assistant_page.dart';
@@ -411,8 +412,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 绝不用旧快照覆盖用户后来的编辑。
   VoiceRerecordPlan? _rerecordPlan;
 
-  bool _editBusy = false;
-  int _editSeq = 0;
+  late VoiceDraftEditController _draftEditor;
+
+  bool get _editBusy => _draftEditor.isBusy;
 
   /// 免手页自动播报：偏好、等待器与已取到的语音分段。
   /// 免手页自动播报：偏好、等待器与已取到的语音分段。
@@ -767,7 +769,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
   /// 在途决策/改写的取消信号；null 表示没有在途请求。
   CancelSignal? _decideSignal;
-  CancelSignal? _editSignal;
   int _voiceActionEpoch = 0;
 
   /// 本页当前绑定的账号（首次事件时初始化）；变化即视为切账号/换会话。
@@ -835,6 +836,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       voice: _continuousSession,
       decisions: _decisionSession,
     );
+    _draftEditor = VoiceDraftEditController(_editSession);
     _reentry = VoiceReentrySession();
     _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     if (widget.initialError != null) {
@@ -1906,13 +1908,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _cancelInFlightVoice(String reason) {
     _voiceActionEpoch++;
     _decideBusy = false;
-    _editBusy = false;
     final decide = _decideSignal;
     _decideSignal = null;
     if (decide != null && !decide.isCancelled) decide.cancel(reason);
-    final edit = _editSignal;
-    _editSignal = null;
-    if (edit != null && !edit.isCancelled) edit.cancel(reason);
+    _draftEditor.cancel(reason);
   }
 
   _VoiceActionScope _captureVoiceAction() => _VoiceActionScope(
@@ -1927,16 +1926,13 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     transcript: widget.voiceActivation?.transcript,
   );
 
-  bool _voiceActionCurrent(
-    _VoiceActionScope scope,
-    CancelSignal signal, {
-    bool editing = false,
-  }) {
-    if (!mounted ||
-        !_pageActive ||
-        signal.isCancelled ||
-        scope.epoch != _voiceActionEpoch ||
-        !identical(editing ? _editSignal : _decideSignal, signal)) {
+  bool _voiceActionCurrent(_VoiceActionScope scope, CancelSignal signal) =>
+      !signal.isCancelled &&
+      identical(_decideSignal, signal) &&
+      _voiceScopeCurrent(scope);
+
+  bool _voiceScopeCurrent(_VoiceActionScope scope) {
+    if (!mounted || !_pageActive || scope.epoch != _voiceActionEpoch) {
       return false;
     }
     // 账号 getter 可能先于 widget 重建发生变化，返回时也必须核对。
@@ -2451,38 +2447,33 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     final edit = widget.voiceEdit;
     if (edit == null || _syncAccountScope()) return false;
     final scope = _captureVoiceAction();
-    final data = _editSession.begin(
+    final cancellable = widget.voiceEditCancellable;
+    final pending = _draftEditor.run(
       sessionId: _voiceSessionId,
-      utteranceId: 'e${++_editSeq}',
       instruction: instruction,
+      edit: (request, signal) =>
+          cancellable != null ? cancellable(request, signal) : edit(request),
+      isCurrent: () => _voiceScopeCurrent(scope),
     );
-    if (data == null) {
-      _consumeEditTranscript(scope);
-      setState(() => _hint = const Hint('改写要求为空或过长，未发起改写', HintKind.warn));
-      return false;
-    }
-    setState(() => _editBusy = true);
-    final signal = CancelSignal();
-    _editSignal = signal;
+    setState(() {});
+    final result = await pending;
     try {
-      final request = VoiceDraftEditRequest(
-        sessionId: data.sessionId,
-        utteranceId: data.utteranceId,
-        baseRevision: data.baseRevision,
-        originalText: data.originalText,
-        instruction: data.instruction,
-      );
-      final cancellable = widget.voiceEditCancellable;
-      final response = cancellable != null
-          ? await cancellable(request, signal)
-          : await edit(request);
-      if (!_voiceActionCurrent(scope, signal, editing: true)) return false;
-      if (response.sessionId != request.sessionId ||
-          response.utteranceId != request.utteranceId ||
-          response.baseRevision != request.baseRevision) {
-        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      if (!_draftEditor.isCurrent(result) || !_voiceScopeCurrent(scope)) {
+        return false;
       }
-      final outcome = _editSession.apply(response);
+      if (result is VoiceDraftEditRejected) {
+        _consumeEditTranscript(scope);
+        setState(() => _hint = const Hint('改写要求为空或过长，未发起改写', HintKind.warn));
+        return false;
+      }
+      if (result is VoiceDraftEditDiscarded) return false;
+      if (result is VoiceDraftEditFailed) {
+        _recordEditFailure(result, scope, instruction);
+        return false;
+      }
+      final outcome = _editSession.apply(
+        (result as VoiceDraftEditCompleted).response,
+      );
       _consumeEditTranscript(scope);
       if (outcome == VoiceEditOutcome.applied) {
         _reentry.accept();
@@ -2494,39 +2485,42 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       _reentry.clear();
       setState(() => _hint = const Hint('改写结果已过期，草稿未变；可重试', HintKind.warn));
       return false;
-    } on Object catch (error) {
-      if (!_voiceActionCurrent(scope, signal, editing: true)) return false;
-      _consumeEditTranscript(scope);
-      final category = error is VoiceApiException ? error.category : null;
-      final failure = category?.name ?? 'unknown';
-      _editSession.fail(failure);
-      if (_respellHelps(category)) {
-        // 修改要求仍未执行：保留为可重输/可跳过的上下文，避免旧稿被静默发送。
-        _beginReentry(
-          utteranceId: data.utteranceId,
-          baseRevision: data.baseRevision,
-          originalText: instruction,
-          reason: VoiceReentryReason.serviceFailure,
-          failure: failure,
-        );
-      } else {
-        // 重试也没用（未配置/鉴权/取消）：撤掉待重试要求，别把用户卡在旧稿上。
-        _editSession.invalidate(_failureMessage(category!));
-        if (category == VoiceErrorCategory.canceled) _reentry.clear();
-      }
-      setState(
-        () => _hint = Hint(
-          category == null ? '改写失败，草稿已保留，可重试' : _failureMessage(category),
-          HintKind.warn,
-        ),
-      );
-      return false;
     } finally {
-      if (mounted && identical(_editSignal, signal)) {
-        _editSignal = null;
-        setState(() => _editBusy = false);
-      }
+      // 消费转写期间仍保持 busy；旧结果不能释放新请求的所有权。
+      if (_draftEditor.finish(result) && mounted) setState(() {});
     }
+  }
+
+  void _recordEditFailure(
+    VoiceDraftEditFailed result,
+    _VoiceActionScope scope,
+    String instruction,
+  ) {
+    _consumeEditTranscript(scope);
+    final error = result.error;
+    final category = error is VoiceApiException ? error.category : null;
+    final failure = category?.name ?? 'unknown';
+    _editSession.fail(failure);
+    if (_respellHelps(category)) {
+      // 修改要求仍未执行：保留为可重输/可跳过的上下文，避免旧稿被静默发送。
+      _beginReentry(
+        utteranceId: result.request.utteranceId,
+        baseRevision: result.request.baseRevision,
+        originalText: instruction,
+        reason: VoiceReentryReason.serviceFailure,
+        failure: failure,
+      );
+    } else {
+      // 重试也没用（未配置/鉴权/取消）：撤掉待重试要求，别把用户卡在旧稿上。
+      _editSession.invalidate(_failureMessage(category!));
+      if (category == VoiceErrorCategory.canceled) _reentry.clear();
+    }
+    setState(
+      () => _hint = Hint(
+        category == null ? '改写失败，草稿已保留，可重试' : _failureMessage(category),
+        HintKind.warn,
+      ),
+    );
   }
 
   void _undoEdit() {
@@ -2538,55 +2532,17 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     setState(() => _hint = const Hint('已撤销这次改写', HintKind.info));
   }
 
-  /// 改写结果面板：diff（辅助展示）、撤销与失败重试。
-  /// 改写结果面板：diff（辅助展示）、撤销与失败重试。
   Widget _buildEditPanel({bool summarize = false}) {
-    final changes = _editSession.lastChanges;
     final retry = _editSession.retryInstruction;
-    if (changes.isEmpty && retry == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: SpbSpacing.xs),
-      child: Column(
-        key: const ValueKey('overlay-voice-edit-diff'),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (changes.isNotEmpty)
-            if (summarize && changes.length > 1)
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text('已改写 ${changes.length} 处'),
-                children: [
-                  for (final change in changes)
-                    Text('${change.from} → ${change.to}'),
-                ],
-              )
-            else
-              Text(
-                '改写差异：${changes.map((c) => '${c.from} → ${c.to}').join('；')}',
-              ),
-          if (_editSession.lastWarnings.isNotEmpty)
-            Text('提示：${_editSession.lastWarnings.join('；')}'),
-          Wrap(
-            spacing: SpbSpacing.xs,
-            children: [
-              if (changes.isNotEmpty)
-                TextButton(
-                  key: const ValueKey('overlay-voice-edit-undo'),
-                  onPressed: _undoEdit,
-                  child: const Text('撤销改写'),
-                ),
-              if (retry != null)
-                TextButton(
-                  key: const ValueKey('overlay-voice-edit-retry'),
-                  onPressed: _editBusy
-                      ? null
-                      : () => unawaited(_runDraftEdit(instruction: retry)),
-                  child: const Text('重试改写'),
-                ),
-            ],
-          ),
-        ],
-      ),
+    return VoiceDraftEditPanel(
+      changes: _editSession.lastChanges,
+      warnings: _editSession.lastWarnings,
+      summarize: summarize,
+      onUndo: _undoEdit,
+      onRetry: retry == null
+          ? null
+          : () => unawaited(_runDraftEdit(instruction: retry)),
+      retryEnabled: !_editBusy,
     );
   }
 
