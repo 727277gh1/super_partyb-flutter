@@ -147,6 +147,8 @@ class _Layout {
     double scale = 1,
     double keyboard = 0,
     bool fit = false,
+    String? initialText,
+    List<DroppedFile> initialFiles = const [],
   }) async {
     tester.view.devicePixelRatio = 1;
     await tester.binding.setSurfaceSize(size);
@@ -160,7 +162,9 @@ class _Layout {
         ),
         home: AssistantPage(
           autoStartVoice: true,
-          initialText: List.filled(24, '大字草稿：需要保留并手动编辑的内容。').join('\n'),
+          initialText:
+              initialText ?? List.filled(24, '大字草稿：需要保留并手动编辑的内容。').join('\n'),
+          initialFiles: initialFiles,
           voiceActivation: voice,
           dragDrop: _Drop(),
           onContentHeight: fit ? (_) {} : null,
@@ -588,4 +592,41 @@ void main() {
     expect(f.closed, 1);
     await f.close();
   });
+
+  for (final scenario in [
+    (size: const Size(360, 640), scale: 3.0, keyboard: 0.0),
+    (size: const Size(640, 360), scale: 2.0, keyboard: 120.0),
+  ]) {
+    testWidgets('$scenario 附件在固定输入区可见可移除且不溢出', (tester) async {
+      final f = _Layout(tester);
+      await f.mount(
+        scenario.size,
+        scale: scenario.scale,
+        keyboard: scenario.keyboard,
+        initialText: '带附件的草稿',
+        initialFiles: [
+          DroppedFile.fromBytes(name: 'report.pdf', bytes: const [1, 2, 3]),
+          DroppedFile.fromBytes(name: 'photo.png', bytes: const [4, 5]),
+        ],
+      );
+      expect(
+        find.byKey(const ValueKey('hands-free-attachments')),
+        findsOneWidget,
+      );
+      expect(find.text('report.pdf'), findsOneWidget);
+      expect(find.text('photo.png'), findsOneWidget);
+
+      final close = find.descendant(
+        of: find.byKey(const ValueKey('overlay-attachment-0')),
+        matching: find.byIcon(Icons.close),
+      );
+      await tester.ensureVisible(close);
+      await f.pump();
+      await tester.tap(close);
+      await f.pump();
+      expect(find.text('report.pdf'), findsNothing);
+      expect(find.text('photo.png'), findsOneWidget);
+      await f.close();
+    });
+  }
 }

@@ -114,6 +114,12 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     final lines = fit ? 8 : (height / (130 * scale)).floor().clamp(1, 5);
     final header = _header(compact: compact);
     final composer = _composer(lines, compact: compact);
+    final attachments = _attachments.isEmpty
+        ? null
+        : KeyedSubtree(
+            key: const ValueKey('hands-free-attachments'),
+            child: _buildAttachmentList(Theme.of(context).colorScheme),
+          );
     final column = Column(
       mainAxisSize: fit ? MainAxisSize.min : MainAxisSize.max,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -129,6 +135,15 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
             ConstrainedBox(
               constraints: BoxConstraints(maxHeight: short ? 54 : height * .25),
               child: SingleChildScrollView(primary: false, child: feedback),
+            ),
+        // 附件属于「下一句」：跟随固定输入区，不随对话滚走（§6.125 §11.32）。
+        if (attachments != null)
+          if (fit)
+            attachments
+          else
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: short ? 54 : height * .2),
+              child: SingleChildScrollView(primary: false, child: attachments),
             ),
         composer,
       ],
@@ -238,6 +253,9 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
   Widget _composer(int lines, {required bool compact}) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    // 桌面端有物理键盘：进入助手页就聚焦输入框（可直接打字 + Enter 提交）。
+    // 移动端自动开麦时不抢焦点，否则软键盘会盖住语音界面（§6.125 §11.32）。
+    final desktop = SpbTheme.isDesktopTheme(theme);
     return Padding(
       padding: EdgeInsets.only(top: compact ? SpbSpacing.xs : SpbSpacing.md),
       child: Row(
@@ -245,33 +263,50 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           Expanded(
-            child: TextField(
-              key: const ValueKey('overlay-input'),
-              controller: _controller,
-              focusNode: _focusNode,
-              autofocus: widget.autofocus && !widget.autoStartVoice,
-              enabled: !_busy && !_fillBusy,
-              minLines: 1,
-              maxLines: lines,
-              keyboardType: TextInputType.multiline,
-              style: theme.textTheme.headlineSmall?.copyWith(height: 1.35),
-              decoration: InputDecoration(
-                hintText: '输入消息…',
-                hintMaxLines: 1,
-                isDense: true,
-                filled: true,
-                fillColor: scheme.surfaceContainerLow,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: SpbSpacing.md,
-                  vertical: SpbSpacing.sm,
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: SpbRadius.inputAll,
-                  borderSide: BorderSide(color: scheme.outlineVariant),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: SpbRadius.inputAll,
-                  borderSide: BorderSide(color: scheme.primary, width: 2),
+            child: Focus(
+              onKeyEvent: _onKey,
+              child: TextField(
+                key: const ValueKey('overlay-input'),
+                controller: _controller,
+                focusNode: _focusNode,
+                autofocus:
+                    widget.autofocus && (!widget.autoStartVoice || desktop),
+                enabled: !_busy && !_fillBusy,
+                minLines: 1,
+                maxLines: lines,
+                keyboardType: TextInputType.multiline,
+                style: theme.textTheme.headlineSmall?.copyWith(height: 1.35),
+                decoration: InputDecoration(
+                  hintText: widget.dragDrop.isSupported
+                      ? '输入消息…（可拖入文件）'
+                      : '输入消息…',
+                  hintMaxLines: 1,
+                  isDense: true,
+                  filled: true,
+                  fillColor: scheme.surfaceContainerLow,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: SpbSpacing.md,
+                    vertical: SpbSpacing.sm,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: SpbRadius.inputAll,
+                    borderSide: BorderSide(color: scheme.outlineVariant),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: SpbRadius.inputAll,
+                    borderSide: BorderSide(color: scheme.primary, width: 2),
+                  ),
+                  suffixIcon: IconButton(
+                    key: const ValueKey('overlay-attach'),
+                    tooltip: widget.dragDrop.isSupported
+                        ? '添加文件（也可直接拖入）'
+                        : '添加文件',
+                    onPressed:
+                        _fillMode || _loadingInitialFiles || _busy || _fillBusy
+                        ? null
+                        : _pickFiles,
+                    icon: const Icon(Icons.attach_file),
+                  ),
                 ),
               ),
             ),
@@ -313,6 +348,13 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         hint != null &&
         (gate == null || hint.kind != HintKind.info || _reentry.hasUnresolved);
     final children = <Widget>[
+      if (_dragging)
+        Text(
+          '松开即可添加文件',
+          key: const ValueKey('hands-free-dragging'),
+          style: Theme.of(context).textTheme.titleMedium
+              ?.copyWith(color: Theme.of(context).colorScheme.primary),
+        ),
       if (waiting)
         _TranscriptionWait(
           key: ObjectKey(pending),

@@ -731,8 +731,9 @@ void main() {
       findsOneWidget,
     );
     expect(find.byKey(const ValueKey('overlay-submit')), findsOneWidget);
-    // 常规悬浮窗的附件与键盘提示不进入免手布局。
-    expect(find.byKey(const ValueKey('overlay-attach')), findsNothing);
+    // 常规悬浮窗的语音命令入口不进入助手布局；附件入口与悬浮窗共用
+    // （§6.125 §11.32：助手页也能发文件，且附件可见可移除）。
+    expect(find.byKey(const ValueKey('overlay-attach')), findsOneWidget);
     expect(find.byKey(const ValueKey('overlay-voice-command')), findsNothing);
     expect(voice.continuousMode, isTrue, reason: '进入免手页应自动开始连续听写');
     expect(draftText(tester), '明天下午三点开会');

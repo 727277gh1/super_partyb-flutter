@@ -2855,6 +2855,54 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       !_attachmentsExpanded &&
       !_hasOversizedAttachment;
 
+  /// 附件 chip 列表（名称 + 大小 + 移除），悬浮窗与助手页共用。
+  ///
+  /// 超限/不可读的附件由 [_attachmentsCollapsed] 强制展开，保证「为什么发不
+  /// 出去」的附件与移除入口同时可见（§6.125 §11.32）。
+  Widget _buildAttachmentList(ColorScheme scheme) {
+    final collapsed = _attachmentsCollapsed;
+    final visible = collapsed
+        ? kOverlayMaxVisibleAttachments
+        : _attachments.length;
+    final hidden = _attachments.length - visible;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
+      child: Wrap(
+        spacing: SpbSpacing.sm,
+        runSpacing: SpbSpacing.xs,
+        children: [
+          // 索引必须用**真实**下标（折叠时也是）：移除靠 removeAt(i)。
+          for (var i = 0; i < visible; i++)
+            _AttachmentChip(
+              key: ValueKey('overlay-attachment-$i'),
+              name: _attachments[i].displayName,
+              size: _attachments[i].displaySize,
+              invalid: _attachments[i].tooLarge || _attachments[i].size < 0,
+              onRemove: _busy
+                  ? null
+                  : () => setState(() => _attachments.removeAt(i)),
+            ),
+          if (hidden > 0)
+            _AttachmentOverflowChip(
+              key: const ValueKey('overlay-attachment-more'),
+              label: '+$hidden',
+              tooltip: '展开其余 $hidden 个附件',
+              icon: Icons.expand_more,
+              onPressed: () => setState(() => _attachmentsExpanded = true),
+            )
+          else if (_attachments.length > kOverlayMaxVisibleAttachments)
+            _AttachmentOverflowChip(
+              key: const ValueKey('overlay-attachment-more'),
+              label: '收起',
+              tooltip: '收起附件列表',
+              icon: Icons.expand_less,
+              onPressed: () => setState(() => _attachmentsExpanded = false),
+            ),
+        ],
+      ),
+    );
+  }
+
   /// 入口（按钮/Enter）的受控提交：先统一过门控，再认领事务。
   /// 入口（按钮/Enter）的受控提交：先统一过门控，再认领事务。
   Future<void> _handleSubmit({bool automatic = false}) async {
@@ -3518,7 +3566,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       _hint = null;
     });
     // 加入附件后保持焦点：用户下一步多半是打字。
-    _focusNode.requestFocus();
+    // 移动端自动开麦的助手页不抢焦点，否则软键盘会盖住语音界面（§6.125 §11.32）。
+    if (!handsFree ||
+        !widget.autoStartVoice ||
+        SpbTheme.isDesktopTheme(Theme.of(context))) {
+      _focusNode.requestFocus();
+    }
   }
 
   Future<void> _pickFiles() async {

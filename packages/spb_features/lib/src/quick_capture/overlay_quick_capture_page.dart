@@ -380,50 +380,6 @@ class _OverlayQuickCapturePageState
     );
   }
 
-  Widget _buildAttachmentList(ColorScheme scheme) {
-    final collapsed = _attachmentsCollapsed;
-    final visible = collapsed
-        ? kOverlayMaxVisibleAttachments
-        : _attachments.length;
-    final hidden = _attachments.length - visible;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
-      child: Wrap(
-        spacing: SpbSpacing.sm,
-        runSpacing: SpbSpacing.xs,
-        children: [
-          // 索引必须用**真实**下标（折叠时也是）：移除靠 removeAt(i)。
-          for (var i = 0; i < visible; i++)
-            _AttachmentChip(
-              key: ValueKey('overlay-attachment-$i'),
-              name: _attachments[i].displayName,
-              size: _attachments[i].displaySize,
-              invalid: _attachments[i].tooLarge || _attachments[i].size < 0,
-              onRemove: _busy
-                  ? null
-                  : () => setState(() => _attachments.removeAt(i)),
-            ),
-          if (hidden > 0)
-            _AttachmentOverflowChip(
-              key: const ValueKey('overlay-attachment-more'),
-              label: '+$hidden',
-              tooltip: '展开其余 $hidden 个附件',
-              icon: Icons.expand_more,
-              onPressed: () => setState(() => _attachmentsExpanded = true),
-            )
-          else if (_attachments.length > kOverlayMaxVisibleAttachments)
-            _AttachmentOverflowChip(
-              key: const ValueKey('overlay-attachment-more'),
-              label: '收起',
-              tooltip: '收起附件列表',
-              icon: Icons.expand_less,
-              onPressed: () => setState(() => _attachmentsExpanded = false),
-            ),
-        ],
-      ),
-    );
-  }
-
   /// 普通页的提示行：独占一行，不再和「取消/发送」抢同一个 `Row`。
   ///
   /// ## 为什么提示需要更大的字号与展开入口
@@ -682,12 +638,14 @@ class _AttachmentChip extends StatelessWidget {
             color: color,
           ),
           const SizedBox(width: SpbSpacing.xs),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 180),
-            child: Text(
-              name,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodySmall,
+          Flexible(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 180),
+              child: Text(
+                name,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           ),
           const SizedBox(width: SpbSpacing.xs),

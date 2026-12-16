@@ -1,9 +1,11 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:io';
 
+import 'package:cross_file/cross_file.dart';
 import 'package:dio/dio.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:spb_api/spb_api.dart';
@@ -82,19 +84,30 @@ class _Player extends MediaPlayback {
 }
 
 class _Drop implements DragDropCapability {
+  _Drop({this.supported = false});
+  final bool supported;
+  void Function(List<DroppedFile> files)? captured;
+  void Function(bool hovering)? capturedHover;
+
   @override
-  bool get isSupported => false;
+  bool get isSupported => supported;
 
   @override
   Widget buildDropZone({
     required Widget child,
     required void Function(List<DroppedFile>) onFiles,
     void Function(bool)? onHoverChanged,
-  }) => child;
+  }) {
+    captured = onFiles;
+    capturedHover = onHoverChanged;
+    return child;
+  }
 }
 
 class _Submit {
   String? input;
+  final calls = <({String input, List<String> names})>[];
+
   Future<QuickCaptureEnqueueResult> call({
     required String input,
     required List<QuickCaptureAttachment> attachments,
@@ -103,6 +116,10 @@ class _Submit {
     bool Function()? canEnqueue,
   }) async {
     this.input = input;
+    calls.add((
+      input: input,
+      names: attachments.map((a) => a.filename).toList(),
+    ));
     return const QuickCaptureEnqueueResult(delivered: true);
   }
 }
@@ -210,15 +227,20 @@ void main() {
     List<AgentFileItem> narration = const [],
     Completer<QuickCaptureVoiceReplyResult>? hold,
     HandsFreeTurnsLoader? loadTurns,
+    DragDropCapability? dragDrop,
+    List<DroppedFile> initialFiles = const [],
+    TargetPlatform? platform,
   }) => MaterialApp(
+    theme: platform == null ? null : ThemeData(platform: platform),
     home: MediaQuery(
       data: const MediaQueryData(disableAnimations: true),
       child: AssistantPage(
         submit: submit.call,
-        dragDrop: _Drop(),
+        dragDrop: dragDrop ?? _Drop(),
         voiceActivation: voice,
         autoStartVoice: autoStartVoice,
         initialText: initialText,
+        initialFiles: initialFiles,
         submissionAccountId: () => 'u',
         submissionStore: SubmissionAttemptStore(
           // 每轮一个新幂等键：同一键会被事务表当成「已受理」，第二轮不会
@@ -653,5 +675,132 @@ void main() {
       ),
     );
     await pumpFrames(tester);
+  });
+
+  testWidgets('助手页附件可见可移除，并随消息一起提交', (tester) async {
+    createVoice();
+    final dragDrop = _Drop(supported: true);
+    await tester.pumpWidget(
+      build(result: knownResult, dragDrop: dragDrop, autoStartVoice: false),
+    );
+    await pumpFrames(tester);
+
+    dragDrop.captured!([
+      DroppedFile.fromBytes(name: 'report.pdf', bytes: const [1, 2, 3]),
+      DroppedFile.fromBytes(name: '图.png', bytes: const [4, 5]),
+    ]);
+    await pumpFrames(tester);
+
+    expect(find.text('report.pdf'), findsOneWidget);
+    expect(find.text('图.png'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-attachments')),
+      findsOneWidget,
+      reason: '附件属于下一句，要跟随固定输入区可见',
+    );
+
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('overlay-attachment-0')),
+        matching: find.byIcon(Icons.close),
+      ),
+    );
+    await pumpFrames(tester);
+    expect(find.text('report.pdf'), findsNothing);
+    expect(find.text('图.png'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const ValueKey('overlay-input')), '看看图');
+    await pumpFrames(tester);
+    await send(tester);
+
+    expect(submit.calls, hasLength(1));
+    expect(submit.calls.single.input, '看看图');
+    expect(submit.calls.single.names, ['图.png'], reason: '已移除的附件不能静默跟着提交');
+  });
+
+  testWidgets('超限附件在助手页可见且能移除，不再卡在无法移除的禁用态', (tester) async {
+    createVoice();
+    final dir = Directory.systemTemp.createTempSync('assistant-oversized');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final big = File('${dir.path}/big.bin')..createSync();
+    big
+        .openSync(mode: FileMode.write)
+        .truncateSync(kOverlayMaxAttachmentBytes + 1);
+    final dragDrop = _Drop(supported: true);
+    await tester.pumpWidget(
+      build(result: knownResult, dragDrop: dragDrop, autoStartVoice: false),
+    );
+    await pumpFrames(tester);
+    await tester.runAsync(() async {
+      dragDrop.captured!([DroppedFile.fromXFile(XFile(big.path))]);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await pumpFrames(tester);
+
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('overlay-submit')))
+          .onPressed,
+      isNull,
+      reason: '超限附件不能提交',
+    );
+    expect(
+      find.textContaining('先移除再发送'),
+      findsOneWidget,
+      reason: '禁用原因要指向可执行的移除动作',
+    );
+    expect(
+      find.byKey(const ValueKey('overlay-attachment-0')),
+      findsOneWidget,
+      reason: '超限附件必须强制展开，用户要看得见并移除它',
+    );
+
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('overlay-attachment-0')),
+        matching: find.byIcon(Icons.close),
+      ),
+    );
+    await pumpFrames(tester);
+    expect(find.byKey(const ValueKey('overlay-attachment-0')), findsNothing);
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('overlay-submit')))
+          .onPressed,
+      isNotNull,
+      reason: '移除超限附件后应恢复可发送',
+    );
+  });
+
+  testWidgets('桌面端进入助手页即聚焦输入框，Enter 提交且 Shift+Enter 不提交', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        result: knownResult,
+        autoStartVoice: true,
+        platform: TargetPlatform.linux,
+      ),
+    );
+    await pumpFrames(tester);
+
+    final input = find.byKey(const ValueKey('overlay-input'));
+    expect(
+      tester.widget<TextField>(input).focusNode!.hasFocus,
+      isTrue,
+      reason: '桌面端没有软键盘，进入助手页应可直接打字',
+    );
+
+    await tester.enterText(input, '桌面端输入');
+    await pumpFrames(tester);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await pumpFrames(tester);
+    expect(submit.calls, isEmpty, reason: 'Shift+Enter 是换行');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await pumpFrames(tester);
+    expect(submit.calls, hasLength(1));
+    expect(submit.calls.single.input, '桌面端输入');
   });
 }
