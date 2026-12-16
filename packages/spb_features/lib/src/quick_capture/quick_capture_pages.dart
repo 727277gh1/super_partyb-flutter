@@ -16,40 +16,17 @@ import '../chat/agent_media_preview.dart';
 import '../settings/voice_activation_card.dart';
 import 'assistant_view.dart';
 import 'capture_attachments.dart';
+import 'capture_submission.dart';
 import 'current_reply_session.dart';
 import 'voice_command.dart';
 import 'voice_draft_edit_panel.dart';
 
 export 'capture_attachments.dart'
     show kOverlayMaxAttachmentBytes, kOverlayMaxVisibleAttachments;
+export 'capture_submission.dart' show OverlaySubmit;
 
 part 'overlay_quick_capture_page.dart';
 part 'assistant_page.dart';
-
-/// 全局悬浮输入窗（overlay quick capture）的提交回调。
-///
-/// ## 为什么参数是「文本 + 附件」而不是一个 Request 对象
-///
-/// 本页的全部职责就是收集这两样东西。用对象会让「谁负责把 `DroppedFile`
-/// 读成字节」这个问题变得含糊——而那个决定有性能后果（大文件不能同步读）。
-/// 这里明确：**本页负责读取字节**（它有进度 UI 可以反馈），回调只收结果。
-///
-/// ## 为什么没有 groupId / agentId
-///
-/// 这是无归属入口，用类型把「调用方不指定归属」钉死：本端点的整个意义就是
-/// 「调用方不指定归属，由服务端分类链判定」。若回调签名里留一个 `groupId`
-/// 参数，将来总会有人图省事传上「上次落点」——那就绕过了分类链，把消息
-/// 塞进了一个未经判定的对话。
-///
-/// 服务端同样刻意不接受 `group_id`/`agent_id`/`user_id`（见
-/// `chat_quick_capture.go` 文件头的安全性说明），故这里在客户端也把口子关掉。
-typedef OverlaySubmit = Future<QuickCaptureEnqueueResult> Function({
-  required String input,
-  required List<QuickCaptureAttachment> attachments,
-  void Function(int done, int total)? onUploadProgress,
-  SubmissionAttempt? attempt,
-  bool Function()? canEnqueue,
-});
 
 /// 连续语音决策回调（真实端点 `POST /api/voice/decisions`）。
 ///
@@ -332,7 +309,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   final _attachments = CaptureAttachments();
   bool get _hasOversizedAttachment => _attachments.hasInvalid;
 
-  bool _busy = false;
+  final _submission = CaptureSubmission();
+  bool get _busy => _submission.busy;
+  (int, int)? get _uploadProgress => _submission.progress;
   bool _dragging = false;
 
   /// 一次性提示（提交结果）。null 表示无提示。
@@ -340,10 +319,6 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 用内联提示而非 SnackBar：本窗口很矮，SnackBar 会盖住输入框，且它带自动
   /// 消失计时（widget test 里需要 pumpAndSettle 等待，容易引入时序脆弱性）。
   Hint? _hint;
-
-  /// 上传进度（已完成数 / 总数）。null 表示当前不在上传阶段。
-  /// 上传进度（已完成数 / 总数）。null 表示当前不在上传阶段。
-  (int, int)? _uploadProgress;
 
   /// 是否处于**一次性**语音命令模式。
   ///
@@ -744,6 +719,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         lifecycle != AppLifecycleState.hidden &&
         lifecycle != AppLifecycleState.paused &&
         lifecycle != AppLifecycleState.detached;
+    _submission.addListener(_onSessionChanged);
     _attachments.addListener(_onSessionChanged);
     _currentReply.addListener(_onSessionChanged);
     _accountScope = widget.submissionAccountId?.call() ?? '';
@@ -2575,6 +2551,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   @override
   void dispose() {
+    _submission.dispose();
     _attachments.dispose();
     _currentReply.removeListener(_onSessionChanged);
     WidgetsBinding.instance.removeObserver(this);
@@ -2720,14 +2697,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     await _claimAndSubmit(automatic: automatic);
   }
 
-  /// 认领事务并把正文/附件交给提交用例。
-  ///
-  /// 调用方必须已经验证过资格（按钮/Enter 走 [_canSubmit]，语音走
-  /// `VoiceSendAuthorization`）；这里只负责「原子认领 → 冻结版本 → 停采集」，
-  /// 因此确认句与提交事务不会在两次 await 之间被另一句语音改掉。
+  /// 按钮与 Enter 已经通过 [_canSubmit]，语音入口已完成严格确认。
   Future<void> _claimAndSubmit({required bool automatic}) async {
     if (_busy || !_pageActive || _attachments.loading) return;
-    final activityEpoch = _pageActivityEpoch;
     if (_fillMode) {
       if (_attachments.isNotEmpty) {
         setState(
@@ -2747,36 +2719,28 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
 
-    final text = _controller.text.trim();
-    // 先快照再清空：提交是异步的（网络往返），若等它完成再清空，用户在等待
-    // 期间会看到输入框里还留着刚发出去的内容，容易误以为没发出去而再按一次
-    // Enter（重复投递）。
-    final files = _attachments.snapshot();
-
-    // 原子认领必须发生在任何异步读文件/上传之前：双击、Enter 与语音抢跑时，
-    // 事务表只会返回同一个 request_id，不会出现两个替代键。
-    final accountId = widget.submissionAccountId?.call() ?? '';
-    final store = widget.submissionStore;
-    SubmissionAttempt? attempt;
-    if (store != null) {
-      attempt = store.claim(
-        accountId: accountId,
-        sessionId: widget.submissionSessionId?.call() ?? _voiceSessionId,
+    await _submission.run(
+      text: _controller.text,
+      files: _attachments.snapshot(),
+      automatic: automatic,
+      enableGroupTts: handsFree && _ttsEnabled,
+      store: widget.submissionStore,
+      scope: () => (
+        account: widget.submissionAccountId?.call() ?? '',
+        session: widget.submissionSessionId?.call() ?? _voiceSessionId,
         revision: _continuousSession.revision,
-        input: text,
-        attachments: [
-          for (final f in files)
-            SubmissionAttachment(filename: f.name, path: f.path),
-        ],
-        requiresAllAttachments: automatic,
-        enableGroupTts: handsFree && _ttsEnabled,
-      );
-    }
-    final requestId = attempt?.requestId;
-    final retryUnknown = attempt?.isUnknown ?? false;
-    final submissionRevision = _continuousSession.revision;
-    final submittedText = retryUnknown ? attempt!.input : text;
+        attachmentRevision: _attachments.revision,
+        activity: _pageActivityEpoch,
+        active: _pageActive,
+      ),
+      prepare: _prepareCaptureForSubmit,
+      submit: widget.submit,
+      onComplete: _onSubmitted,
+    );
+  }
 
+  Future<void> _prepareCaptureForSubmit(bool Function() current) async {
+    _hint = null;
     // 本轮是否回到听写：只看提交这一刻会话是否还开着。
     final listenDuringReply =
         handsFree &&
@@ -2804,188 +2768,91 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       _continuousSession.fail('发送中，采集已暂停');
       _continuousSession.pause();
     }
-    setState(() {
-      _busy = true;
-      _hint = null;
-      _uploadProgress = null;
-    });
-
-    try {
-      if (handsFree && _roundMonitoring) {
-        try {
-          // 先确认关麦：没确认就不能投递，否则外放的 TTS 会被采进草稿。
-          await widget.voiceActivation?.suspendForReply();
-        } catch (_) {
-          // 不输出原生设备错误。
-          throw const PlatformError('无法暂停麦克风，草稿已保留；请检查设备后重试发送');
-        }
-        try {
-          // 全程监听（§11.30）：关麦之后立刻切成只跑离线口令的监听，
-          // 等待和播报期间的「算了」「跳过」「停止」都在这里生效。
-          await widget.voiceActivation?.monitorDuringReply(
-            onLocalCommand: _consumeLocalCommand,
-            onIgnoredUtterance: _onReplyUtteranceIgnored,
-          );
-        } catch (_) {
-          // 关麦已确认，开不了监听只意味着本轮没有语音控制，不能拦发送；
-          // 页面的听写会话也随之中止，顶栏开关回到「开始听」而不是假装还在听。
-          _replyPlayback.disableMonitoring();
-          _continuousSession.stop();
-          _hint = const Hint('麦克风暂不可用，本轮只能用按钮停止或跳过', HintKind.info);
-        }
+    if (handsFree && _roundMonitoring) {
+      try {
+        // 先确认关麦：没确认就不能投递，否则外放的 TTS 会被采进草稿。
+        await widget.voiceActivation?.suspendForReply();
+      } catch (_) {
+        // 不输出原生设备错误。
+        throw const PlatformError('无法暂停麦克风，草稿已保留；请检查设备后重试发送');
       }
-      // 附件直接带**路径**交给上传层（不在这里读字节）。
-      //
-      // ## 为什么不再预先 readBytes
-      //
-      // 早期实现把每个文件先读成字节再上传，于是 50 MiB 的附件在内存里存两份
-      // （本层的 List<int> + 传输层的 multipart 缓冲），而上传发生在用户等待的
-      // 同步路径上；多附件时还要同时持有全部字节。带路径后由 Dio 从磁盘流式
-      // 读取，内存占用降到定长缓冲区。
-      //
-      // 剪贴板粘贴是唯一没有路径的来源（字节本就在内存里），回退到 bytes。
-      // 受理未知时上传句柄已冻结，由原事务直接重试；不读取现稿的新附件。
-      final attachments = <QuickCaptureAttachment>[];
-      for (var i = 0; !retryUnknown && i < files.length; i++) {
-        final f = files[i];
-        final snapshot = attempt?.attachments[i];
-        final path = f.path;
-        if (path != null) {
-          attachments.add(QuickCaptureAttachment(path: path, filename: f.name));
-          continue;
-        }
-        try {
-          final bytes = await f.readBytes();
-          snapshot?.attachBytes(bytes);
-          attachments.add(
-            QuickCaptureAttachment(bytes: bytes, filename: f.name),
-          );
-        } on Object catch (e) {
-          // 单个文件读失败不阻断整批：与 use case 的「部分失败不阻断」一致。
-          // 这里不单独提示（use case 会汇总），只记日志。
-          SpbLog.warn('读取附件失败', {'name': f.name, 'error': '$e'});
-        }
+      if (!current()) return;
+      try {
+        // 全程监听（§11.30）：关麦之后立刻切成只跑离线口令的监听，
+        // 等待和播报期间的「算了」「跳过」「停止」都在这里生效。
+        await widget.voiceActivation?.monitorDuringReply(
+          onLocalCommand: _consumeLocalCommand,
+          onIgnoredUtterance: _onReplyUtteranceIgnored,
+        );
+      } catch (_) {
+        // 关麦已确认，开不了监听只意味着本轮没有语音控制，不能拦发送；
+        // 页面的听写会话也随之中止，顶栏开关回到「开始听」而不是假装还在听。
+        if (!current()) return;
+        _replyPlayback.disableMonitoring();
+        _continuousSession.stop();
+        _hint = const Hint('麦克风暂不可用，本轮只能用按钮停止或跳过', HintKind.info);
       }
+    }
+  }
 
-      // 紧邻 enqueue 复核账号、前台、会话与草稿版本；异步上传可能耗时很久。
-      bool canEnqueue() {
-        if (!mounted) return false;
-        final nowAccount = widget.submissionAccountId?.call() ?? '';
-        if (accountId.isNotEmpty && nowAccount != accountId) return false;
-        if (_continuousSession.revision != submissionRevision) return false;
-        return activityEpoch == _pageActivityEpoch && _pageActive;
-      }
-
-      final result = await widget.submit(
-        input: submittedText,
-        attachments: attachments,
-        attempt: attempt,
-        canEnqueue: canEnqueue,
-        onUploadProgress: (done, total) {
-          if (!mounted) return;
-          setState(() => _uploadProgress = (done, total));
-        },
-      );
-
-      if (!mounted) return;
-
-      final stillSameVersion =
-          attempt == null ||
-          (_continuousSession.revision == attempt.revision &&
-              (widget.submissionAccountId?.call() ?? '') == accountId);
-      if (result.delivered) {
-        // 成功：清空输入与附件；连续听写也结束（麦克风不应跟着草稿一起留着）。
-        if (_continuousActive && !handsFree) {
-          _continuousSession.stop();
-          unawaited(
-            widget.voiceActivation?.stopContinuous() ?? Future<void>.value(),
-          );
-        }
-        if (attempt != null && store != null && stillSameVersion) {
-          store.clearAccepted(
-            accountId: accountId,
-            requestId: attempt.requestId,
-            revision: attempt.revision,
-          );
-        }
-        _logHandsFree('已投递', {
-          'attachments': attachments.length,
-          'failedUploads': result.failedUploads.length,
-        });
-        if (stillSameVersion) {
-          _controller.clear();
-          setState(() {
-            _busy = false;
-            _uploadProgress = null;
-            _attachments.clear();
-            // 部分附件失败时**不关窗**：让用户看到哪几个没发成功，
-            // 否则消息发出去了但少带文件，用户完全无从察觉。
-            _hint = result.hasFailedUploads
-                ? Hint(
-                    '已发送，但 ${result.failedUploads.length} 个附件失败：'
-                    '${result.failedUploads.map((f) => f.filename).join('、')}',
-                    HintKind.warn,
-                  )
-                : null;
-          });
-        } else {
-          // 迟到的成功只属于旧版本：不清空用户正在编辑的新草稿。
-          setState(() {
-            _busy = false;
-            _uploadProgress = null;
-            _hint = const Hint('消息已受理，但草稿已变化，未清空当前内容', HintKind.info);
-          });
-          return;
-        }
-        if (activityEpoch != _pageActivityEpoch || !_pageActive) return;
-        if (handsFree && requestId != null && widget.createVoiceReply != null) {
-          _handsFreeCue(_HandsFreeCue.sent);
-          // 正文等待不依赖播报偏好；只观察同一已受理请求，不再次 enqueue。
-          _startVoiceReply(input: submittedText, requestId: requestId);
-          return;
-        }
-        if (handsFree) {
-          _pauseReplyLoop('消息已受理');
-          return;
-        }
-        if (!result.hasFailedUploads &&
-            !(widget.voiceActivation?.busy ?? false) &&
-            widget.voiceActivation?.transcript == null) {
-          // 提交成功立刻关窗：给一次触觉确认。移动端「点发送 → 页面消失」之间
-          // 否则没有任何「已经发出去了」的反馈；桌面端关窗本身就是反馈，且
-          // `HapticFeedback` 在桌面是空操作。
-          unawaited(HapticFeedback.selectionClick());
-          widget.onClose?.call();
-        }
-      } else {
-        // 未投递/未知都**保留输入与附件**（用户多半想重试同一句话，清空会让他重打）。
-        _logHandsFree('投递失败', {
-          'status': result.status.name,
-          'error': result.error?.runtimeType.toString() ?? 'none',
-        });
-        setState(() {
-          _busy = false;
-          _uploadProgress = null;
-          if (handsFree) {
-            _invalidateHandsFree();
-            _continuousSession.stop();
-          }
-          _hint = result.status == SubmissionAcceptance.acceptanceUnknown
-              ? const Hint('受理结果未知，草稿已保留；重试会复用同一请求键', HintKind.warn)
-              : Hint(result.error?.message ?? '提交失败', HintKind.error);
-        });
-      }
-    } on SpbError catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _uploadProgress = null;
-        if (handsFree) {
-          _invalidateHandsFree();
-          _continuousSession.stop();
-        }
-        _hint = Hint('提交失败：${e.message}', HintKind.error);
+  void _onSubmitted(CaptureSubmissionResult outcome) {
+    final result = outcome.result;
+    if (!result.delivered) {
+      _logHandsFree('投递失败', {
+        'status': result.status.name,
+        'error': result.error?.runtimeType.toString() ?? 'none',
       });
+      if (handsFree) {
+        _invalidateHandsFree();
+        _continuousSession.stop();
+      }
+      _hint = switch ((result.status, outcome.thrownError)) {
+        (SubmissionAcceptance.acceptanceUnknown, _) => const Hint(
+          '受理结果未知，草稿已保留；重试会复用同一请求键',
+          HintKind.warn,
+        ),
+        (_, final error?) => Hint('提交失败：${error.message}', HintKind.error),
+        _ => Hint(result.error?.message ?? '提交失败', HintKind.error),
+      };
+      return;
+    }
+    _logHandsFree('已投递', {
+      'attachments': outcome.fileCount,
+      'failedUploads': result.failedUploads.length,
+    });
+    if (!outcome.canClear) {
+      if (handsFree && _handsFreeStage == ReplyPlaybackStage.sending) {
+        _pauseReplyLoop('消息已受理');
+      }
+      _hint = const Hint('消息已受理，但草稿已变化，未清空当前内容', HintKind.info);
+      return;
+    }
+    if (_continuousActive && !handsFree) {
+      _continuousSession.stop();
+      unawaited(widget.voiceActivation?.stopContinuous());
+    }
+    _controller.clear();
+    _attachments.clear();
+    _hint = result.hasFailedUploads
+        ? Hint(
+            '已发送，但 ${result.failedUploads.length} 个附件失败：'
+            '${result.failedUploads.map((f) => f.filename).join('、')}',
+            HintKind.warn,
+          )
+        : null;
+    if (!outcome.canContinue) return;
+    final requestId = outcome.requestId;
+    if (handsFree && requestId != null && widget.createVoiceReply != null) {
+      _handsFreeCue(_HandsFreeCue.sent);
+      _startVoiceReply(input: outcome.input, requestId: requestId);
+    } else if (handsFree) {
+      _pauseReplyLoop('消息已受理');
+    } else if (!result.hasFailedUploads &&
+        !(widget.voiceActivation?.busy ?? false) &&
+        widget.voiceActivation?.transcript == null) {
+      // 部分附件失败时保留窗口，让用户看到失败项。
+      unawaited(HapticFeedback.selectionClick());
+      widget.onClose?.call();
     }
   }
 

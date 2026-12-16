@@ -64,6 +64,7 @@ class SubmissionAttempt {
     required this.accountId,
     required this.sessionId,
     required this.revision,
+    this.attachmentRevision = 0,
     required this.requestId,
     required this.input,
     required this.attachments,
@@ -78,6 +79,9 @@ class SubmissionAttempt {
 
   /// 发起时的草稿版本；版本变化后旧结果不能清空新草稿，也不能继续发旧载荷。
   final int revision;
+
+  /// 附件增删独立于正文版本，同名替换也会产生新版本。
+  final int attachmentRevision;
 
   /// 固定、合法的 UUID v4，作为 `client_request_id`。
   final String requestId;
@@ -119,8 +123,10 @@ class SubmissionAttempt {
     required int revision,
     required String input,
     required List<String> filenames,
+    int attachmentRevision = 0,
   }) {
     if (this.accountId != accountId ||
+        this.attachmentRevision != attachmentRevision ||
         this.revision != revision ||
         this.input != input) {
       return false;
@@ -171,7 +177,7 @@ class SubmissionAttemptStore {
   /// 原子认领：调用方在任何异步读取/上传之前同步调用它。
   ///
   /// - 已有「受理未知」事务：无论当前草稿是否变化，都返回原事务（不能换键）。
-  /// - 同账号、同会话、同版本、同正文与附件名：复用原事务（页面重建/重试）。
+  /// - 同账号、同正文与附件版本且内容匹配时复用原事务。
   /// - 其他情况：废弃旧事务并生成新的 UUID。
   SubmissionAttempt claim({
     required String accountId,
@@ -179,6 +185,7 @@ class SubmissionAttemptStore {
     required int revision,
     required String input,
     required List<SubmissionAttachment> attachments,
+    int attachmentRevision = 0,
     bool requiresAllAttachments = false,
     bool enableGroupTts = false,
   }) {
@@ -189,6 +196,7 @@ class SubmissionAttemptStore {
           accountId: accountId,
           sessionId: sessionId,
           revision: revision,
+          attachmentRevision: attachmentRevision,
           input: input,
           filenames: [
             for (final attachment in attachments) attachment.filename,
@@ -201,6 +209,7 @@ class SubmissionAttemptStore {
       accountId: accountId,
       sessionId: sessionId,
       revision: revision,
+      attachmentRevision: attachmentRevision,
       requestId: _requestIdFactory(),
       input: input,
       attachments: attachments,
