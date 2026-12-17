@@ -214,6 +214,31 @@ void main() {
           .onPressed !=
       null;
 
+  testWidgets('纯语气词不进入决策也不写入草稿', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '嗯。');
+    expect(decide.calls, 0, reason: '纯语气词不应发给决策服务');
+    expect(draftText(tester), '');
+    await speak(tester, '三点开会');
+    expect(decide.calls, 1);
+    expect(draftText(tester), '三点开会');
+    await stopVoice(tester);
+  });
+
+  testWidgets('重复说同一句不重复追加草稿', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '三点开会');
+    expect(draftText(tester), '三点开会');
+    await speak(tester, '三点开会');
+    expect(draftText(tester), '三点开会');
+    expect(find.text('与上一句重复，未重复追加'), findsOneWidget);
+    await stopVoice(tester);
+  });
+
   for (final intent in [
     VoiceIntent.append,
     VoiceIntent.undo,

@@ -30,6 +30,7 @@
 - [x] 个人助手页三段式布局：固定顶栏 / 只滚对话 / 固定输入区，紧凑播放器停靠，TTS 偏好移回设置，历史回看与统一反馈；widget 五尺寸与旅程测试通过，**桌面宽窗/深色/读屏与真机验收待做**，见 [§6.125 §11.31](design-decisions/hands-free-quick-chat.md#1131-个人助手页三段式布局与控件归位)。
 - [x] 个人助手页附件与桌面键盘路径：输入区回形针 + 可移除附件 chip（拖入可见、超限强制展开），桌面端进入即聚焦且 `Enter` 提交；widget 测试通过，**真机文件选择/拖入观感与桌面宽窗待验收**，见 [§6.125 §11.32](design-decisions/hands-free-quick-chat.md#1132-助手页附件入口与桌面键盘路径)。
 - [x] 改写失败与重说/跳过解卡：`discardFailed()` 放弃失败改写要求，重说/跳过/放弃改写都一并解除门控；失败无 diff 时也给可见的「放弃改写」按钮；domain 与 quick_capture 自动化通过，见 [§6.125 §11.33](design-decisions/hands-free-quick-chat.md#1133-改写失败与重说跳过不再互相卡住)。
+- [x] 改写合并为一次 LLM 调用并抑制噪声累加：`resolve_action` 在 `edit` 时内联返回完整改写草稿，客户端整段替换；提示词与 Jev 证据阻止噪声/指令被 `append`；客户端校验/现算 diff，过滤纯语气词与重复句；两端自动化通过，见 [§6.125 §11.34](design-decisions/hands-free-quick-chat.md#1134-改写合并为一次-llm-调用并抑制噪声累加)。
 - [ ] 免手语音真机验收：真实音频意图准确率/否定词漏识别、后台/锁屏/耳机/来电/麦克风抢占、免手完成率与操作次数；简短听觉播报未实现，不把无头测试或调试构建当作通过。
 
 - [x] 工作概览首页：桌面和移动端按[低保真交互原型](prototypes/work-overview/README.md)接入待确认、任务与交付物的实际接口，见 [§6.120](design-decisions/architecture.md)。

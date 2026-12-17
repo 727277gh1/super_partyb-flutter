@@ -129,6 +129,60 @@ void main() {
     expect(session.lastChanges, isEmpty);
   });
 
+  test('客户端校验模型自报 diff，不一致时按前后文本现算', () {
+    voice.start();
+    final token = voice.beginUtterance()!;
+    voice.applyTranscript(token, '明天下午三点开会。');
+    final request = session.begin(
+      sessionId: 's1',
+      utteranceId: 'u2',
+      instruction: '改成四点',
+    )!;
+    final outcome = session.apply(
+      VoiceDraftEditResponse(
+        sessionId: 's1',
+        utteranceId: 'u2',
+        baseRevision: request.baseRevision,
+        resultText: '明天下午四点开会。',
+        changes: const [VoiceDraftChange(from: '不存在', to: '四点')],
+        warnings: const [],
+        modelVersion: 'edit-test',
+        policyVersion: 'voice-edit-policy-v0',
+      ),
+    );
+    expect(outcome, VoiceEditOutcome.applied);
+    expect(voice.text, '明天下午四点开会。');
+    expect(session.lastChanges.single.from, '三');
+    expect(session.lastChanges.single.to, '四');
+  });
+
+  test('改写结果与原文相同视为未改动：不产生可撤销项', () {
+    voice.start();
+    final token = voice.beginUtterance()!;
+    voice.applyTranscript(token, '明天下午三点开会。');
+    final request = session.begin(
+      sessionId: 's1',
+      utteranceId: 'u2',
+      instruction: '改成四点',
+    )!;
+    final outcome = session.apply(
+      VoiceDraftEditResponse(
+        sessionId: 's1',
+        utteranceId: 'u2',
+        baseRevision: request.baseRevision,
+        resultText: '明天下午三点开会。',
+        changes: const [],
+        warnings: const [],
+        modelVersion: 'edit-test',
+        policyVersion: 'voice-edit-policy-v0',
+      ),
+    );
+    expect(outcome, VoiceEditOutcome.applied);
+    expect(session.lastChanges, isEmpty);
+    expect(session.undoLastEdit(), isFalse);
+    expect(voice.text, '明天下午三点开会。');
+  });
+
   test('改写失败：草稿保留，指令可重试且按新版本重新快照', () {
     voice.start();
     final token = voice.beginUtterance()!;

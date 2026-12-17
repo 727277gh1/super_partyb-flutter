@@ -10,6 +10,7 @@ VoiceDecisionResponse _response(
   VoiceDecisionRequest request, {
   VoiceIntent intent = VoiceIntent.append,
   VoiceDecisionAction? action,
+  VoiceDraftEditResponse? edit,
   bool ambiguous = false,
 }) => VoiceDecisionResponse(
   sessionId: request.sessionId,
@@ -21,6 +22,7 @@ VoiceDecisionResponse _response(
       VoiceIntentCandidate(intent: item, score: item == intent ? 1 : 0),
   ],
   action: action,
+  edit: edit,
   margin: 1,
   concentration: 1,
   negatedOrConditional: VoiceEvidence.no,
@@ -229,6 +231,82 @@ void main() {
     expect(voice.text, '原稿\n补充');
     expect(flow.hasUnresolved, isFalse);
     expect(edits.retryInstruction, isNull);
+  });
+
+  test('两阶段决策内联改写结果直接整段替换，不再请求 draft-edits', () async {
+    await decide('明天下午三点开会。');
+    await decide(
+      '改成四点',
+      handsFree: true,
+      request: (req, _) async => _response(
+        req,
+        intent: VoiceIntent.edit,
+        action: VoiceDecisionAction.edit,
+        edit: VoiceDraftEditResponse(
+          sessionId: req.sessionId,
+          utteranceId: req.utteranceId,
+          baseRevision: req.baseRevision,
+          resultText: '明天下午四点开会。',
+          changes: const [],
+          warnings: const [],
+          modelVersion: 'edit-model',
+          policyVersion: 'edit-policy',
+        ),
+      ),
+    );
+    expect(voice.text, '明天下午四点开会。');
+    expect(voice.staged, isNull);
+    expect(flow.hasUnresolved, isFalse);
+    expect(
+      (results.last as VoiceDecisionApplied).effect,
+      VoiceDecisionEffect.edited,
+    );
+    expect(edits.lastChanges.single.from, '三');
+    expect(edits.lastChanges.single.to, '四');
+  });
+
+  test('已有在途改写时内联改写不落稿，草稿不变', () async {
+    await decide('原稿');
+    edits.begin(
+      sessionId: 'session',
+      utteranceId: 'u-other',
+      instruction: '改成五点',
+    );
+    await decide(
+      '改成四点',
+      handsFree: true,
+      request: (req, _) async => _response(
+        req,
+        intent: VoiceIntent.edit,
+        action: VoiceDecisionAction.edit,
+        edit: VoiceDraftEditResponse(
+          sessionId: req.sessionId,
+          utteranceId: req.utteranceId,
+          baseRevision: req.baseRevision,
+          resultText: '四点原稿',
+          changes: const [],
+          warnings: const [],
+          modelVersion: 'edit-model',
+          policyVersion: 'edit-policy',
+        ),
+      ),
+    );
+    expect(voice.text, '原稿');
+    expect(voice.staged, isNull);
+    expect(
+      (results.last as VoiceDecisionApplied).effect,
+      VoiceDecisionEffect.stale,
+    );
+  });
+
+  test('重复追加与上一句相同的内容不累加草稿', () async {
+    await decide('同一句');
+    await decide('同一句');
+    expect(voice.text, '同一句');
+    expect(
+      (results.last as VoiceDecisionApplied).effect,
+      VoiceDecisionEffect.duplicate,
+    );
   });
 
   test('跳过重录清除替换目标，下一句不能覆盖原稿', () async {

@@ -49,6 +49,15 @@ void main() {
       expect(session.text, '第一句\n第二句\n第三句');
     });
 
+    test('重复检测只比较最后一行，忽略前后空白', () {
+      final session = ContinuousVoiceSession(initialText: '第一句\n第二句')..start();
+      expect(session.isDuplicateOfLastLine('第二句'), isTrue);
+      expect(session.isDuplicateOfLastLine(' 第二句 '), isTrue);
+      expect(session.isDuplicateOfLastLine('第一句'), isFalse);
+      expect(session.isDuplicateOfLastLine('  '), isFalse);
+      expect(session.isDuplicateOfLastLine('新句'), isFalse);
+    });
+
     test('没有在途 token 时不能追加', () {
       final session = ContinuousVoiceSession(initialText: '已有内容')..start();
       final token = session.beginUtterance()!;

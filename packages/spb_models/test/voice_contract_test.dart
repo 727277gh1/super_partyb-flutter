@@ -211,6 +211,46 @@ void main() {
     expect(response.warnings, isEmpty);
   });
 
+  test('两阶段决策可内联返回改写结果，并校验关联字段与动作', () {
+    final raw = _decisionJson(fixture);
+    raw['action'] = 'edit';
+    final edit = jsonDecode(
+      jsonEncode(fixture['draft_edit_response']),
+    ) as Map<String, dynamic>;
+    raw['edit'] = edit;
+    final response = VoiceDecisionResponse.fromJson(raw);
+    expect(response.action, VoiceDecisionAction.edit);
+    expect(response.edit, isNotNull);
+    expect(response.edit!.resultText, '明天下午四点开会。');
+    expect(response.edit!.changes.single.from, '三点');
+
+    final wrongAction = _decisionJson(fixture)
+      ..['action'] = 'append'
+      ..['edit'] = edit;
+    expect(
+      () => VoiceDecisionResponse.fromJson(wrongAction),
+      throwsFormatException,
+      reason: '非 edit 动作不得携带 edit',
+    );
+
+    final mismatch = _decisionJson(fixture)
+      ..['action'] = 'edit'
+      ..['edit'] = {...edit, 'base_revision': 8};
+    expect(
+      () => VoiceDecisionResponse.fromJson(mismatch),
+      throwsFormatException,
+      reason: '关联字段不一致的 edit 必须拒绝',
+    );
+
+    final nonObject = _decisionJson(fixture)
+      ..['action'] = 'edit'
+      ..['edit'] = 'nope';
+    expect(
+      () => VoiceDecisionResponse.fromJson(nonObject),
+      throwsFormatException,
+    );
+  });
+
   test('改写响应拒绝空结果、超限结果与缺失数组', () {
     final raw = fixture['draft_edit_response'] as Map<String, dynamic>;
     expect(

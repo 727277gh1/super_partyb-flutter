@@ -364,6 +364,21 @@ class ContinuousVoiceSession {
     return VoiceStageOutcome.staged;
   }
 
+  /// 新一句是否与草稿最后一行完全相同。
+  ///
+  /// 只用于抑制重复口述/ASR 重发导致的重复累加；不改草稿、不消费暂存。
+  bool isDuplicateOfLastLine(String text) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    final lines = _text.split('\n');
+    for (var i = lines.length - 1; i >= 0; i--) {
+      final line = lines[i].trim();
+      if (line.isEmpty) continue;
+      return line == trimmed;
+    }
+    return false;
+  }
+
   /// 把暂存句提交到草稿（只有被明确判为追加的动作才调）。
   ///
   /// [expectedUtteranceId] 是该结果对应的句子 ID：迟到或重复的响应与已暂存的

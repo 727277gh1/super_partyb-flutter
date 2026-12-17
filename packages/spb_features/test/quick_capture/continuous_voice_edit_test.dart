@@ -71,11 +71,33 @@ class _FakeDecide {
   final requests = <VoiceDecisionRequest>[];
   Completer<VoiceDecisionResponse>? hold;
 
+  /// 非空时模拟两阶段决策内联返回的改写结果（action=edit + edit）。
+  String? inlineEditText;
+
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
     calls++;
     requests.add(request);
     final held = hold;
     if (held != null) return held.future;
+    final inline = inlineEditText;
+    if (inline != null) {
+      return _decision(
+        request,
+        top: VoiceIntent.edit,
+        requiresClarification: false,
+        action: VoiceDecisionAction.edit,
+        edit: VoiceDraftEditResponse(
+          sessionId: request.sessionId,
+          utteranceId: request.utteranceId,
+          baseRevision: request.baseRevision,
+          resultText: inline,
+          changes: const [],
+          warnings: const [],
+          modelVersion: 'edit-test',
+          policyVersion: 'voice-edit-policy-v0',
+        ),
+      );
+    }
     return _decision(
       request,
       top: intent,
@@ -130,6 +152,8 @@ VoiceDecisionResponse _decision(
   VoiceDecisionRequest request, {
   required VoiceIntent top,
   required bool requiresClarification,
+  VoiceDecisionAction? action,
+  VoiceDraftEditResponse? edit,
 }) {
   final scores = <VoiceIntent, double>{
     for (final intent in VoiceIntent.values) intent: 0.0,
@@ -150,6 +174,8 @@ VoiceDecisionResponse _decision(
     baseRevision: request.baseRevision,
     decisionId: 'vd-test',
     candidates: candidates,
+    action: action,
+    edit: edit,
     margin: sorted[0] - sorted[1],
     concentration: 0.8,
     negatedOrConditional: VoiceEvidence.no,
@@ -203,19 +229,33 @@ void main() {
     addTearDown(voice.dispose);
   }
 
-  Widget build({bool cancellable = false, String Function()? account}) =>
-      MaterialApp(
-        home: OverlayQuickCapturePage(
-          submit: submit.call,
-          dragDrop: _NoDrop(),
-          voiceActivation: voice,
-          voiceDecide: decide.call,
-          voiceEdit: edit.call,
-          voiceEditCancellable: cancellable ? edit.callCancellable : null,
-          submissionAccountId: account,
-          initialText: '明天下午三点开会。',
-        ),
-      );
+  Widget build({
+    bool cancellable = false,
+    String Function()? account,
+    bool handsFree = false,
+  }) => MaterialApp(
+    home: handsFree
+        ? AssistantPage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            voiceActivation: voice,
+            voiceDecide: decide.call,
+            voiceEdit: edit.call,
+            voiceEditCancellable: cancellable ? edit.callCancellable : null,
+            submissionAccountId: account,
+            initialText: '明天下午三点开会。',
+          )
+        : OverlayQuickCapturePage(
+            submit: submit.call,
+            dragDrop: _NoDrop(),
+            voiceActivation: voice,
+            voiceDecide: decide.call,
+            voiceEdit: edit.call,
+            voiceEditCancellable: cancellable ? edit.callCancellable : null,
+            submissionAccountId: account,
+            initialText: '明天下午三点开会。',
+          ),
+  );
 
   Future<void> stopVoice(WidgetTester tester) async {
     unawaited(voice.stop());
@@ -459,6 +499,20 @@ void main() {
     expect(draftText(tester), '明天下午四点开会。');
     expect(find.text('改写差异：三点 → 四点'), findsOneWidget);
     expect(submitEnabled(tester), isTrue, reason: '改写落地后恢复提交资格');
+    await stopVoice(tester);
+  });
+
+  testWidgets('两阶段决策内联改写结果直接整段替换，不再调用改写端点', (tester) async {
+    createVoice();
+    decide.inlineEditText = '明天下午四点开会。';
+    await tester.pumpWidget(build(handsFree: true));
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+
+    expect(edit.calls, 0, reason: '决策已带改写结果，不再请求 draft-edits');
+    expect(draftText(tester), '明天下午四点开会。');
+    expect(find.text('改写差异：三 → 四'), findsOneWidget);
+    expect(submitEnabled(tester), isTrue);
     await stopVoice(tester);
   });
 

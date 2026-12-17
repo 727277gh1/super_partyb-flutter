@@ -980,6 +980,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           );
           return;
         }
+        if (isVoiceFillerOnly(text)) {
+          voice!.acknowledgeTranscript(voice.transcriptRevision);
+          setState(() {});
+          return;
+        }
         _appendVoiceText(text);
         voice!.acknowledgeTranscript(voice.transcriptRevision);
       }
@@ -1072,6 +1077,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           session.discardUtterance(token);
           voice.acknowledgeTranscript(voice.transcriptRevision);
           _replayVoiceReply();
+          return;
+        }
+        if (isVoiceFillerOnly(text)) {
+          session.discardUtterance(token);
+          voice.acknowledgeTranscript(voice.transcriptRevision);
+          setState(() {});
           return;
         }
         if (widget.voiceDecide == null) {
@@ -1791,6 +1802,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       case VoiceDecisionEffect.appended:
         _syncDraftFromSession();
         _hint = Hint('已追加：${applied.detail}', HintKind.info);
+      case VoiceDecisionEffect.edited:
+        _syncDraftFromSession();
+        _hint = Hint(
+          _editSession.lastChanges.isEmpty ? '未产生改动，草稿不变' : '已改写草稿；可撤销或继续编辑',
+          HintKind.info,
+        );
+      case VoiceDecisionEffect.duplicate:
+        _hint = const Hint('与上一句重复，未重复追加', HintKind.info);
       case VoiceDecisionEffect.stale:
         _hint = Hint(applied.detail ?? '这句结果已过期，草稿未变', HintKind.warn);
       case VoiceDecisionEffect.noStaged:
@@ -1978,7 +1997,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       if (outcome == VoiceEditOutcome.applied) {
         _decisions.clearReentry();
         _syncDraftFromSession();
-        setState(() => _hint = const Hint('已改写草稿；可撤销或继续编辑', HintKind.info));
+        setState(
+          () => _hint = Hint(
+            _editSession.lastChanges.isEmpty ? '未产生改动，草稿不变' : '已改写草稿；可撤销或继续编辑',
+            HintKind.info,
+          ),
+        );
         return true;
       }
       // 版本已变化（用户手改/另一次改写先落地）：旧上下文立即失效，不再阻塞提交。

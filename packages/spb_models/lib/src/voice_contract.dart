@@ -115,6 +115,7 @@ class VoiceDecisionResponse {
     required this.requiresClarification,
     required this.modelVersion,
     required this.policyVersion,
+    this.edit,
   }) {
     _requireNonEmpty('session_id', sessionId);
     _requireNonEmpty('utterance_id', utteranceId);
@@ -159,6 +160,16 @@ class VoiceDecisionResponse {
         topIntent == VoiceIntent.unknown) {
       requiresClarification = true;
     }
+    if (edit != null) {
+      if (action != VoiceDecisionAction.edit) {
+        throw const FormatException('edit 仅在 action=edit 时允许');
+      }
+      if (edit!.sessionId != sessionId ||
+          edit!.utteranceId != utteranceId ||
+          edit!.baseRevision != baseRevision) {
+        throw const FormatException('edit 关联字段与决策不一致');
+      }
+    }
   }
 
   factory VoiceDecisionResponse.fromJson(Map<String, dynamic> json) {
@@ -185,8 +196,17 @@ class VoiceDecisionResponse {
           .firstOrNull;
       if (action == null) throw const FormatException('action 不合法');
     }
+    VoiceDraftEditResponse? edit;
+    final rawEdit = json['edit'];
+    if (rawEdit != null) {
+      if (rawEdit is! Map<String, dynamic>) {
+        throw const FormatException('edit 应为对象');
+      }
+      edit = VoiceDraftEditResponse.fromJson(rawEdit);
+    }
     return VoiceDecisionResponse(
       action: action,
+      edit: edit,
       sessionId: _requiredString(json, 'session_id'),
       utteranceId: _requiredString(json, 'utterance_id'),
       baseRevision: _requiredVersion(json, 'base_revision'),
@@ -218,6 +238,11 @@ class VoiceDecisionResponse {
 
   final String modelVersion;
   final String policyVersion;
+
+  /// 两阶段决策中 LLM 一次返回的改写结果；仅 `action=edit` 时存在。
+  ///
+  /// 存在时客户端直接按 `result_text` 整段替换，不再请求 `/api/voice/draft-edits`。
+  final VoiceDraftEditResponse? edit;
 
   /// 最高分意图。并列时按闭集顺序取前者，调用方仍须检查 [margin] 与澄清。
   VoiceIntent get topIntent {

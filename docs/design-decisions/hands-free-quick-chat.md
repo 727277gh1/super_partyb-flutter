@@ -1553,3 +1553,26 @@ TTS 外放是否误命中「跳过/停止」、设备被抢占后的恢复仍按
 用例；`spb_features` 新增「失败有可见的放弃入口并解除门控」「失败后重说成功即
 解除门控」用例；`test/quick_capture` 335 项、`spb_domain` 1786 项通过，
 `dart analyze`（domain/features/apps）0 issue，`tools/check_*.sh` 全部通过。
+
+### 11.34 改写合并为一次 LLM 调用并抑制噪声累加
+
+用户反馈草稿里的噪声（语气词、ASR 残句、重复句、被误判成 `append` 的指令）不断
+累加，同时怀疑改写接口返回不明确。核对实现：`/api/voice/draft-edits` 本来就返回
+完整 `result_text` 并由客户端整段替换；噪声是从 `append` 入口进入的，且免手页在
+Jev 之后还要多调一次 `ResolveAction` LLM 只为了选动作，该调用看不到 Jev 证据，
+返回 `append` 时原始转写原样写入草稿；一旦进入草稿，改写提示又要求保留未要求修改
+的部分，噪声因此长期保留。
+
+| 决定 | 为什么 |
+|---|---|
+| 两阶段决策合并：`resolve_action` 的 LLM 调用在 `action=edit` 时同一次返回完整 `edit` 结果（形状同 draft-edits 响应），客户端整段替换不再请求 draft-edits | 消除「先判动作、再改写」两次调用之间把指令判成 append 写进草稿的窗口；高置信 edit 仍只走 draft-edits 一次调用 |
+| `ResolveAction` 输入带上 Jev 的候选分布与否定/复合/澄清证据；提示词明确语气词、ASR 噪声、残句、重复片段、无法安全改写的修改要求必须返回 `clarify`，不得 `append` | 让 LLM 知道 Jev 的不确定性与噪声边界，而不是只看到文本硬选 `append` |
+| 客户端对 `result_text` 做权威校验：`changes` 仅在与前后文本机械一致时采用，否则按 before/after 现算最小差异；结果与原文相同视为未改动、不产生可撤销项 | 消除模型自报 diff 与真实文本不一致的「返回内容不明确」；展示不再依赖模型自报 |
+| 连续/单句入口过滤纯语气词（规范化后整句命中闭集）；追加前若与草稿最后一行完全相同则提示「与上一句重复，未重复追加」 | 客户端侧最小噪声防线，不依赖模型；只做整句精确匹配，不误删含实词的句子 |
+| 内联改写仍按 `original_text`/`base_revision` 校验，过期或已有在途改写时不落稿并清除失败要求 | 与 draft-edits 同一安全边界，不能把旧改写覆盖到新草稿上 |
+
+自动化：`spb_models` 新增内联 `edit` 解析与动作/关联字段校验；`spb_domain` 新增
+客户端 diff 回退、无改动改写、内联改写、重复追加抑制与 `isDuplicateOfLastLine`
+用例；`spb_features` 新增内联改写不请求 draft-edits、纯语气词不进入决策、重复句
+不重复追加用例；Go `internal/server` 新增内联改写、缺少 `result_text` 拒绝、
+Jev 证据与噪声提示词断言。两端全量相关测试与 `dart analyze` 通过。

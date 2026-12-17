@@ -12,6 +12,61 @@ import 'package:spb_models/spb_models.dart';
 import 'continuous_voice_session.dart';
 import 'voice_decision.dart';
 
+/// 客户端权威 diff：模型自报的 `changes` 只有在机械一致时才采用，
+/// 否则由 before/after 现算最小差异段，避免展示与 `result_text` 不一致。
+List<VoiceDraftChange> resolveVoiceDraftChanges({
+  required String before,
+  required String after,
+  required List<VoiceDraftChange> reported,
+}) {
+  if (before == after) return const [];
+  if (_reportedChangesMatch(before: before, after: after, changes: reported)) {
+    return List.unmodifiable(reported);
+  }
+  return List.unmodifiable(_computedDraftChanges(before, after));
+}
+
+bool _reportedChangesMatch({
+  required String before,
+  required String after,
+  required List<VoiceDraftChange> changes,
+}) {
+  if (changes.isEmpty) return false;
+  var current = before;
+  for (final change in changes) {
+    if (change.from.isEmpty) return false;
+    final index = current.indexOf(change.from);
+    if (index < 0) return false;
+    current = current.replaceRange(
+      index,
+      index + change.from.length,
+      change.to,
+    );
+  }
+  return current == after;
+}
+
+List<VoiceDraftChange> _computedDraftChanges(String before, String after) {
+  final a = before.runes.toList(growable: false);
+  final b = after.runes.toList(growable: false);
+  var prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] == b[prefix]) {
+    prefix++;
+  }
+  var suffix = 0;
+  while (suffix < a.length - prefix &&
+      suffix < b.length - prefix &&
+      a[a.length - 1 - suffix] == b[b.length - 1 - suffix]) {
+    suffix++;
+  }
+  return [
+    VoiceDraftChange(
+      from: String.fromCharCodes(a.sublist(prefix, a.length - suffix)),
+      to: String.fromCharCodes(b.sublist(prefix, b.length - suffix)),
+    ),
+  ];
+}
+
 /// 一次改写的关联快照（请求与重试都用它）。
 class VoiceDraftEditRequestData {
   const VoiceDraftEditRequestData({
@@ -207,8 +262,13 @@ class VoiceDraftEditSession {
     }
     _pending = null;
     _failed = null;
-    _lastOperationId = pending.operationId;
-    _lastChanges = response.changes;
+    final changed = response.resultText != pending.originalText;
+    _lastOperationId = changed ? pending.operationId : null;
+    _lastChanges = resolveVoiceDraftChanges(
+      before: pending.originalText,
+      after: response.resultText,
+      reported: response.changes,
+    );
     _lastWarnings = response.warnings;
     return VoiceEditOutcome.applied;
   }

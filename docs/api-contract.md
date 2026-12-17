@@ -51,9 +51,16 @@
 
 免手页传 `resolve_action: true` 请求最终动作，`allowed_intents` 排除 `unknown`。
 Jev 明确识别单一控制指令时直接返回；听写、低分差、否定、复合或未知意图交由
-`voice_edit` 线路的无工具 LLM 判定。最终 `action` 取允许动作或 `clarify`；
-`send` 沿用客户端发送确认。Jev 最多 5 秒，进入 LLM 后另有 15 秒。
-旧请求只接收候选；新版客户端遇到旧服务端省略 `action` 时仍按候选处理。
+`voice_edit` 线路的无工具 LLM 判定，并把 Jev 的候选分布与否定/复合/澄清证据
+一并传入。最终 `action` 取允许动作或 `clarify`；`send` 沿用客户端发送确认。
+`action=edit` 时同一次 LLM 调用必须返回完整 `edit` 对象（字段同草稿改写响应：
+关联字段 + `result_text`/`changes`/`warnings`/`model_version`/`policy_version`），
+客户端直接整段替换草稿，不再请求 `/api/voice/draft-edits`；缺少 `result_text` 或
+超限按 502 `invalid_output` 拒绝。LLM 对语气词、ASR 噪声、残句、重复片段、复合/
+否定/引用或无法安全改写的修改要求必须返回 `clarify`，不得返回 `append`。
+Jev 最多 5 秒，进入 LLM 后另有 15 秒。
+旧请求只接收候选；新版客户端遇到旧服务端省略 `action` 时仍按候选处理，
+遇到 `action=edit` 但无 `edit` 时仍走 `/api/voice/draft-edits`。
 
 响应回传三个关联字段，并含 `decision_id`、完整七类 `candidates`、`margin`、
 `concentration`、`negated_or_conditional`、`compound_or_ambiguous`、
@@ -71,8 +78,11 @@ Jev 明确识别单一控制指令时直接返回；听写、低分差、否定�
 **客户端候选处理（未返回最终动作时）**：页面不再逐句展示可点选的意图候选。
 下一句转写先暂存在 `ContinuousVoiceSession`，只有明确动作才写草稿：
 
-- 明确 `append/edit/undo` → 按各自边界执行/拒绝，`edit` 走 `/api/voice/draft-edits`，
-  指令只作为改写输入，永不进入正文；
+- 明确 `append/edit/undo` → 按各自边界执行/拒绝；`edit` 优先用决策响应内联的
+  `edit` 结果整段替换，缺失时才走 `/api/voice/draft-edits`；指令只作为改写输入，
+  永不进入正文；
+- 纯语气词/标点（如「嗯」「呃。」）在客户端直接丢弃，不请求决策也不进草稿；
+  与草稿最后一行完全相同的追加不重复写入（提示「与上一句重复，未重复追加」）；
 - `unknown`、`requires_clarification`、否定/条件、复合歧义 → 保持原稿，提示「没听懂
   这句，请重新说一次」并恢复听写；重说成功后只应用一次；
 - 「跳过这句」是客户端闭集控制（问题存在时才生效），不请求决策，也不构成发送授权；
@@ -90,7 +100,10 @@ Jev 明确识别单一控制指令时直接返回；听写、低分差、否定�
 `model_version`、`policy_version`。
 
 服务端复用 `llmconfig` 的 `voice_edit` 阶段快照（runtime catalog 自动生成，
-支持热更新）；无工具、无聊天 turn。`finish_reason` 非空且非 `stop`、拒答、
+支持热更新）；无工具、无聊天 turn。`result_text` 是**唯一权威**的改写后完整草稿，
+客户端按 `original_text`/`base_revision` 校验后整段替换；`changes` 只是模型自报的
+辅助展示，客户端会校验其与前后文本是否一致，不一致或为空时由前后文本现算差异；
+结果与原文相同视为未改动，不产生可撤销项。`finish_reason` 非空且非 `stop`、拒答、
 工具调用、空结果或超限一律 502 `invalid_output`；上游错误只回固定类别。
 错误码与决策端点一致，预算为 15 秒（504 `timeout`），取消 499 `canceled`。
 客户端 `packages/spb_api/lib/src/voice_api.dart` 的 `VoiceDraftEditApi`；

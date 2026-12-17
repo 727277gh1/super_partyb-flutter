@@ -35,6 +35,8 @@ final class VoiceDecisionApplied extends VoiceDecisionResult {
 
 enum VoiceDecisionEffect {
   appended,
+  edited,
+  duplicate,
   stale,
   noStaged,
   undone,
@@ -256,6 +258,11 @@ class VoiceDecisionFlow {
     }
     switch (intent) {
       case VoiceIntent.append:
+        if (_voice.isDuplicateOfLastLine(staged.text)) {
+          _voice.releaseStaged();
+          clearReentry();
+          return const VoiceDecisionApplied(VoiceDecisionEffect.duplicate);
+        }
         final outcome = _voice.commitStaged(
           expectedUtteranceId: staged.utteranceId,
         );
@@ -275,12 +282,16 @@ class VoiceDecisionFlow {
             return const VoiceDecisionApplied(VoiceDecisionEffect.noStaged);
         }
       case VoiceIntent.edit:
-        if (canEdit) return VoiceEditRequested(staged.text);
-        return _repeat(
-          staged,
-          response.topIntent,
-          VoiceReentryReason.unsupported,
-        );
+        if (!canEdit) {
+          return _repeat(
+            staged,
+            response.topIntent,
+            VoiceReentryReason.unsupported,
+          );
+        }
+        final inline = response.edit;
+        if (inline == null) return VoiceEditRequested(staged.text);
+        return _applyInlineEdit(request, staged, inline);
       case VoiceIntent.send:
         if (request.resolveAction &&
             !matchStrictVoiceSend(staged.text).matched) {
@@ -322,6 +333,41 @@ class VoiceDecisionFlow {
       case VoiceIntent.unknown:
         return _repeat(staged, intent, VoiceReentryReason.unknown);
     }
+  }
+
+  /// 应用两阶段决策里 LLM 一次返回的改写结果：与 draft-edits 同样按
+  /// `original_text`/`base_revision` 校验后整段替换，避免多一次网络往返。
+  VoiceDecisionResult _applyInlineEdit(
+    VoiceDecisionRequest request,
+    VoiceStagedUtterance staged,
+    VoiceDraftEditResponse response,
+  ) {
+    final pending = edits.begin(
+      sessionId: request.sessionId,
+      utteranceId: staged.utteranceId,
+      instruction: staged.text,
+    );
+    _voice.releaseStaged();
+    if (pending == null) {
+      return const VoiceDecisionApplied(
+        VoiceDecisionEffect.stale,
+        detail: '有未完成的改写，草稿未变；可重新说一次',
+      );
+    }
+    final outcome = edits.apply(response);
+    if (outcome == VoiceEditOutcome.applied) {
+      clearReentry();
+      return const VoiceDecisionApplied(VoiceDecisionEffect.edited);
+    }
+    // 旧结果不落到新版本：与 _runDraftEdit 的过期分支一致，清掉失败要求，
+    // 不把用户卡在「先重试或放弃改写」。
+    clearReentry();
+    return VoiceDecisionApplied(
+      VoiceDecisionEffect.stale,
+      detail: outcome == VoiceEditOutcome.stale
+          ? '改写结果已过期，草稿未变；可重新说一次'
+          : '改写未执行，草稿未变',
+    );
   }
 
   VoiceDecisionResult _repeat(

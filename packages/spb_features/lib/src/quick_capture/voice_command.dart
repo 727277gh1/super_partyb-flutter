@@ -122,6 +122,33 @@ String normalizeVoiceText(String raw) {
   return text;
 }
 
+/// 纯语气词/口头禅：ASR 噪声不应进入决策或草稿。
+///
+/// 只在整句规范化后精确命中时丢弃，避免把含实词的句子误删。
+const Set<String> _voiceFillerTokens = {
+  '嗯',
+  '恩',
+  '呃',
+  '额',
+  '哦',
+  '唔',
+  '啊',
+  '哎',
+  '唉',
+  '诶',
+  '欸',
+  '嗯嗯',
+  '啊啊',
+  '呃呃',
+  '嗯哼',
+};
+
+bool isVoiceFillerOnly(String raw) {
+  final normalized = normalizeVoiceText(raw);
+  if (normalized.isEmpty) return true;
+  return _voiceFillerTokens.contains(normalized);
+}
+
 /// 一条识别文本的匹配结果。
 ///
 /// ## 为什么用类而不是可空枚举

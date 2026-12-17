@@ -25,6 +25,20 @@ void main() {
     });
   });
 
+  group('纯语气词过滤', () {
+    test('整句只有语气词/标点时丢弃', () {
+      for (final text in ['嗯', '嗯。', ' 呃 ', '啊啊', '嗯嗯！', '……', '']) {
+        expect(isVoiceFillerOnly(text), isTrue, reason: '「$text」应视为噪声');
+      }
+    });
+
+    test('含实词或命令的句子不丢弃', () {
+      for (final text in ['嗯，三点开会', '三点开会', '然后', '那个报告', '嗯嗯好的']) {
+        expect(isVoiceFillerOnly(text), isFalse, reason: '「$text」不是纯语气词');
+      }
+    });
+  });
+
   group('精确匹配', () {
     test('规范说法与别名都命中同一条命令', () {
       expect(matchVoiceCommand('打开设置').command, VoiceCommand.openSettings);
