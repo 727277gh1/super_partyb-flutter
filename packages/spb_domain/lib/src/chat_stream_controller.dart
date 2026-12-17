@@ -24,6 +24,7 @@ import 'timeline_history.dart';
 import 'todo_change.dart';
 import 'tts_status.dart';
 import 'turn_activity.dart';
+import 'turn_stale_watch.dart';
 
 /// 对话流控制器：把 SSE 帧流 + timeline 回填统一成一条对话项流。
 ///
@@ -57,9 +58,12 @@ class ChatStreamController {
          '空值会拼出 /users//chat/stream（见 issue #2）',
        ),
        _api = api,
-       _outbox = outbox,
-       _turnTimeoutOverride = turnTimeoutOverride,
-       _turnTimeout = turnTimeoutOverride {
+       _outbox = outbox {
+    _watch = TurnStaleWatch(
+      api: api,
+      readReduction: () => _reduction,
+      timeoutOverride: turnTimeoutOverride,
+    );
     _history = TimelineHistory(
       api: api,
       userId: userId,
@@ -87,6 +91,7 @@ class ChatStreamController {
   }
 
   late final ChatStreamConnection _connection;
+  late final TurnStaleWatch _watch;
   final ChatApi _api;
   final String userId;
 
@@ -574,7 +579,7 @@ class ChatStreamController {
   /// 「请求已落地、agent 还没产出任何东西」这段空窗期既没有流式标记（增量
   /// 帧还没来）、也没有 `queue_state` / `turn_activity`——归约结果看起来与
   /// 「什么都没发生」一样。唯一能说出「它可能还在跑」的是结构推断（与看门狗
-  /// 武装计时器用的是**同一个**判据，见 `_syncStaleWatch`）。
+  /// 武装计时器用的是**同一个**判据，见 [TurnStaleWatch]）。
   ///
   /// 故它必须是**派生的只读查询**：不写库、不改归约结果（§5.8 三条不变式）。
   ///
@@ -638,8 +643,8 @@ class ChatStreamController {
 
   /// 缓冲已变、[_cachedReduction] 失效（issue #44）。
   ///
-  /// [_emit] 现在把归约**推迟到 microtask**（合并一个 chunk 里的多条增量）。
-  /// 在那之前若有同步读（如 `_syncStaleWatch` 在 `await` 后恢复、或调用方
+  /// [_emit] 把归约推迟到零延迟 Timer（合并一个 chunk 里的多条增量）。
+  /// 在那之前若有同步读（如 [TurnStaleWatch] 到期复核、或调用方
   /// 直接读 [snapshot]），不能拿到旧结果——故置脏，让 [_reduction] 现场重算。
   bool _reductionDirty = false;
 
@@ -701,293 +706,25 @@ class ChatStreamController {
   // `microtask → timer → delayed(zero)`），不是 VSync 对齐——VSync 对齐需要
   // `SchedulerBinding`，纯 Dart 层不用。一个轮次远小于一帧。
   //
-  // ## 为什么是 `Set<String>` 而不是单个 id
-  //
-  // 一个 chunk 内可能含**多个 turn** 的事件（如 turn A 的尾部与 turn B 的
-  // 开头）。[_syncStaleWatch] 的语义是「只重排**触发者**的到期时刻」
-  // （AGENTS.md §5.8 的 per-turn 计时器不变式），故必须保留**全部**触发者；
-  // 只留最后一个会让另一个 turn 的计时器被漏掉。
-  //
-  // null 表示「不是由具体事件触发的同步」（回填 / 乐观回显 / 切换 group），
-  // 与空集合区分开。
   Timer? _emitTimer;
-  Set<String>? _pendingTouchedTurnIds;
 
-  // ==================== 超时兜底（长时间无进展） ====================
-  //
-  // ## 它解决什么问题
-  //
-  // 流式标记（`isStreaming`）只有两条清除路径：`done` 事件与 `start` 事件。
-  // 一旦 `done` 丢失（turn worker 崩溃、长断线、回放窗口被打穿），UI 会**永久**
-  // 停在流式态：光标不停闪、取消按钮永久可点（点下去得到 409）。
-  //
-  // 这里维护一条「距最后一条事件」的看门狗，把「长时间无进展」的 turn 集合
-  // 推送出去，由 UI 停掉光标并给出提示。
-  //
-  // ## 为什么不直接改归约结果（强制封段）
-  //
-  // 详见 [EventReducer.inFlightTurnIds] 的说明：强制封段会制造重复气泡与
-  // 虚假的「工具调用无输出」。故归约结果保持权威，stale 只是一个**派生的
-  // 提示信号**，消费方不得据此写库、不得据此禁用取消。
+  /// 长时间无进展的轮次仅供提示，不能据此写库或禁用取消。
+  Stream<Set<String>> get staleTurnIds => _watch.changes;
+  Set<String> get staleTurnIdsSnapshot => _watch.snapshot;
 
-  /// 生效的超时阈值；null = 尚未解析出（此时**不武装**计时器）。
-  ///
-  /// 解析完成前保持 null 而不是先用 [TurnRuntime.fallback]：一旦先武装，
-  /// 服务端真实值更大时会多一次「判早了又撤销」的抖动。而判 stale 需要分钟级，
-  /// 一次 HTTP 往返的窗口不可观测。
-  Duration? _turnTimeout;
+  /// 和轮次超时阈值来自同一次 turn-runtime 请求。
+  Duration? get attributionFeedbackTTL => _watch.attributionFeedbackTTL;
 
-  /// 测试注入的阈值；非 null 时跳过 HTTP 拉取。
-  final Duration? _turnTimeoutOverride;
-
-  /// 一次性看门狗计时器（**按 turnId 一个**）。
-  ///
-  /// ## 为什么是「一次性 + 每条事件重排」而不是周期 tick
-  ///
-  /// 判据是「距最后一次活动」，等价于「每条事件把到期时刻往后推」。一次性
-  /// 计时器天然表达这一点，且**不读墙钟**——测试可以用 `fake_async` 直接
-  /// `elapse` 到到期时刻，无需注入 Clock（周期 tick 要读 `DateTime.now()`，
-  /// 而 `fake_async` 不伪造它）。
-  ///
-  /// ## 为什么是 per-turn 而不是一个共享计时器
-  ///
-  /// 共享的话，别的 turn 的活动会把本 turn 的到期时刻也推后——一个已经卡死的
-  /// turn 会因「旁边那个还在跑」而永远不被判 stale，兜底等于失效。归约器按
-  /// turnId 去重、单连接下多 turn 并存不常见，但 `done` 只到一半时完全可能。
-  final Map<String, Timer> _staleTimers = {};
-
-  /// 阈值解析完成的信号（仅测试用）。
-  ///
-  /// 生产代码不 await 它：解析是异步的，而判 stale 需要分钟级，不存在可观测
-  /// 竞态。但测试需要一个同步点——在假时区里跑真实 dio 请求永不 resolve
-  /// （见测试文件头说明）。
-  Completer<void>? _turnTimeoutResolved;
-
-  /// 被判定为「长时间无进展」的 turn 集合。
-  final Set<String> _staleTurnIds = {};
-
-  final _staleTurnIdsController = StreamController<Set<String>>.broadcast();
-
-  /// 「长时间无进展」的 turn 集合流（推送全量副本）。
-  ///
-  /// ## 语义是提示，不是终态
-  ///
-  /// turn 可能仍在后台跑。消费方：
-  /// - **可以**据此停掉流式光标、让位提示条；
-  /// - **不得**据此写库、**不得**据此禁用取消——取消正是用户此时唯一的出路。
-  ///
-  /// ## 为什么推送全量集合而不是逐条通知
-  ///
-  /// 与 [activities] / [contextUsage] 同取向：它是「当前状态快照」（哪些 turn
-  /// 现在无进展），而状态快照的全量重建比增量合并简单且不会漂移。集合通常
-  /// 只有 0 或 1 个元素。
-  Stream<Set<String>> get staleTurnIds => _staleTurnIdsController.stream;
-
-  /// 当前 stale 集合快照（供 UI 首帧渲染，避免等下一次推送）。
-  Set<String> get staleTurnIdsSnapshot => Set.unmodifiable(_staleTurnIds);
-
-  /// 当前生效的兜底阈值；null = 尚未解析出（仅测试/诊断用）。
-  @visibleForTesting
-  Duration? get turnTimeout => _turnTimeout;
-
-  /// 归属反馈卡片的有效期；null = 服务端未下发（不做失效判定）。
-  ///
-  /// ## 为什么由控制器持有
-  ///
-  /// 它和 [turnTimeout] 来自**同一个** `GET /api/chat/turn-runtime` 响应，而
-  /// 那次往返已经在 [_resolveTurnTimeout] 里发生。让页面自己再拉一次会多一次
-  /// 请求，且两次响应可能不一致（管理员刚改了 TTL）。
-  ///
-  /// 页面用它给 [FeedbackRequestItem.isExpired] 传 `ttl`，从而把「已失效」的卡
-  /// 直接置灰——而不是等用户点下去才得到 404。
-  Duration? get attributionFeedbackTTL => _attributionFeedbackTTL;
-
-  /// 见 [attributionFeedbackTTL]。
-  ///
-  /// 与 [_turnTimeout] 同寿命：切 group / 重启时**不**清空——它是服务端级配置，
-  /// 与具体对话无关，清了只会让卡片暂时变回可点。
-  Duration? _attributionFeedbackTTL;
-
-  /// 测试专用：直接注入归属反馈有效期（跳过 HTTP 拉取）。
   @visibleForTesting
   void debugSetAttributionFeedbackTTL(Duration? ttl) {
-    _attributionFeedbackTTL = ttl;
+    _watch.attributionFeedbackTTL = ttl;
   }
 
-  /// 阈值解析完成（仅测试用）。
   @visibleForTesting
-  Future<void> get turnTimeoutResolved =>
-      _turnTimeoutResolved?.future ?? Future<void>.value();
+  Duration? get turnTimeout => _watch.timeout;
 
-  /// 重置看门狗（[start] / [switchGroup] 调用：换了 group，旧结论无意义）。
-  void _resetStaleWatch() {
-    for (final t in _staleTimers.values) {
-      t.cancel();
-    }
-    _staleTimers.clear();
-    for (final e in _deferredEchoes.values) {
-      e.cancel();
-    }
-    _deferredEchoes.clear();
-    // 挂起的「本轮触及的 turn」随之失效：切 group / 重启后它们是旧时间线的
-    // turn，若让随后的 flush 拿它们去重排计时器，会武装出无对应项的计时器。
-    _pendingTouchedTurnIds = null;
-    _turnTimeout = _turnTimeoutOverride;
-    if (_staleTurnIds.isNotEmpty) {
-      _staleTurnIds.clear();
-      _pushStaleTurnIds();
-    }
-    // 测试注入了阈值就无需拉取（也避免测试意外的 HTTP 请求）。
-    if (_turnTimeoutOverride != null) {
-      _turnTimeoutResolved = Completer<void>()..complete();
-      return;
-    }
-    final resolved = Completer<void>();
-    _turnTimeoutResolved = resolved;
-    unawaited(_resolveTurnTimeout(resolved));
-  }
-
-  /// 拉取服务端生效的兜底阈值。
-  ///
-  /// 不 await 进 [start]：那会让首屏渲染白等一次往返。
-  Future<void> _resolveTurnTimeout(Completer<void> resolved) async {
-    try {
-      final rt = await _api.turnRuntime();
-      // 已 dispose 或已切到别的 group：本次结果属于上一个上下文，丢弃。
-      //
-      // ⚠️ 不能只判 `_disposed`：切 group 会重新发起一次解析，而旧请求可能
-      // 后返回——它会用上一个 group 的阈值覆盖刚重置的状态，并把已清空的
-      // stale 集合又填回来。
-      if (_disposed || !identical(_turnTimeoutResolved, resolved)) return;
-      final next = rt.effectiveClientTurnTimeout;
-      // 归属反馈有效期与阈值同批下发，顺手记下（见 [attributionFeedbackTTL]）。
-      // 与 next 不同，它**不参与** stale 判定的撤销逻辑，故不触发 _syncStaleWatch。
-      _attributionFeedbackTTL = rt.attributionFeedbackTTL;
-      // 先前若已用较小值判过 stale，而真实阈值更大，说明判早了——撤销。
-      final grew = _turnTimeout != null && next > _turnTimeout!;
-      _turnTimeout = next;
-      if (grew && _staleTurnIds.isNotEmpty) {
-        _staleTurnIds.clear();
-        _pushStaleTurnIds();
-      }
-    } catch (e) {
-      if (_disposed || !identical(_turnTimeoutResolved, resolved)) return;
-      SpbLog.warn('turn 运行时参数拉取失败，使用兜底阈值', {'error': e.toString()});
-      _turnTimeout ??= TurnRuntime.fallback;
-    } finally {
-      if (!resolved.isCompleted) resolved.complete();
-    }
-    _syncStaleWatch();
-  }
-
-  /// 同步看门狗（每次缓冲变更后调用）。
-  ///
-  /// ## 续期只针对「本次事件所属的那些 turn」
-  ///
-  /// [touchedTurnIds] 是本轮被接受的**全部**事件的 turnId 集合（issue #44 起
-  /// 归约被合并到一个 microtask，一个 chunk 内可能含多个 turn）。只有它们
-  /// 的计时器重排：若任意事件都重排全部 turn，一个已卡死的 turn 会被旁边
-  /// 还在跑的 turn（或全局模式下**别的 group** 的事件）无限续期，兜底等于
-  /// 失效。
-  ///
-  /// 为 null 表示「不是由具体事件触发的同步」（如回填、乐观回显）：此时只
-  /// 为新出现的进行中 turn 武装，不重置已有的。
-  ///
-  /// ## 心跳（SSE 注释帧）**不**续期
-  ///
-  /// [_onFrame] 对 `frame.isComment` 提前 return，故 `: heartbeat` 走不到这里。
-  /// 这是**刻意的**：心跳只说明 SSE 连接活着，而 turn worker 崩了心跳照样在
-  /// 流。若让它续期，超时兜底在「worker 崩溃但连接正常」这个主要场景下
-  /// 永不触发。
-  ///
-  /// ## 回填场景：流式标记为空时用结构推断兜底（issue #9）
-  ///
-  /// [EventReducer.inFlightTurnIds] 只看**流式标记**，而流式标记只由 Transient
-  /// 增量帧产生。重开对话时回填的全是落库权威帧 → 集合为空 → 一个仍在服务端
-  /// 运行的 turn 不会被武装，界面静止而用户毫不知情。
-  ///
-  /// 故这里把判据扩为两者之并：
-  /// - 流式标记（实时路径，B1 原有）；
-  /// - [EventReducer.lastTurnMayBeRunning] 的结构推断（回填路径，本轮新增）。
-  ///
-  /// 两者都**只**产出「可能需要兜底」的 turn id 集合，不改归约结果。
-  void _syncStaleWatch({Set<String>? touchedTurnIds}) {
-    if (_disposed || _staleTurnIdsController.isClosed) return;
-
-    final reduction = _reduction;
-    final inFlight = <String>{...EventReducer.inFlightTurnIds(reduction.items)};
-    // 回填路径的兜底判据：流式标记为空时，用「最后一个 turn 有 agent 产物且无
-    // 终态」补上。仅当流式标记没给出任何结论时才加，避免与实时路径重复武装
-    // （实时路径已经覆盖了「增量帧到达」的情形，且那时 lastTurnMayBeRunning
-    // 同样为真，两者取并集不会改变结果，但显式分开让意图可读）。
-    final lastRunning = EventReducer.lastRunningTurnId(
-      reduction.items,
-      terminalTurnIds: reduction.terminalTurnIds,
-    );
-    if (lastRunning.isNotEmpty) inFlight.add(lastRunning);
-
-    // 已结束的 turn：取消它的计时器（不再续期），并从 stale 集合脱出。
-    for (final id in _staleTimers.keys.toList()) {
-      if (!inFlight.contains(id)) _staleTimers.remove(id)?.cancel();
-    }
-    final dropped = _staleTurnIds.difference(inFlight);
-    if (dropped.isNotEmpty) {
-      _staleTurnIds.removeAll(dropped);
-      _pushStaleTurnIds();
-    }
-
-    final timeout = _turnTimeout;
-    if (timeout == null) return;
-    for (final id in inFlight) {
-      final isNew = !_staleTimers.containsKey(id);
-      // 只重排「本轮被触及」的 turn；touchedTurnIds 为 null 时（回填 /
-      // 乐观回显）只武装新出现的，不重置已有的。
-      if (touchedTurnIds != null && !touchedTurnIds.contains(id) && !isNew) {
-        continue;
-      }
-      _staleTimers.remove(id)?.cancel();
-      _staleTimers[id] = Timer(timeout, () => _markTurnStale(id));
-    }
-  }
-
-  /// 看门狗到期：把该 turn 标为「长时间无进展」。
-  ///
-  /// 到期时**确认它仍在进行中**：这中间可能已收到 `done`（那时计时器已被
-  /// [_syncStaleWatch] 取消，但取消与回调触发之间存在竞争窗口）。
-  void _markTurnStale(String turnId) {
-    _staleTimers.remove(turnId);
-    if (_disposed || _staleTurnIdsController.isClosed) return;
-    if (!_isTurnWatchable(turnId)) {
-      return;
-    }
-    if (_staleTurnIds.contains(turnId)) return;
-    _staleTurnIds.add(turnId);
-    _pushStaleTurnIds();
-  }
-
-  /// 某个 turn 当前是否仍需要看门狗（到期确认与武装共用同一判据）。
-  ///
-  /// 必须与 [_syncStaleWatch] 的武装条件完全一致，否则会出现「武装了却立刻
-  /// 被自己撤销」或「到期了却不认」的不一致。
-  bool _isTurnWatchable(String turnId) {
-    if (turnId.isEmpty) return false;
-    final reduction = _reduction;
-    if (EventReducer.inFlightTurnIds(reduction.items).contains(turnId)) {
-      return true;
-    }
-    return EventReducer.lastRunningTurnId(
-          reduction.items,
-          terminalTurnIds: reduction.terminalTurnIds,
-        ) ==
-        turnId;
-  }
-
-  void _pushStaleTurnIds() {
-    if (_staleTurnIdsController.isClosed) return;
-    // 推不可变副本：页面 State 会直接持有它，共享可变集合会在下次变更时
-    // 静默改写它已持有的快照。
-    _staleTurnIdsController.add(Set.unmodifiable(_staleTurnIds));
-  }
+  @visibleForTesting
+  Future<void> get turnTimeoutResolved => _watch.resolved;
 
   /// 开始：回填历史 → 建立 SSE 连接。
   ///
@@ -998,7 +735,11 @@ class ChatStreamController {
     if (_disposed) return Future.value();
     _groupId = groupId;
     _diagnostics.reset();
-    _resetStaleWatch();
+    _watch.reset();
+    for (final echo in _deferredEchoes.values) {
+      echo.cancel();
+    }
+    _deferredEchoes.clear();
     _usage.focus(groupId);
     // 分发进度属于**上一个对话**的那次发送：新页面不该显示它。
     // 同时在飞的 rid 一并作废（它属于旧上下文，晚到的帧不再归因到新页面）。
@@ -1669,9 +1410,7 @@ class ChatStreamController {
     // 撤销，会让「只有工具心跳、没有正文」的长 turn 永久停在 stale。
     //
     // 放在 group 过滤**之后**：其他 group 的事件不得续期本 group 的看门狗。
-    if (event.turnId.isNotEmpty && _staleTurnIds.remove(event.turnId)) {
-      _pushStaleTurnIds();
-    }
+    _watch.noteActivity(event.turnId);
 
     // token_usage：本地增量累加到 group 总量（账单口径）。
     //
@@ -1702,7 +1441,7 @@ class ChatStreamController {
       _connection.recordEventId(event.eventId);
     }
 
-    _emit(touchedTurnId: event.turnId);
+    _emit();
 
     // 一轮结束：把「数据面」快照写进日志/诊断报告。
     //
@@ -1820,13 +1559,10 @@ class ChatStreamController {
   ///
   /// 真正的计算在 [flushEmit] 里，由事件循环任务触发。同一轮次内多次调用只会
   /// 产生一次归约（issue #44，理由见 [_emitTimer] 上方的长注释）。
-  void _emit({String? touchedTurnId}) {
+  void _emit() {
     if (_itemsController.isClosed) return;
     // 缓冲已变 → 缓存的归约结果失效（即使本次不立即重算）。
     _reductionDirty = true;
-    if (touchedTurnId != null && touchedTurnId.isNotEmpty) {
-      (_pendingTouchedTurnIds ??= <String>{}).add(touchedTurnId);
-    }
     // 用 `Timer(Duration.zero, ...)` 而非 `Timer.run`：后者返回 void，无法存入
     // 字段以便取消（切 group / dispose 时要丢掉挂起的合并）。两者都是事件循环
     // **任务**（非 microtask），合并效果实测一致。
@@ -1841,8 +1577,6 @@ class ChatStreamController {
   void flushEmit() {
     _emitTimer?.cancel();
     _emitTimer = null;
-    final touched = _pendingTouchedTurnIds;
-    _pendingTouchedTurnIds = null;
     if (_itemsController.isClosed) return;
     // 用 `_reduction` 而非直接 reduce：若期间已有同步读把它算过，这里直接复用。
     _cachedReduction = _reduction;
@@ -1863,9 +1597,7 @@ class ChatStreamController {
     if (!_ttsStatusController.isClosed) {
       _ttsStatusController.add(reduction.ttsStatus);
     }
-    // 每次缓冲变更都同步看门狗：判据是「距最后一次活动」，故只有
-    // [touched] 里那些 turn 的到期时刻被推后（见 [_syncStaleWatch]）。
-    _syncStaleWatch(touchedTurnIds: touched);
+    _watch.sync();
   }
 
   /// 重拉当前 group 的用量基线（供页面主动刷新，如下拉 / 回到前台）。
@@ -2226,12 +1958,8 @@ class ChatStreamController {
     // 丢弃挂起的合并（其计时器回调会因控制器已关而提前返回）。
     _emitTimer?.cancel();
     _emitTimer = null;
-    _pendingTouchedTurnIds = null;
     final historyClosed = _history.dispose();
-    for (final t in _staleTimers.values) {
-      t.cancel();
-    }
-    _staleTimers.clear();
+    final watchClosed = _watch.dispose();
     await _connection.dispose();
     await _outboxDeliveredSub?.cancel();
     await _outboxFailureSub?.cancel();
@@ -2242,7 +1970,7 @@ class ChatStreamController {
     await usageClosed;
     await _executionStatusController.close();
     await _ttsStatusController.close();
-    await _staleTurnIdsController.close();
+    await watchClosed;
     await historyClosed;
     await _groupUpdatesController.close();
     await _goalUpdatesController.close();

@@ -887,8 +887,8 @@ timeline，只派生 lifecycle）。
 
 - **per-turn 计时器，不是一个共享的**：共享的话，别的 turn 的活动会把本 turn
   的到期时刻也推后——已卡死的 turn 会因「旁边那个还在跑」而永不被判 stale。
-  故 `_syncStaleWatch` 收 `touchedTurnIds`（**集合**，issue #44 起归约被合并，
-  一批里可能有多个触发者），只重排触发者的到期时刻。
+  `TurnStaleWatch.noteActivity` 在实时帧到达时撤销该轮计时，合并归约后由
+  `sync` 补齐计时器。回填和本地回显保留其他轮次原有的到期时刻。
 - **`inFlightTurnIds` 必须包含未完成的 `ToolCallItem`**：长工具（构建/下载/
   检索）期间既无正文也无思考，只有一条 `tool_call`。
 
@@ -921,7 +921,7 @@ turn 与一个回填出来仍在跑的 turn，归约结果**完全一致**
 | `EventReducer.lastTurnMayBeRunning(...)` | 上者为 `streaming` 或 `preparing` | 看门狗「是否需要兜底」 |
 | `EventReducer.lastRunningTurnId(...)` | 上者为真时的那个 turnId | 武装**那一个**计时器 |
 
-`ChatStreamController._syncStaleWatch` / `_markTurnStale` 把判据扩为
+`TurnStaleWatch` 在启动和到期复核时都使用
 「`inFlightTurnIds` ∪ `lastRunningTurnId`」，故实时路径（B1）与回填路径（B1b）
 共用同一条看门狗。
 

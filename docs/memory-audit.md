@@ -26,7 +26,7 @@
 |---|---|---|---|
 | A1 | 事件缓冲区 `maxBufferEvents`，`_trimBuffer()` 按整轮裁剪 + 紧邻增量合并 `_coalesceIntoTail`（2600 token 回复占 1 槽位） | 2000 条 | `packages/spb_domain/lib/src/chat_stream_controller.dart:142`、`:1207`、`:1109` |
 | A2 | 归约结果缓存 `_cachedReduction` + 脏标记（单份缓存，非累积） | O(1) 份 | `chat_stream_controller.dart:388` 附近 |
-| A3 | `switchGroup` / `dispose` 清空缓冲、activities、gate 决策、usage、`_staleTimers`、11 个 StreamController | 切对话即清 | `chat_stream_controller.dart:767` 附近、`:1769` 附近 |
+| A3 | 切组清空对话缓冲和派生状态，切组与销毁都取消当前轮次的 `_staleTimers` | 切对话即清 | `chat_stream_controller.dart`、`turn_stale_watch.dart` |
 | A4 | 离线 timeline 缓存三层上限（每 group 条数 / 单 payload / 全库字节，LRU 淘汰） | 2000 条 / 64KB / 64MB | `packages/spb_data/lib/src/timeline_cache_store.dart:20`–`:22`、`:172` |
 | A5 | group 列表缓存整表替换（先删后插，无残留行） | 每用户一份 | `packages/spb_data/lib/src/group_cache_store.dart:64`–`:73` |
 | A6 | 同步状态 `SyncStateStore.save` 同事务整体替换 | 每状态键一份 | `packages/spb_data/lib/src/sync_state_store.dart:50` 附近 |

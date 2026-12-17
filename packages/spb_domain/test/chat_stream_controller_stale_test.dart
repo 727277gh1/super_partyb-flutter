@@ -224,6 +224,21 @@ void main() {
       });
     });
 
+    test('插入本地回显不应延后正在流式输出的轮次超时', () {
+      fakeAsync((async) {
+        final sse = _FakeSseClient();
+        final c = boot(async, sse);
+        pushStreaming(async, sse);
+        async.elapse(const Duration(seconds: 29));
+        c.injectLocalUserMessage(input: '排队中', groupId: 'grp_1', pending: true);
+        drain(async);
+        async.elapse(const Duration(seconds: 1));
+        expect(c.staleTurnIdsSnapshot, {'turn_1'});
+        c.dispose();
+        async.flushMicrotasks();
+      });
+    });
+
     test('判 stale 后同 turn 又有事件 → 立即脱出', () {
       fakeAsync((async) {
         final sse = _FakeSseClient();

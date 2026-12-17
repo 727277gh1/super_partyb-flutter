@@ -277,15 +277,12 @@ issue 原文建议用 `scheduleMicrotask` 合并，并给出理由「microtask �
 
 #### 三个设计要点
 
-1. **`touchedTurnIds` 必须是 `Set`**，不能只留最后一个。一批里可能含**多个
-   turn** 的事件（turn A 的尾部 + turn B 的开头）。只留最后一个会让另一个 turn
-   的看门狗计时器不被重排 → 它会按**原**到期时刻被判 stale（误报）。
+1. **逐帧记录活动，按批恢复计时**。一批里可能含多个 turn 的事件。
+   `TurnStaleWatch` 收到实时帧就取消对应轮次的旧计时器，合并归约后只补齐仍在运行且缺少计时器的轮次。回填和本地回显保留已有期限。
 2. **`_reductionDirty` 脏标记 + 同步兜底**。归约被推迟后，`snapshot` /
    `gateDecisionsSnapshot` 等同步读不能拿到旧缓存。置脏后 `_reduction` getter
    现场重算（有专门用例钉住「push 后不 await 直接读就是新内容」）。
-3. **dispose / switchGroup 丢弃挂起的合并**。`dispose` 取消计时器（
-   `hasPendingEmit` 断言）；`switchGroup` 清 `_pendingTouchedTurnIds`——后者是
-   fail-safe 路径（清与不清在现有断言下不可观测），已在代码里注明。
+3. **切组和销毁**。`dispose` 取消挂起的归约计时器，切组时清空旧时间线。两者都取消旧轮次计时器并使在途的阈值请求失效。
 
 #### 效果
 
@@ -614,7 +611,7 @@ Turn B 需要用户确认 → 去重闸看到 pending → 跳过
 | `server/chat_runtime.go` | 响应新增字段；下发**生效值**（含管理员覆盖），不是编译期常量 |
 | `spb_models.TurnRuntime` | `attributionFeedbackTTLSeconds` + `attributionFeedbackTTL`（上限 7 天，`null` = 未下发） |
 | `spb_domain.FeedbackRequestItem.isExpired({ttl, now})` | 纯判据，`now` 可注入便于固定时钟 |
-| `spb_domain.ChatStreamController` | 与 `_turnTimeout` 同批记下（同一次 HTTP 往返） |
+| `spb_domain.TurnStaleWatch` | 与轮次超时阈值同一次请求获取，`ChatStreamController` 暴露有效期 |
 | `spb_features.FeedbackRequestCard` | 新增 `expired` 参数 |
 | `spb_features.ConversationPage` | `expired: item.isExpired(ttl: _feedbackTTL)` |
 

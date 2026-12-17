@@ -266,7 +266,7 @@ void main() {
     test('push 之后立刻读 snapshot 就已是新内容（不等计时器）', () async {
       // `_reduction` 是缓存。若合并把缓存置脏却不提供同步兜底，那么
       // 「push 后立刻读 snapshot」会拿到**上一次**归约的结果——调用方
-      // （如 `_syncStaleWatch`、页面初始化）会据此做出错误决策。
+      // （如 `TurnStaleWatch`、页面初始化）会据此做出错误决策。
       final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
       await c.start();
       await settle();
@@ -314,7 +314,7 @@ void main() {
     test('一批里两个 turn 的增量都到达时，两个计时器都被重排', () async {
       // ## 为什么这条必须存在
       //
-      // `_syncStaleWatch` 的语义是「只重排**触发者**的到期时刻」。合并后一批
+      // `TurnStaleWatch` 只重排活动轮次的到期时刻。合并后一批
       // 事件可能有**多个**触发者——若实现只保留「最后一个 touchedTurnId」，
       // 另一个 turn 的计时器就不会被重排，它会比预期更早判 stale（误报）。
       //
@@ -366,7 +366,7 @@ void main() {
     });
 
     test('一批含两个 turn 的增量时，**两个**计时器都被重排（不能只留最后一个）', () async {
-      // ## 这条是 `_pendingTouchedTurnIds` 必须是**集合**的直接证据
+      // ## 同批事件触及的每个轮次都需要续期
       //
       // 场景：A、B 两个 turn 都已在跑、都已有计时器。此时一批事件里**两者都有**
       // 增量。若实现只保留「最后一个 touchedTurnId」（如 B），A 的计时器不会被
@@ -527,9 +527,7 @@ void main() {
 
   group('归约合并：切 group / dispose 丢弃挂起的合并', () {
     test('切 group 后挂起的合并不得用旧 touched turn 武装计时器', () async {
-      // 切 group 会 `_resetStaleWatch`（清计时器）。若挂起的
-      // `_pendingTouchedTurnIds` 不被丢弃，随后的 flush 会拿旧时间线的 turn
-      // 去重排计时器——武装出一个 items 里根本不存在的 turn。
+      // 切组会清空看门狗。挂起的归约只能为新时间线里的轮次计时。
       final c = ChatStreamController(
         sse: sse,
         api: api,
