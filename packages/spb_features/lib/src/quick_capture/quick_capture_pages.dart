@@ -17,6 +17,7 @@ import '../settings/voice_activation_card.dart';
 import 'assistant_view.dart';
 import 'capture_attachments.dart';
 import 'capture_submission.dart';
+import 'continuous_capture_session.dart';
 import 'current_reply_session.dart';
 import 'voice_command.dart';
 import 'voice_draft_edit_panel.dart';
@@ -341,24 +342,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 故用「见过 active 相位」作为已开始的证据，再按 `off` 判结束。
   bool _commandArmed = false;
 
-  /// 连续听写会话（默认关闭；只有用户点「连续听写」才启动）。
-  ///
-  /// 草稿版本、撤销和「哪一句算过期」只在 [ContinuousVoiceSession] 里判断，
-  /// 页面只负责把平台采集相位适配成 domain 事件（`beginUtterance` 在进入
-  /// 转写时调用）。
-  late ContinuousVoiceSession _continuousSession;
-
-  /// 决策候选会话：有界候选 + 发送资格（V2）。
-  /// 决策候选会话：有界候选 + 发送资格（V2）。
-  late VoiceDecisionSession _decisionSession;
-
-  /// 改写/重录会话：快照、diff、撤销与重录目标。
-  /// 改写/重录会话：快照、diff、撤销与重录目标。
-  late VoiceDraftEditSession _editSession;
-
-  late final VoiceDecisionFlow _decisions;
-
-  late VoiceDraftEditController _draftEditor;
+  late final ContinuousCaptureSession _capture;
+  ContinuousVoiceSession get _continuousSession => _capture.draft;
+  VoiceDecisionSession get _decisionSession => _capture.edits.decisions;
+  VoiceDraftEditSession get _editSession => _capture.edits;
+  VoiceDecisionFlow get _decisions => _capture.decisions;
+  VoiceDraftEditController get _draftEditor => _capture.editor;
 
   bool get _editBusy => _draftEditor.isBusy;
 
@@ -373,11 +362,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   int get _handsFreeLeaseRevision => _replyPlayback.leaseRevision;
   String? _handsFreeNotice;
 
-  /// 用户主动暂停/结束了监听：在用户重新开启之前，回复轮次也不开麦。
-  ///
-  /// 全程监听下默认只要页面在前台就听（§11.30）；但“结束听写”是明确的
-  /// 隐私意愿，提交一条消息不能把它推翻。
-  bool _listeningPaused = false;
+  bool get _listeningPaused => _capture.listeningPaused;
 
   bool get _handsFreeManaged =>
       handsFree && _handsFreeStage != ReplyPlaybackStage.idle;
@@ -444,9 +429,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   void _pauseReplyLoop(String message) {
     _invalidateHandsFree();
-    _continuousStarting = false;
     _currentReply.stopPlayback();
-    _continuousSession.stop();
+    _capture.detach();
     unawaited(widget.voiceActivation?.stopReplyMonitoring());
     _setPlaybackHint(message);
     _handsFreeNotice = '麦克风未开启';
@@ -483,7 +467,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _stopReplyPlaybackAndListen() {
     if (!_handsFreeManaged) return;
     _logHandsFree('停止播报并暂停监听');
-    _listeningPaused = true;
+    _capture.suppressListening();
     _pauseReplyLoop('已停止播报，暂停监听');
   }
 
@@ -526,7 +510,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
             voice.canResumeAfterReply &&
             voice.leaseLossRevision == lease;
       },
-      onResuming: () => _continuousStarting = true,
+      onResuming: () => _resumingRound = round,
       resume: () async =>
           await widget.voiceActivation?.resumeAfterReply(
             onLocalCommand: _consumeLocalCommand,
@@ -559,7 +543,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       case ReplyPlaybackSettlement.failed:
         _pauseReplyLoop('恢复监听失败');
     }
-    _continuousStarting = false;
+    _resumingRound = null;
     if (mounted) setState(() {});
   }
 
@@ -649,18 +633,16 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     return _replyAudioByTurn[turn.turnId] ?? const [];
   }
 
-  int _voiceActionEpoch = 0;
+  int get _voiceActionEpoch => _capture.actionEpoch;
 
   /// 本页当前绑定的账号（首次事件时初始化）；变化即视为切账号/换会话。
   /// 本页当前绑定的账号（首次事件时初始化）；变化即视为切账号/换会话。
   String? _accountScope;
 
-  /// 正在等待控制器进入连续模式。
-  ///
-  /// 开麦期间控制器会先通知一次 `off/continuous=false`，页面不能把这当成
-  /// 「外部结束了连续听写」而撤掉刚开启的会话；只有本页主动等待结束后，
-  /// `!continuousMode && phase == off` 才表示会话真的被外部结束。
-  bool _continuousStarting = false;
+  // 播放收尾只在所属轮次内阻止重复开麦。
+  int? _resumingRound;
+  bool get _continuousStarting =>
+      _capture.starting || _resumingRound == _handsFreeRound;
 
   int _pageActivityEpoch = 0;
   ModalRoute<dynamic>? _pageRoute;
@@ -687,15 +669,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   bool _screenAwakeApplied = false;
   Future<void> _screenAwakeTail = Future.value();
 
-  /// 决策请求的会话关联 ID（每次重新开启连续输入更换；不是凭证）。
-  /// 决策请求的会话关联 ID（每次重新开启连续输入更换；不是凭证）。
-  late String _voiceSessionId;
+  String get _voiceSessionId => _capture.sessionId;
 
   bool get _decideBusy => _decisions.busy;
   bool _switchingToHandsFree = false;
 
-  bool get _continuousActive =>
-      _continuousSession.phase != ContinuousVoicePhase.off;
+  bool get _continuousActive => _capture.active;
 
   @override
   void initState() {
@@ -711,23 +690,22 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _currentReply.addListener(_onSessionChanged);
     _accountScope = widget.submissionAccountId?.call() ?? '';
     _controller.text = widget.initialText;
-    _continuousSession = ContinuousVoiceSession(
+    _capture = ContinuousCaptureSession(
       initialText: widget.initialText,
-    );
-    _decisionSession = VoiceDecisionSession(voice: _continuousSession);
-    _editSession = VoiceDraftEditSession(
-      voice: _continuousSession,
-      decisions: _decisionSession,
-    );
-    _draftEditor = VoiceDraftEditController(_editSession);
-    _decisions = VoiceDecisionFlow(
-      _editSession,
+      isActive: (voice) =>
+          mounted && _pageActive && identical(widget.voiceActivation, voice),
+      onChanged: _onSessionChanged,
+      onWarning: (message) {
+        _logHandsFree('开麦失败', {
+          'hasError': widget.voiceActivation?.error != null,
+        });
+        _hint = Hint(message, HintKind.warn);
+      },
       onReentry: (reason) {
         _logHandsFree('进入重输', {'reason': reason.name});
         _handsFreeCue(_HandsFreeCue.needsRepeat);
       },
     );
-    _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     if (widget.initialError != null) {
       _hint = Hint(widget.initialError!, HintKind.error);
     }
@@ -805,15 +783,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _deactivateInputPage({bool deferCapture = false}) {
     _pageActivityEpoch++;
     widget.handsFreeWakeIntent?.clear();
-    _cancelInFlightVoice('输入页已不可见');
     final ownsCapture =
         _continuousActive ||
         _continuousStarting ||
         _commandMode ||
         (widget.voiceActivation?.monitoringReply ?? false);
-    _continuousSession.stop();
-    _decisions.clear();
-    _editSession.invalidate('输入页已不可见');
+    _capture.reset('输入页已不可见');
     _commandMode = false;
     _commandArmed = false;
     if (ownsCapture) {
@@ -899,6 +874,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     if (oldWidget.voiceActivation != widget.voiceActivation) {
       oldWidget.voiceActivation?.removeListener(_onVoiceChanged);
+      if (_continuousActive || _capture.starting) {
+        _capture.reset('语音设备已更换', newSession: true);
+        unawaited(oldWidget.voiceActivation?.stopContinuous());
+      }
       widget.voiceActivation?.addListener(_onVoiceChanged);
       _onVoiceChanged();
     }
@@ -1018,13 +997,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (_currentReply.accountId != null) _stopVoiceReplyWaiting(resume: false);
     if (_handsFreeManaged) {
       _invalidateHandsFree();
-      _continuousSession.stop();
+      _capture.detach();
     }
     if (_continuousActive &&
         !(widget.voiceActivation?.continuousMode ?? false)) {
-      _continuousSession.stop();
-      _decisions.stopCapture();
-      _editSession.invalidate('唤醒后重新接管连续输入');
+      _capture.end('唤醒后重新接管连续输入');
     }
     if (!_continuousActive) {
       unawaited(_startContinuousMode());
@@ -1051,10 +1028,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
             voice.phase == VoiceActivationPhase.paused)) {
       // 租约丢失/采集失败可能发生在处理一句话时；立即撤掉该句动作权限，
       // 回到显式「开始听」，不能留下虚假的监听态或不可继续的 processing。
-      _cancelInFlightVoice('连续采集已结束');
-      session.stop();
-      _decisions.stopCapture();
-      _editSession.invalidate('连续采集已结束');
+      _capture.end('连续采集已结束');
       _hint = Hint(
         voice.error ?? voice.leaseLossReason ?? '连续听写已结束，草稿已保留',
         HintKind.warn,
@@ -1192,7 +1166,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         !voice.continuousMode &&
         voice.phase == VoiceActivationPhase.off &&
         session.canListen) {
-      session.stop();
+      _capture.detach();
       _hint = Hint(voice.error ?? '连续听写已结束，草稿已保留', HintKind.warn);
     }
     if (voice.leaseLossReason != null && session.isProcessing) {
@@ -1595,10 +1569,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   }
 
   /// 显式开启连续听写（默认关闭；不允许唤醒词或听写入口隐式开启）。
-  /// 显式开启连续听写（默认关闭；不允许唤醒词或听写入口隐式开启）。
   Future<void> _startContinuousMode() async {
     if (!_pageActive) return;
-    final activityEpoch = _pageActivityEpoch;
     final voice = widget.voiceActivation;
     if (voice == null) {
       setState(() => _hint = const Hint('当前入口不支持语音输入', HintKind.warn));
@@ -1616,167 +1588,66 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         monitoring: _roundMonitoring,
         leaseRevision: voice.leaseLossRevision,
       );
-      _listeningPaused = false;
       _handsFreeNotice = null;
       _currentReply.stopPlayback();
     }
     _logHandsFree('开始听写');
-    _cancelInFlightVoice('开始新的连续听写');
-    _voiceSessionId =
-        'vs${DateTime.now().microsecondsSinceEpoch}-$_voiceActionEpoch';
     if (_commandMode) _exitCommandMode();
-    final session = _continuousSession..start();
-    // 唤醒极快时，转写结果可能先于页面挂载到达。这里先为它登记 utterance，
-    // 后续 `_onVoiceChanged` 才能按连续会话决策/暂存；不能拖到通用监听里做，
-    // 否则迟到的重复转写也会被当成本轮新输入再次追加。
-    final pendingText = voice.transcript;
-    if (session.canListen &&
-        pendingText != null &&
-        pendingText.isNotEmpty &&
-        (voice.phase == VoiceActivationPhase.transcribing ||
-            voice.phase == VoiceActivationPhase.review)) {
-      session.beginUtterance();
-    }
     _focusNode.unfocus();
-    setState(() => _hint = null);
-    _continuousStarting = true;
-    try {
-      if (handsFree && _voiceReplyPlayerControl.attached) {
-        await _voiceReplyPlayerControl.stop();
-        if (!mounted || !_pageActive || activityEpoch != _pageActivityEpoch) {
-          return;
-        }
-      }
-      await voice.startContinuousListening(
-        onLocalCommand: handsFree ? _consumeLocalCommand : null,
-      );
-    } catch (_) {
-      // 播放器无法确认停止时不得开麦，保留按钮供设备恢复后重试。
-      _pauseReplyLoop('无法停止回复播放');
-      return;
-    } finally {
-      _continuousStarting = false;
-    }
-    if (!mounted || !_pageActive) {
-      // 页面在开麦期间被关掉或覆盖：此时 `_continuousActive` 还没来得及变 true，
-      // 页面 dispose 的停止逻辑会提前返回。这里补一次停止，避免采集与看门狗
-      // 在页面已经不存在后继续运行。
-      if (voice.continuousMode) await voice.stop();
-      return;
-    }
-    if (activityEpoch != _pageActivityEpoch) return;
-    const started = {
-      VoiceActivationPhase.starting,
-      VoiceActivationPhase.listening,
-      VoiceActivationPhase.recording,
-      VoiceActivationPhase.transcribing,
-      VoiceActivationPhase.review,
-    };
-    if (!voice.continuousMode || !started.contains(voice.phase)) {
-      _logHandsFree('开麦失败', {'hasError': voice.error != null});
-      session.stop();
-      setState(
-        () =>
-            _hint = Hint(voice.error ?? '无法开始连续听写，请检查麦克风权限后重试', HintKind.warn),
-      );
-      return;
-    }
-    setState(() {});
+    _hint = null;
+    await _capture.start(
+      voice,
+      stopPlayback: handsFree && _voiceReplyPlayerControl.attached
+          ? _voiceReplyPlayerControl.stop
+          : null,
+      onLocalCommand: handsFree ? _consumeLocalCommand : null,
+      onPlaybackFailure: () => _pauseReplyLoop('无法停止回复播放'),
+    );
   }
 
-  /// 暂停 / 恢复连续听写（暂停只关麦，草稿与撤销历史保留）。
   /// 暂停 / 恢复连续听写（暂停只关麦，草稿与撤销历史保留）。
   Future<void> _toggleContinuousPause() async {
     final voice = widget.voiceActivation;
     if (voice == null || !_continuousActive || !_pageActive) return;
     if (handsFree && _handsFreeManaged) {
-      _listeningPaused = true;
+      _capture.suppressListening();
       _pauseReplyLoop('已暂停监听');
       return;
     }
     if (handsFree && !voice.continuousMode) {
-      _continuousSession.stop();
+      _capture.detach();
       await _startContinuousMode();
       return;
     }
-    final paused =
-        _continuousSession.phase == ContinuousVoicePhase.paused ||
-        voice.continuousIdle;
-    if (paused) {
-      _listeningPaused = false;
-      _continuousStarting = true;
-      _continuousSession.resume();
-      setState(() {});
-      try {
-        await voice.resumeContinuous();
-      } finally {
-        _continuousStarting = false;
-      }
-      if (!mounted || !_pageActive) return;
-      if (!voice.continuousMode ||
-          voice.phase == VoiceActivationPhase.error ||
-          voice.phase == VoiceActivationPhase.paused) {
-        _continuousSession.stop();
-        _hint = Hint(voice.error ?? '无法恢复采集', HintKind.warn);
-      }
-    } else {
-      _listeningPaused = true;
-      _cancelInFlightVoice('暂停连续听写');
-      if (_continuousSession.isProcessing) {
-        _continuousSession.fail('已暂停，未完成的语音动作已取消');
-      }
-      _continuousSession.pause();
-      setState(() {});
-      await voice.pauseContinuous();
-    }
-    if (mounted) setState(() {});
+    await _capture.togglePause(voice);
   }
 
-  /// 结束连续听写：草稿保留，麦克风释放，在途请求取消。
-  ///
-  /// **不**把未完成的重输问题当作「已跳过」：用户只是关麦，不是放弃那句话。
-  /// 问题继续阻止提交（按钮/Enter/语音都受门控），重新开麦后可重说、可
-  /// 「跳过这句」，或直接手改草稿让旧上下文失效。
-  Future<void> _stopContinuousMode({String? message}) async {
+  Future<void> _stopContinuousMode() async {
     if (!_continuousActive) return;
-    _listeningPaused = true;
+    final stopping = _capture.stop(
+      widget.voiceActivation,
+      handsFree: handsFree,
+    );
     if (handsFree) {
       _invalidateHandsFree();
       _handsFreeNotice = '已结束采集';
-      await _voiceReplyPlayerControl.stop();
       _currentReply.stopPlayback();
     }
-    _cancelInFlightVoice('结束连续听写');
-    _continuousSession.stop();
-    _decisions.stopCapture();
-    _editSession.invalidate('连续听写已结束');
     final unresolved = _decisions.hasUnresolved;
     _logHandsFree('结束听写', {'unresolved': unresolved});
     setState(
       () => _hint = Hint(
-        message ??
-            (unresolved
-                ? '已结束连续听写；草稿已保留，上一句还没处理完（重新开麦后可重说或跳过）'
-                : '已结束连续听写；草稿已保留'),
+        unresolved ? '已结束连续听写；草稿已保留，上一句还没处理完（重新开麦后可重说或跳过）' : '已结束连续听写；草稿已保留',
         unresolved ? HintKind.warn : HintKind.info,
       ),
     );
-    if (handsFree) {
-      await widget.voiceActivation?.stop();
-    } else {
-      await widget.voiceActivation?.stopContinuous();
-    }
+    await Future.wait([
+      stopping,
+      if (handsFree) _voiceReplyPlayerControl.stop(),
+    ]);
   }
 
-  /// 取消在途决策/改写请求（离页、停止、切账号、手动改稿、开始新会话）。
-  ///
-  /// 立即收回旧请求的写权限与 busy 所有权，再通知网络取消。
-  /// 即使假接口或网络取消来不及，旧成功/失败/finally 也不能再影响新请求。
-  void _cancelInFlightVoice(String reason) {
-    _voiceActionEpoch++;
-    _decisions.cancel(reason);
-    _draftEditor.cancel(reason);
-  }
+  void _cancelInFlightVoice(String reason) => _capture.cancelActions(reason);
 
   _VoiceActionScope _captureVoiceAction() => _VoiceActionScope(
     epoch: _voiceActionEpoch,
@@ -1823,15 +1694,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _resetVoiceSession(String reason, {bool showHint = true}) {
     _pageActivityEpoch++;
     _cancelVoiceReply();
-    _cancelInFlightVoice(reason);
-    _continuousSession.stop();
-    _decisions.clear();
-    _editSession.invalidate(reason);
+    _capture.reset(reason, newSession: true);
     _groupTurns = const [];
     _replyAudioByTurn.clear();
     _turnsEpoch++;
     _historyExpanded = false;
-    _voiceSessionId = 'vs${DateTime.now().microsecondsSinceEpoch}';
     // 上一账号的转写不能落进新账号的草稿：先丢弃结果再停采集，否则控制器里
     // 残留的 transcript 会在「非连续模式」分支被当作正文追加。
     widget.voiceActivation?.discardTranscript();
@@ -2031,12 +1898,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   /// 取消本次交互时保留草稿，等待设备停止后再显示提示。
   Future<void> _applyCancel() async {
-    final session = _continuousSession;
     final voice = widget.voiceActivation;
     _cancelInFlightVoice('取消本次语音输入');
     final epoch = _voiceActionEpoch;
     if (_continuousActive) {
-      session.stop();
+      _capture.detach();
       await (voice?.stopContinuous() ?? Future<void>.value());
     }
     if (!mounted || epoch != _voiceActionEpoch || _syncAccountScope()) return;
@@ -2249,7 +2115,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _cancelInFlightVoice('切换到免手对话');
         _commandMode = false;
         _commandArmed = false;
-        _continuousSession.stop();
+        _capture.detach();
         await widget.voiceActivation?.stop();
       }
       if (canSwitch()) open();
@@ -2315,10 +2181,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _pageActivityEpoch++;
     _requestScreenAwake(false);
     // 页面临走时停掉连续会话：否则麦克风会在页面已不存在时继续采集。
-    _cancelInFlightVoice('输入页已关闭');
-    if (_continuousActive || _commandMode) {
-      _continuousSession.stop();
-      _decisions.clear();
+    final ownsCapture = _continuousActive || _capture.starting || _commandMode;
+    _capture.reset('输入页已关闭');
+    if (ownsCapture) {
       unawaited(
         (_commandMode
                 ? widget.voiceActivation?.stop()
@@ -2542,7 +2407,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         // 页面的听写会话也随之中止，顶栏开关回到「开始听」而不是假装还在听。
         if (!current()) return;
         _replyPlayback.disableMonitoring();
-        _continuousSession.stop();
+        _capture.detach();
         _hint = const Hint('麦克风暂不可用，本轮只能用按钮停止或跳过', HintKind.info);
       }
     }
@@ -2557,7 +2422,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       });
       if (handsFree) {
         _invalidateHandsFree();
-        _continuousSession.stop();
+        _capture.detach();
       }
       _hint = switch ((result.status, outcome.thrownError)) {
         (SubmissionAcceptance.acceptanceUnknown, _) => const Hint(
@@ -2581,7 +2446,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     if (_continuousActive && !handsFree) {
-      _continuousSession.stop();
+      _capture.detach();
       unawaited(widget.voiceActivation?.stopContinuous());
     }
     _controller.clear();

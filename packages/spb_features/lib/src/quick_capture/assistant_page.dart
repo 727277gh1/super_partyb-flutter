@@ -216,7 +216,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
                 if (_handsFreeStage == ReplyPlaybackStage.playing) {
                   _stopReplyPlaybackAndListen();
                 } else {
-                  _listeningPaused = true;
+                  _capture.suppressListening();
                   _pauseReplyLoop('已暂停监听');
                 }
               } else if (_continuousActive) {
