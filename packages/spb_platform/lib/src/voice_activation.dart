@@ -364,6 +364,10 @@ class VoiceActivationController extends ChangeNotifier {
   bool get continuousMode => _continuous;
   bool _continuous = false;
 
+  // 进入连续模式前还要等初始化和旧流关闭。此时 stopContinuous 也要能撤销请求，
+  // 但不能递增设备 _epoch，否则会误伤仍在运行的唤醒监听。
+  int _continuousRequest = 0;
+
   /// 连续会话是否因空闲/用户暂停而停在 `paused`，草稿仍保留。
   bool get continuousIdle => _continuousIdle;
   bool _continuousIdle = false;
@@ -830,8 +834,17 @@ class VoiceActivationController extends ChangeNotifier {
     bool Function(LocalVoiceCommand)? onLocalCommand,
   }) async {
     _replySuspended = false;
+    final request = ++_continuousRequest;
+    final epoch = _epoch;
+    bool stale() =>
+        request != _continuousRequest ||
+        epoch != _epoch ||
+        _disposed ||
+        !_foreground ||
+        _editingTemplates ||
+        _manualUsers > 0;
     await initialize();
-    if (_disposed || !_foreground || _editingTemplates || _manualUsers > 0) {
+    if (stale()) {
       return;
     }
     if (_continuous) return;
@@ -863,7 +876,7 @@ class VoiceActivationController extends ChangeNotifier {
     } catch (_) {
       // 设备已不可用；下面的 _open 会给出可控提示。
     }
-    if (_disposed || !_foreground) return;
+    if (stale()) return;
     _continuous = true;
     _continuousIdle = false;
     _leaseLossReason = null;
@@ -906,6 +919,7 @@ class VoiceActivationController extends ChangeNotifier {
   /// 否则用户说完一次就得再去设置里手动打开监听。手动进入连续模式（唤醒原本
   /// 关闭）则保持关闭，不擅自开麦。
   Future<void> stopContinuous() async {
+    _continuousRequest++;
     if (!_continuous) return;
     final restoreWake = _restoreWakeAfterContinuous;
     _restoreWakeAfterContinuous = false;

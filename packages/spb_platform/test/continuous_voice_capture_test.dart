@@ -18,6 +18,7 @@ class _FakeSource implements PcmAudioSource, PcmAudioEventSource {
   int starts = 0;
   int stops = 0;
   bool failStart = false;
+  Completer<void>? stopBarrier;
 
   @override
   Stream<PcmAudioSourceEvent> get events => _events.stream;
@@ -33,6 +34,7 @@ class _FakeSource implements PcmAudioSource, PcmAudioEventSource {
   @override
   Future<void> stop() async {
     stops++;
+    await stopBarrier?.future;
     final current = stream;
     stream = null;
     if (current != null && !current.isClosed) await current.close();
@@ -107,6 +109,33 @@ void main() {
     controller.dispose();
     await _flush();
   });
+
+  for (final fullStop in [false, true]) {
+    for (final closing in [false, true]) {
+      test(
+        '连续听写在${closing ? '释放旧流' : '初始化'}时停止，迟到结果不开麦（全停=$fullStop）',
+        () async {
+          final barrier = Completer<void>();
+          if (closing) source.stopBarrier = barrier;
+          final starting = controller.startContinuousListening();
+          if (closing) {
+            await _flush();
+            expect(source.stops, 1);
+          }
+          final stopping = fullStop
+              ? controller.stop()
+              : controller.stopContinuous();
+          barrier.complete();
+          await Future.wait([starting, stopping]);
+          expect(source.starts, 0);
+          expect(controller.continuousMode, isFalse);
+          await controller.startContinuousListening();
+          expect(source.starts, 1);
+          expect(controller.continuousMode, isTrue);
+        },
+      );
+    }
+  }
 
   /// 以 20 ms 帧推进假时钟后再投喂，使空闲预算可确定性地累计。
   void feed(List<Uint8List> frames) {
