@@ -1,9 +1,44 @@
+import 'dart:async';
+
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:test/test.dart';
 
 import 'support/chat_stream_controller_harness.dart';
+
+class _OverlappingPages extends ChatApi {
+  _OverlappingPages() : super(dio);
+
+  final pending = Completer<CursorPage<ChatEvent>>();
+  final cursors = <String?>[];
+
+  CursorPage<ChatEvent> page(List<int> ids) => CursorPage(
+    items: [
+      for (final id in ids)
+        ChatEvent.fromJson(
+          sseEvent(
+            EventTypes.userMessage,
+            id: 'e$id',
+            turnId: 't$id',
+            globalSeq: id,
+          ),
+        ),
+    ],
+  );
+
+  @override
+  Future<CursorPage<ChatEvent>> groupTimeline(
+    String groupId, {
+    int limit = 200,
+    String? beforeGlobalSeq,
+  }) async {
+    cursors.add(beforeGlobalSeq);
+    if (beforeGlobalSeq == '5') return pending.future;
+    if (beforeGlobalSeq == '2') return page([1]);
+    return page(cursors.length == 1 ? [5, 6] : [2, 3, 4, 5, 6]);
+  }
+}
 
 void main() {
   setUpHarness();
@@ -31,6 +66,27 @@ void main() {
     sse.emitState(SseState.connected);
     await pumpEventQueue();
   }
+
+  test('补拉覆盖了在途翻页，旧页不宣告到顶，继续使用新的历史边界', () async {
+    final pages = _OverlappingPages();
+    final chat = ChatStreamController(
+      sse: sse,
+      api: pages,
+      userId: 'usr_1',
+      replayGapProbeDelay: Duration.zero,
+    );
+    addTearDown(chat.dispose);
+    await chat.start(groupId: 'grp_1');
+    final older = chat.loadOlder(limit: 2);
+    sse.emitState(SseState.connected);
+    await pumpEventQueue();
+    expect(chat.timelineDiagnostics().oldestLoadedGlobalSeq, 2);
+    pages.pending.complete(pages.page([3, 4]));
+    expect(await older, isTrue);
+    expect(await chat.loadOlder(limit: 2), isFalse);
+    expect(pages.cursors, [null, '5', null, '2']);
+    expect(chat.bufferedEventIds, ['e1', 'e2', 'e3', 'e4', 'e5', 'e6']);
+  });
 
   test('首次连接没有游标时不重复回填', () async {
     final calls = mockTimelineSequence([[]]);

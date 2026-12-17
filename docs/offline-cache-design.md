@@ -17,7 +17,7 @@
 |---|---|---|
 | 1 | 缓存什么 | **切片 A** group 列表（存服务端原始 JSON）；**切片 B** 落库 timeline 事件；**切片 C** 离线写队列（`outbox_entries`，装**用户输入**而非缓存）。**不缓存**文件内容、不缓存 `transient` 事件 |
 | 2 | 失效策略 | **不用 TTL**（到期清空 = 又白屏）。group 列表**整表替换**（表达「服务端删了」）；timeline 以 `globalSeq` **增量追加**。陈旧只做**提示**，不做清空 |
-| 3 | 写路径 | **三个写点，都不在 SSE 热路径上**：`listGroups` 成功后写 group 列表；`_backfill` / `loadOlder` 成功后写 timeline；**本地变更后**（新建 / 改名 / 删除，见 §4.5）也写 group 列表。SSE 事件**不**触发缓存写 |
+| 3 | 写路径 | **三个写点，都不在 SSE 热路径上**：`listGroups` 成功后写 group 列表；`_backfill` / `loadOlder` / `_probeReplayGap` 成功后写 timeline；**本地变更后**（新建 / 改名 / 删除，见 §4.5）也写 group 列表。SSE 事件**不**触发缓存写 |
 | 3bis | 离线写（切片 C） | ✅ **已实现**（issue #30）。客户端队列 + 持久化 `request_id` 幂等键；严格全局 FIFO；退避 2s×2ⁿ 封顶 5 min、上限 10 次；离线消息进「待发送」条**不进时间线**（避免无 turnId 的双气泡，见 §7bis.6）。与 A/B 的关键差异：**存储失败抛 `StorageError`，不静默降级**（它装的是用户输入，见 §7bis.9） |
 | 4 | 冲突 | 缓存里只存落库事件（与服务端 `_backfill` **同构**），故缓存层**不存在冲突**——它是 `_backfill` 的替代数据源，不是新的真源。乐观回显由既有 `EventReducer` 处理 |
 | 5 | 体积 | 每 group 事件数上限 = `maxBufferEvents`（2000）；单 payload 上限 64 KiB；总字节上限 + 按 `last_accessed_at` LRU 淘汰。**`kTextPreviewMaxChars` 不适用**（那是预览上限，见 §5.1） |
@@ -266,7 +266,7 @@ bool isCacheableEvent(ChatEvent event);
 |---|---|---|
 | group 列表 | `ChatApi.listGroups` 返回成功后 | **不在** `group_updated` 事件上写 |
 | group 列表 | **本地变更后**（新建 / 改名 / 归档 / 删除，含 SSE 的 `group_updated` 镜像）——见 §4.5 | — |
-| timeline | `_backfill` / `loadOlder` 成功后 | **不在** SSE 事件到达时写 |
+| timeline | 首屏、向上翻页和重连补页成功后 | **不在** SSE 事件到达时写 |
 
 ### 4.2 为什么 group 列表不在 `group_updated` 上写
 
@@ -294,7 +294,7 @@ bool isCacheableEvent(ChatEvent event);
    服务端**本来就存着**——下次联网 `_backfill` 会重新拿到。
 2. **缓存的作用是「断网时能看历史」**，而「历史」= 已落库事件 = `_backfill`
    能拿到的集合。SSE 写入只能让缓存**提前**包含它们，不增加最终覆盖面。
-3. **写路径越少，一致性越好**：只有两个写点（`_backfill`/`loadOlder`）时，
+3. **只缓存从 timeline 拉取的历史页**。首屏、上翻和重连补页共用 `_saveTimelineCache`，
    缓存内容 ≡ 「上次成功拉取的 timeline 页集合」，语义清晰。
 
 **实现时的两点补充**（issue #29）：
@@ -379,8 +379,7 @@ bool isCacheableEvent(ChatEvent event);
 缓存与网络的交界处有一个**必须小心**的点：缓存的 `globalSeq` 上界与
 `_backfill` 拉回的第一页可能重叠。
 
-**处理**：`_backfill` 用**整段替换**（`_buffer..clear()..addAll(events)`，既有
-行为），而不是「把缓存拼在 timeline 前面」。理由：
+**处理**：切换对话时先清空旧时间线。`TimelineHistory` 从服务端拉取首屏，按 `eventId` 与回填期间收到的实时帧合并。只有首屏请求失败且缓冲仍为空时才读缓存。直接拼接缓存和网络页有两个风险。
 
 - 拼接会产生重复事件（重叠区），需要按 `globalSeq` 去重 + 排序；
 - 更糟的是**空洞**：缓存的上界与 timeline 的下界之间若有一段缺口（断网期间
@@ -391,12 +390,8 @@ bool isCacheableEvent(ChatEvent event);
 
 **实现时的三个补充**（issue #29）：
 
-1. **回落有「缓冲非空则不填」的守卫**。`switchGroup` 先 `_buffer.clear()` 再
-   `await _backfill`，而**SSE 连接此时仍活着**（切 group 复用同一条连接）。
-   回填在途时到达的实时事件会先进缓冲；若回填随后失败并**无条件** `addAll`
-   缓存，刚到的实时消息就被盖掉了——用户看到「最新一条消息凭空消失」。
-   故 `_fallbackToCache` 在 `_buffer.isNotEmpty` 时直接返回。
-2. **回落时会重排一次**（`cached.sort(by globalSeq)`）。契约要求实现层升序返回，
+1. **回落前后都要复核**。`_fallbackToCache` 只在缓冲为空时读取，读取结束再核对聚焦代次和缓冲。切走又切回同一对话、控制器已销毁或期间收到了实时消息，都要丢弃这次缓存结果。
+2. **回落时会重排一次**（按 `globalSeq` 升序）。契约要求实现层升序返回，
    但那是**约定**而非类型保证；归约器假定输入正序，错序**不会报错**，只会让
    历史倒序渲染。
 3. **回落会设历史边界**（`_oldestLoadedGlobalSeq = 缓存里最小 globalSeq`），
@@ -973,7 +968,8 @@ loadMore():
 | `spb_domain/lib/src/timeline_cache.dart` | `TimelineCacheStore` 契约 + `isCacheableEvent` 纯函数 |
 | `spb_data/lib/src/timeline_cache_store.dart` | `DriftTimelineCacheStore`（三层上限、upsert、静默降级） |
 | `apps/{spb_desktop,spb_mobile}/lib/providers.dart` | `timelineCacheStoreProvider` + 注入 `chatStreamControllerProvider` |
-| `spb_domain/.../chat_stream_controller.dart` | 构造参数 `TimelineCacheStore? timelineCache`；写点 `_backfill`/`loadOlder`；读点 `_fallbackToCache`；新流 `timelineFromCache` |
+| `spb_domain/.../chat_stream_controller.dart` | 接收 `TimelineCacheStore? timelineCache`，保留 `timelineFromCache` 流和快照 |
+| `spb_domain/.../timeline_history.dart` | `_backfill`、`loadOlder`、`_probeReplayGap` 成功后写入历史页，`_fallbackToCache` 读取缓存 |
 | `spb_features/.../conversation_widgets.dart` | `ConversationOfflineTimelineNotice` 提示条（订阅 + **初值取快照**） |
 
 **验收用例（共 50 条：`spb_data` 31 + `spb_domain` 15 + `spb_features` 4）**：
@@ -1020,7 +1016,7 @@ loadMore():
 | 机制 | 关系 |
 |---|---|
 | `ChatStreamController._buffer`（内存 2000 条） | 缓存是它的**持久化投影**。条数上限对齐（§5.2），避免「缓存里有用不上的数据」 |
-| SSE cursor 回放（`_oldestLoadedGlobalSeq`） | **互补**：回放管「在线时断线」，缓存管「冷启动断网」 |
+| SSE cursor 回放（`lastEventId`） | **互补**：回放管「在线时断线」，缓存管「冷启动断网」 |
 | `EventReducer` | **不感知缓存**。缓存提供的事件经 `_backfill` 同一路径进入 `_buffer`，归约逻辑零改动 |
 | `SyncedFiles`（UFS 交付物） | **无关**：一个存对话事件，一个存文件 |
 | `PreferencesStore` | 同库不同表。偏好是「配置」（读失败给默认值），缓存是「可丢弃数据」（读失败给空） |

@@ -92,6 +92,31 @@ void main() {
     });
   });
 
+  test('首屏与上翻页内的重复事件只入缓冲一次，缺失 ID 的事件分别保留', () async {
+    final c = ChatStreamController(sse: sse, api: api, userId: 'usr_1');
+    addTearDown(c.dispose);
+    Map<String, dynamic> event(int n, {String? id}) => sseEvent(
+      EventTypes.thought,
+      id: id ?? 'e$n',
+      turnId: 't$n',
+      globalSeq: n,
+      payload: {'text': '$n'},
+    );
+    mockTimeline(events: [event(6), event(5), event(5)]);
+    await c.start(groupId: 'grp_1');
+    expect(c.bufferedEventIds, ['e5', 'e6']);
+    adapter.onGet(
+      '/chat/groups/grp_1/timeline',
+      (server) => server.reply(200, {
+        'items': [event(4), event(4), event(3, id: ''), event(2, id: '')],
+      }),
+      queryParameters: {'limit': 4, 'before_global_seq': '5'},
+    );
+    expect(await c.loadOlder(limit: 4), isTrue);
+    expect(c.bufferedEventIds, ['', '', 'e4', 'e5', 'e6']);
+    expect(c.timelineDiagnostics().oldestLoadedGlobalSeq, 2);
+  });
+
   group('加载更早历史（loadOlder 向上翻页）', () {
     for (final nextGroup in ['grp_1', 'grp_2']) {
       test('分页在途切到 $nextGroup，旧结果作废且不解除新请求的并发保护', () async {

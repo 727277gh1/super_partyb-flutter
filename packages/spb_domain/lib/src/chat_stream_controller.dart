@@ -20,6 +20,7 @@ import 'outbox.dart';
 import 'timeline_cache.dart';
 import 'timeline_diagnostics.dart';
 import 'timeline_diagnostics_tracker.dart';
+import 'timeline_history.dart';
 import 'todo_change.dart';
 import 'tts_status.dart';
 import 'turn_activity.dart';
@@ -30,7 +31,7 @@ import 'turn_activity.dart';
 ///
 /// 1. **订阅 SSE**，把帧解析成 [ChatEvent] 并归约成对话项；
 /// 2. **首屏回填**：连接前先用 timeline API 拉历史，避免只看到新消息；
-/// 3. **断线续接**：重连时带 cursor，并把回放窗口外的情况转成 timeline 整段回填；
+/// 3. **断线续接**：重连时带 cursor，按 timeline 分页补齐回放窗口外的历史；
 /// 4. **多 group 隔离**：只处理当前 group 的事件（SSE 是 user 级，会收到所有 group）。
 ///
 /// ## 纯 Dart
@@ -55,12 +56,25 @@ class ChatStreamController {
          'userId 不得为空：SSE 路径为 /users/:user_id/chat/stream，'
          '空值会拼出 /users//chat/stream（见 issue #2）',
        ),
-
        _api = api,
-       _timelineCache = timelineCache,
        _outbox = outbox,
        _turnTimeoutOverride = turnTimeoutOverride,
        _turnTimeout = turnTimeoutOverride {
+    _history = TimelineHistory(
+      api: api,
+      userId: userId,
+      cache: timelineCache,
+      buffer: _buffer,
+      diagnostics: _diagnostics,
+      maxBufferEvents: maxBufferEvents,
+      replayGapProbeDelay: replayGapProbeDelay,
+      onChanged: () {
+        _reductionDirty = true;
+        _trimBuffer();
+        _emit();
+      },
+      onError: _errorController.add,
+    );
     _connection = ChatStreamConnection(
       client: sse,
       userId: userId,
@@ -76,7 +90,7 @@ class ChatStreamController {
   final ChatApi _api;
   final String userId;
 
-  /// 连上后等多久再探测「断线回放是否被截断」（见 [_probeReplayGap]）。
+  /// 连上后等多久再探测断线回放是否被截断（见 [TimelineHistory.scheduleReplayGapProbe]）。
   ///
   /// 这个延迟的意义是**让回放帧先到达**：服务端在同一个响应里先写回放、再进
   /// 实时循环，探测若跑得太早会把「回放还在路上」误判成缺口。
@@ -85,20 +99,7 @@ class ChatStreamController {
   /// 兼容已有构造调用；重连现在按分页覆盖范围恢复，不再按静默窗口猜测缺口。
   final Duration replayGapSettle;
 
-  /// timeline 只读缓存（issue #26 切片 B / issue #29）。
-  ///
-  /// ## 为什么可选（与页面侧 `cache` 参数同一取向）
-  ///
-  /// 为 null 时不读也不写缓存——保持「纯网络」的用法，也让领域层单测不必造库。
-  ///
-  /// ## 两条不变式（都不是可选的）
-  ///
-  /// 1. **只在 `_backfill` / `loadOlder` 成功后写**（`docs/offline-cache-design.md`
-  ///    §4.3）：SSE 热路径**绝不**写——写放大，且流式增量本就不该缓存；
-  /// 2. **只在网络完全不可用时读**（§4bis.3）：网络可用时缓存只被写入不被读取。
-  ///    否则缓存的上界与 timeline 的下界之间若有一段缺口（断网期间服务端新增
-  ///    了事件），拼出来的历史会让用户以为是连续的。
-  final TimelineCacheStore? _timelineCache;
+  late final TimelineHistory _history;
 
   /// 离线写队列（issue #26 切片 C / issue #30）。
   ///
@@ -203,15 +204,15 @@ class ChatStreamController {
   ///
   /// ## 为什么必须有上限
   ///
-  /// [_buffer] 只增不减：[start] / [_backfill] 灌首屏、[loadOlder] 每次往头部
-  /// 前插一页、[_onFrame] 每条 SSE 事件追加，且**从不裁剪**。而 [_emit] 每次都
+  /// [_buffer] 在 [start] 时灌首屏、[loadOlder] 每次往头部
+  /// 前插一页、[_onFrame] 每条 SSE 事件追加。若不裁剪，[_emit] 每次都
   /// `EventReducer.reduce(_buffer)` 全量重算——于是长会话下这是 O(n²)：翻 20 页
   /// 历史（约 1200 条）后，每来一条新事件都要重新归约上千条并重建整个对话项
   /// 列表，内存同样无界增长。
   ///
   /// ## 为什么取 2000
   ///
-  /// 首屏 [_backfill] 拉 200 条、[loadOlder] 每次 50 条，2000 条相当于「连续往上
+  /// 首屏回填拉 200 条、[loadOlder] 每次 50 条，2000 条相当于「连续往上
   /// 翻 36 页」——远超实际使用深度；同时把单次归约的输入规模固定在 2000 条以内。
   ///
   /// ## 上限作用于「合并后」的条数
@@ -342,62 +343,20 @@ class ChatStreamController {
   /// 的说明。
   String _lastSentTurnId = '';
 
-  /// 「曾经加载到过的最早落库事件」的 globalSeq（跨裁剪保持，不因丢头部而抬高）。
-  ///
-  /// ## 为什么不能用「当前缓冲区的最小 globalSeq」当翻页游标
-  ///
-  /// 裁剪从头部丢弃最旧事件，会把缓冲区的最小 globalSeq 抬高。若游标跟着抬高，
-  /// 那些刚被裁掉的事件会被再次判为「更早的一页」重新拉回来，拉回来又立刻被
-  /// 裁掉——形成「滚到顶 → 拉回 → 再裁掉」的抖动，而真正的更早历史永远拉不到。
-  ///
-  /// 故本字段记录「历史边界」：只在 [_backfill]（重置为首页最小值）与
-  /// [loadOlder]（前插一页后下调）更新，裁剪**不影响**它。
-  ///
-  /// 重置时机：`start` / `switchGroup`——换了 group，历史边界无意义。
-  int? _oldestLoadedGlobalSeq;
-
-  /// 缓冲区里见过的最大落库 `globalSeq`（**只增不减**，裁剪不降低它）。
-  ///
-  /// ## 为什么要单独记，而不是每次扫缓冲
-  ///
-  /// 用途是「本地覆盖到哪一段」的对账（[TimelineDiagnostics]）与断线缺口探测
-  /// （[_probeReplayGap]），两者都在低频路径上，但扫描 2000 条事件并不便宜；
-  /// 而它在追加时顺手更新是 O(1)。
-  ///
-  /// 只增不减是**有意**的：裁剪把最旧的事件丢掉，最大值不受影响；而
-  /// [_backfill] / [_fallbackToCache] 是整段替换，必须显式重置（否则残留的
-  /// 旧最大值会让缺口探测漏判）。
-  int? _maxBufferedGlobalSeq;
-
   late final _diagnostics = TimelineDiagnosticsTracker(
     maxBufferEvents: maxBufferEvents,
     readItems: () => _reduction.items,
     metrics: () => (
       groupId: _groupId,
       bufferedEvents: _buffer.length,
-      oldestLoadedGlobalSeq: _oldestLoadedGlobalSeq,
-      newestBufferedGlobalSeq: _maxBufferedGlobalSeq,
-      fromCache: _fromCache,
+      oldestLoadedGlobalSeq: _history.oldest,
+      newestBufferedGlobalSeq: _history.newest,
+      fromCache: _history.fromCache,
       sseCursorPresent: (_connection.lastEventId ?? '').isNotEmpty,
     ),
   );
 
-  /// 挂起的缺口探测 / 已重试次数。
-  Timer? _gapProbeTimer;
-  int _gapProbeAttempts = 0;
-  int _gapProbeGeneration = 0;
-
   bool _disposed = false;
-
-  /// 时间线是否来自本地缓存（见 [timelineFromCache]）。
-  bool _fromCache = false;
-
-  final _fromCacheController = StreamController<bool>.broadcast();
-
-  /// 正在执行 [loadOlder]（防止并发翻页把同一页插两次）。
-  /// 绑定回填上下文：切组/重新回填后，旧请求不应阻塞新上下文的分页。
-  int? _loadingOlderToken;
-  bool get _loadingOlder => _loadingOlderToken == _backfillToken;
 
   /// 归约后的对话项流（每次事件到达推送全量列表）。
   //
@@ -559,7 +518,7 @@ class ChatStreamController {
   ///
   /// **不从 [_buffer] 求和**：缓冲有上限且按整轮裁剪（见 [maxBufferEvents]），
   /// 长会话里较早的 `token_usage` 会被丢掉——那样算出来的总量会越用越少。
-  /// **也不在 [_backfill] / [loadOlder] 时增量**：基线已包含那些已落库的事件，
+  /// **也不在首屏回填 / [loadOlder] 时增量**：基线已包含那些已落库的事件，
   /// 再累加就是双重计数。
   ///
   /// 推 null 表示当前无可用数据（未拉取 / 拉取失败 / 已切到无 group 的模式），
@@ -578,13 +537,11 @@ class ChatStreamController {
   /// `GroupListPage._CacheNotice` 解决同一问题（那里的注释解释了为何用内联条
   /// 而非一次性通知），本信号是它在对话页的对应物。
   ///
-  /// 置 true 的唯一位置是 [_fallbackToCache]；下一次**网络成功**的回填
-  /// （[_backfill] 或 [loadOlder]）无条件置 false——否则提示条永久残留
-  /// （与 `GroupListPage._fromCache` 同一不变式）。
-  Stream<bool> get timelineFromCache => _fromCacheController.stream;
+  /// 只在回填失败且采用本地缓存时置 true，网络成功或切组时清除。
+  Stream<bool> get timelineFromCache => _history.cacheChanges;
 
   /// 当前值快照（供 UI 首次渲染）。
-  bool get timelineFromCacheSnapshot => _fromCache;
+  bool get timelineFromCacheSnapshot => _history.fromCache;
 
   Stream<SseState> get connectionState => _connection.states;
 
@@ -755,11 +712,6 @@ class ChatStreamController {
   // 与空集合区分开。
   Timer? _emitTimer;
   Set<String>? _pendingTouchedTurnIds;
-
-  /// 回填的上下文令牌（issue #55）：[start] / [switchGroup] 每次清缓冲后
-  /// 递增，[_backfill] 用它识别「响应回来时是否仍在同一上下文」。
-  /// 详见 [_backfill] 开头说明。
-  int _backfillToken = 0;
 
   // ==================== 超时兜底（长时间无进展） ====================
   //
@@ -1045,9 +997,7 @@ class ChatStreamController {
   Future<void> _focus(String? groupId, {required bool connect}) {
     if (_disposed) return Future.value();
     _groupId = groupId;
-    _oldestLoadedGlobalSeq = null;
-    _resetTimelineTracking();
-    _setFromCache(false);
+    _diagnostics.reset();
     _resetStaleWatch();
     _usage.focus(groupId);
     // 分发进度属于**上一个对话**的那次发送：新页面不该显示它。
@@ -1055,12 +1005,8 @@ class ChatStreamController {
     _inFlightRequestIds.clear();
     _resetDispatchProgress();
     _clearTimelineAndEmit();
-    _backfillToken++;
     if (connect && _outboxDeliveredSub == null) _bindOutbox();
-    return _connection.focus(
-      groupId == null ? null : _backfill(groupId),
-      connect: connect,
-    );
+    return _connection.focus(_history.focus(groupId), connect: connect);
   }
 
   // 冷启动游标从最后一条落库事件取，补上回填与建连之间的窗口（issue #61）。
@@ -1078,16 +1024,14 @@ class ChatStreamController {
     // 重连即向服务端对一次账（成功才覆盖，失败保留本地读数）。同取向：
     // webapp 在 `use-workbench-state` 的重连路径上重拉 `usage-summary`。
     unawaited(_usage.refresh());
-    // 同一次重连也要对一次**时间线**的账：服务端回放窗口只有 500 条，
-    // 超出时它会静默返回空（与「没有事件」同形），见 [_probeReplayGap]。
-    _scheduleReplayGapProbe();
+    _history.scheduleReplayGapProbe(_connection.lastEventId);
   }
 
   /// 清空时间线，并（若原本有内容）**立刻**把「空时间线」推给页面。
   ///
   /// ## 为什么不能只 `_buffer.clear()`
   ///
-  /// 回填（[_backfill]）是 `await` 的一次网络往返，期间没有任何推送。只清缓冲
+  /// 回填（[TimelineHistory.focus]）是 `await` 的一次网络往返，期间没有任何推送。只清缓冲
   /// 会产生两个用户可见的错误：
   ///
   /// 1. **`snapshot` 继续返回旧 group 的归约结果**。归约结果是缓存的
@@ -1165,8 +1109,8 @@ class ChatStreamController {
   ///
   /// ## 回填在途时的实时事件不丢（issue #55）
   ///
-  /// `await _backfill` 期间 SSE 订阅仍然挂接，实时事件照常进入缓冲并推进
-  /// 游标。[_backfill] 返回后按 eventId 归并去重（不再 clear+addAll），
+  /// 回填期间 SSE 订阅仍然挂接，实时事件照常进入缓冲并推进
+  /// 游标。[TimelineHistory] 返回后按 eventId 归并去重，
   /// 故这些事件保留在时间线上；游标也已包含它们，服务端回放不会重复。
   /// 若在途期间再次切组，旧回填的结果会被令牌校验整页丢弃。
   Future<void> switchGroup(String? groupId) => _focus(groupId, connect: false);
@@ -1242,394 +1186,14 @@ class ChatStreamController {
     return echoId;
   }
 
-  /// 用 timeline API 拉取历史事件。
-  ///
-  /// [replaceBuffer] 控制返回后如何落缓冲：
-  ///
-  /// - `false`（默认，[start] / [switchGroup]）：**归并去重**。清缓冲后到回填
-  ///   返回之间，实时事件已进入缓冲且游标已推进（服务端回放不会带回它们），
-  ///   覆盖会永久丢失这些事件（issue #55）。此时缓冲里只可能是「本上下文内
-  ///   到达的实时事件」，与回填页同源，归并不可能制造缺口。
-  /// - `true`（[_probeReplayGap] 的修复路径）：**整段替换**。缓冲里已有事件
-  ///   与回填页之间隔着**断线造成的洞**，拼接会「看起来连续但缺一段」；
-  ///   只有服务端 timeline 返回的完整页才是可信的连续历史。
-  ///
-  /// ## 失败时回落缓存（issue #29）
-  ///
-  /// 回填失败（断网 / 5xx）时，用 [TimelineCacheStore] 里的落库事件渲染历史，
-  /// 而不是留一片空白。这是切片 B 的**唯一读点**——网络可用时缓存只被写入
-  /// 不被读取（`docs/offline-cache-design.md` §4bis.3）。
-  ///
-  /// ## 为什么回落时**不能**沿用「失败就不 emit」的既有行为
-  ///
-  /// 原来失败只记 warn + 推 errors 流，`_buffer` 保持空。对话页在「没有 items」
-  /// 时渲染 [EmptyState]，于是断网点进对话看到的是「还没有消息」——用户会以为
-  /// 对话是空的，而不是「离线」。有缓存时填入它，至少能看到上次看到的历史。
-  ///
-  /// 缓存与网络的**互斥性**由调用点保证：只有 catch 分支才读缓存，故不会出现
-  /// 「缓存上界与 timeline 下界重叠/缺口」的拼接问题。
-  Future<void> _backfill(
-    String groupId, {
-    int limit = 200,
-    bool replaceBuffer = false,
-  }) async {
-    // 回填的「上下文令牌」（issue #55）：[switchGroup] / [start] 在清缓冲后
-    // 递增。回填是一次网络往返，期间 SSE 订阅仍然挂接（切组不重连），实时
-    // 事件会持续到达并推进游标。令牌用于两件事：
-    //
-    // 1. **丢弃过期结果**：响应回来时若用户已再次切组（令牌变化），本次
-    //    结果属于上一个上下文，整页丢弃——否则旧对话的事件会被灌进新对话
-    //    （与 [_resolveTurnTimeout] 的 identical 校验同一取向）。
-    // 2. **合并而非覆盖**：同上下文内，回填返回时缓冲里可能已有切换期间
-    //    到达的实时事件，它们的 ID 已被 `recordEventId` 推进进游标——
-    //    服务端回放不会再带回它们。若用 `clear()+addAll()` 覆盖，这些事件
-    //    会永久丢失（直到下次切组）。故改为按 eventId 去重后**归并**。
-    final token = ++_backfillToken;
-    try {
-      final page = await _api.groupTimeline(groupId, limit: limit);
-      // 已切组 / 已重新 start：本次结果过期，整页丢弃。
-      if (_disposed || token != _backfillToken) {
-        SpbLog.info('对话历史回填结果已过期（上下文已切换），丢弃', {
-          'groupId': groupId,
-          'count': page.items.length,
-        });
-        return;
-      }
-      // timeline 返回顺序为「新 → 旧」或「旧 → 新」取决于服务端实现；
-      // 归约要求按时间正序，这里按 globalSeq 显式排序保证正确性。
-      final events = page.items.toList()
-        ..sort((a, b) => (a.globalSeq ?? 0).compareTo(b.globalSeq ?? 0));
-      // 切换期间到达的实时事件仍在缓冲里，按 eventId 归并去重
-      // （issue #55）：回填页与实时帧可能重叠（SSE 先到的落库事件、
-      // timeline 都包含），直接 addAll 会渲染出重复气泡。
-      final known = _buffer.map((e) => e.eventId).toSet();
-      final fresh = events.where((e) => !known.contains(e.eventId)).toList();
-      // 归并模式：与缓冲里切换期间到达的实时事件合并后按 globalSeq 重排
-      // （归约器假定输入正序）。替换模式：整段换掉，修缺口（见方法文档）。
-      //
-      // ## 替换前先量一次「会丢掉多少已加载历史」（§6.85）
-      //
-      // 替换模式把缓冲换成**最新这一页**，并把历史边界重置成这一页的最小
-      // `globalSeq`。于是此前 `loadOlder` 翻出来的更早历史直接从时间线上消失
-      // **直到用户滚到顶部再翻一页才回来**——用户观感即「中途丢了一大块，
-      // 重新滚动才出现」。修复前日志只有 `对话历史回填完成 count=N`，看不出
-      // 这件事，故在换掉缓冲**之前**先把丢弃量记下来。
-      final int replaceDropped;
-      final int? replaceOldestBefore;
-      final int beforeLen = _buffer.length;
-      if (replaceBuffer) {
-        replaceOldestBefore = _oldestLoadedGlobalSeq;
-        final pageOldest = _minGlobalSeqOf(events);
-        replaceDropped = pageOldest == null
-            ? 0
-            : _buffer
-                  .where(
-                    (e) => (e.globalSeq ?? 0) > 0 && e.globalSeq! < pageOldest,
-                  )
-                  .length;
-      } else {
-        replaceDropped = 0;
-        replaceOldestBefore = null;
-      }
-      final List<ChatEvent> merged;
-      if (replaceBuffer) {
-        merged = events;
-      } else {
-        merged = [...fresh, ..._buffer]
-          ..sort((a, b) => (a.globalSeq ?? 0).compareTo(b.globalSeq ?? 0));
-      }
-      _buffer
-        ..clear()
-        ..addAll(merged);
-      // 缓冲被整段换掉 → 缓存的归约立即失效。
-      //
-      // ⚠️ 不能只靠后面的 `_emit()` 置脏：本方法在 `_emit()` **之前**就要读
-      // 一次归约（写诊断快照），不先置脏就会把「旧对话的归约结果」当成本次
-      // 回填的基线写进报告（实测踩过：回填后快照的助手字符数恒为 0）。
-      _reductionDirty = true;
-      // 整段替换：必须先清掉旧的最大值，否则上一个对话残留的 globalSeq 会让
-      // 缺口探测（[_probeReplayGap]）把「本轮真的有缺口」判成「已追上」。
-      // （归并后写入的是同一上下文的缓冲，最大值从合并结果重新记。）
-      _maxBufferedGlobalSeq = null;
-      _noteMaxGlobalSeq(merged);
-      // 首屏拉的是**最新**一页，故本页最小值就是「历史边界」。
-      // ⚠️ 用回填页自身的最小值（events），不是缓冲的最小值：切换期间到达的
-      // 实时事件可能 globalSeq 更大，不影响历史边界；但若它反而更小（不可能，
-      // 回填拉的是最新页），以本页为准也不会把翻页游标抬高到已加载区间内。
-      _oldestLoadedGlobalSeq = _minGlobalSeqOf(events);
-      _trimBuffer();
-      // 整段替换的丢弃量进日志与诊断快照（§6.85）。
-      //
-      // 只在**丢弃了已加载历史**时用 warn：那是用户能感知的「内容消失」，
-      // 且是「缺口修复」与「本来就只回填了一页」的分界线；没丢就只是 info
-      // （每次重连都会走一次替换，全 warn 会把真正的异常淹没）。
-      if (replaceBuffer) {
-        _diagnostics.recordReplacement(
-          replaceDropped: replaceDropped,
-          replaceOldestBefore: replaceOldestBefore,
-          beforeLen: beforeLen,
-          pageEvents: events.length,
-        );
-      }
-      SpbLog.info('对话历史回填完成', {'groupId': groupId, 'count': events.length});
-      // 回填后的基线写进诊断快照：
-      // 报告里能分「一开始就只有 200 条」与「跑着跑着被裁到 200 条」。
-      TimelineProbe.record(timelineDiagnostics());
-      // 写缓存：**只在网络成功路径**（§4.3）。SSE 热路径不写。
-      //
-      // 不 await：写缓存是旁路，不应拖慢首屏渲染（实现层已静默，不会抛）。
-      // 写回填页本身（events）：实时事件由 [_onFrame] 之外的路径负责
-      // （upsert 语义下两路写入最终一致）。
-      unawaited(_saveTimelineCache(groupId, events));
-      // 网络成功 → 清除「离线数据」提示（否则提示条永久残留）。
-      _setFromCache(false);
-    } catch (e) {
-      // 失败同样受令牌约束：已切组时本次失败属于旧上下文，不得再触发
-      // 缓存回落（那会把旧 group 的缓存填进新上下文的缓冲）。
-      if (_disposed || token != _backfillToken) return;
-      SpbLog.warn('对话历史回填失败，仅依赖实时流', {'error': e.toString()});
-      if (e is SpbError && !_errorController.isClosed) {
-        _errorController.add(e);
-      }
-      // 回填失败不阻断实时流——用户仍能看到新消息。
-      //
-      // 但若本地有缓存，把它填进缓冲，让断网时至少能看到历史（issue #29）。
-      await _fallbackToCache(groupId, token);
-    }
-  }
-
-  /// 回填失败时用缓存填缓冲（issue #29）。
-  ///
-  /// ## 为什么只在缓冲为空时填
-  ///
-  /// 已有内容时填入会**覆盖用户刚看到的内容**——与 `GroupListPage` 的回落
-  /// 判据同一取向（那里的注释解释了「加载更多失败」的场景）。回填失败发生在
-  /// [start] / [switchGroup]（那时缓冲刚被清空），故实际上总会填。
-  Future<void> _fallbackToCache(String groupId, int token) async {
-    final cache = _timelineCache;
-    if (cache == null || _buffer.isNotEmpty) return;
-    final cached = await cache.load(
-      groupId,
-      userId: userId,
-      limit: maxBufferEvents,
-    );
-    // 等缓存期间可能切走又切回同组，或收到实时帧。两种情况都不能再灌入旧快照。
-    if (_disposed ||
-        token != _backfillToken ||
-        _buffer.isNotEmpty ||
-        cached.isEmpty) {
-      return;
-    }
-    // 缓存里的就是落库事件，按 globalSeq 升序（实现层保证）。这里再排一次是
-    // 防御性的：归约器假定输入正序，而错序**不会报错**，只会渲染顺序颠倒。
-    cached.sort((a, b) => (a.globalSeq ?? 0).compareTo(b.globalSeq ?? 0));
-    _buffer.addAll(cached);
-    _reductionDirty = true;
-    _maxBufferedGlobalSeq = null;
-    _noteMaxGlobalSeq(cached);
-    // 历史边界：缓存里最小的事件就是能继续向上翻页的起点。
-    //
-    // ⚠️ 但服务端分页谓词是 `global_seq < cursor`，而缓存**可能**不含连续的
-    // 一段（只缓存了最近 2000 条）。故这里设边界是「乐观」的：翻页拿回的更早
-    // 事件会被 `loadOlder` 的 eventId 去重挡住重叠部分，缺口则表现为「翻到
-    // 一半跳了一下」——比完全不能翻页好，且只在断网时可见。
-    _oldestLoadedGlobalSeq = _minGlobalSeqOf(cached);
-    _trimBuffer();
-    _setFromCache(true);
-    SpbLog.info('对话历史回填失败，已用本地缓存渲染', {
-      'groupId': groupId,
-      'count': cached.length,
-    });
-  }
-
-  /// 更新 [timelineFromCache] 并推送（去重，避免重复帧）。
-  void _setFromCache(bool value) {
-    if (_fromCache == value) return;
-    _fromCache = value;
-    if (!_fromCacheController.isClosed) _fromCacheController.add(value);
-  }
-
-  /// 把落库事件写进缓存（旁路，失败静默）。
-  Future<void> _saveTimelineCache(
-    String groupId,
-    List<ChatEvent> events,
-  ) async {
-    final cache = _timelineCache;
-    if (cache == null || events.isEmpty) return;
-    // 过滤由实现层做（`isCacheableEvent`），这里不重复。
-    await cache.save(groupId, events, userId: userId);
-  }
-
-  /// 向上翻页：加载比当前缓冲区更早的一页历史。
-  ///
-  /// ## 游标必须用 globalSeq（不是 seq、不是 createdAt）
-  ///
-  /// 服务端分页谓词是 `WHERE global_seq < :before_global_seq ORDER BY global_seq DESC`
-  /// （见 Go 侧 `db/queries/chat_events.sql` 的 `ListChatEventsByGroup`）。
-  /// 用 [ChatEvent.seq] 会错：它是 **per-turn** 的，每个 turn 都从 1 重来；
-  /// 用 `createdAt` 也会错——只有毫秒精度，同毫秒内的多条事件无法定序。
-  /// `global_seq` 是唯一「全局唯一且单调」的排序键。
-  ///
-  /// ## 游标为什么取 [_oldestLoadedGlobalSeq]（而不是当前缓冲区的最小值）
-  ///
-  /// 首屏 [_backfill] 拉的是**最新**一页，故它记录「曾经加载到过的最早落库
-  /// 事件」；服务端返回的正是「比它更早的一页」。
-  ///
-  /// ⚠️ **不能改用「当前缓冲区的最小 globalSeq」**：[_trimBuffer] 会从头部丢弃
-  /// 最旧事件，最小值随之抬高，于是刚被裁掉的事件会被当成「更早的一页」重新
-  /// 拉回来、又被立刻裁掉。详见 [_oldestLoadedGlobalSeq] 的说明。
-  ///
-  /// ## 为什么必须跳过 0 与 null
-  ///
-  /// `transient` 事件不落库、`globalSeq` 为 0；本地合成的乐观回显
-  /// （[injectLocalUserMessage]）为 null。若把 0 当作游标，请求会变成
-  /// `global_seq < 0`——**恒返回空**，而空页会被判为「没有更早的消息」，
-  /// 表现为「明明有历史却翻不上去」。
-  ///
-  /// ## 返回值
-  ///
-  /// `true` 表示「可能还有更早的，可以继续触发」；`false` 表示已到最早一条
-  /// （或本次无法翻页），调用方应停止触发。判定依据是**本页是否取满**：
-  /// 取满 [limit] 条说明可能还有下一页，不足则已到最早。
-  ///
-  /// ## 已知边界
-  ///
-  /// 缓冲区里没有任何落库事件时（典型场景是首屏 [_backfill] 失败）无从确定
-  /// 游标，此时返回 `false` 而不发请求——发一页「最新」历史只会重复首屏动作，
-  /// 与「向上翻页」语义不符。
-  ///
-  /// 并发调用时返回 `true`（乐观），避免调用方把「正在加载」误判成「已到最早」
-  /// 而永久停止翻页。
-  Future<bool> loadOlder({int limit = 50}) async {
-    final groupId = _groupId;
-    if (groupId == null || _disposed) return false;
-    if (_loadingOlder) return true;
-
-    final cursor = _oldestLoadedGlobalSeq;
-    if (cursor == null) return false;
-
-    final token = _backfillToken;
-    _loadingOlderToken = token;
-    try {
-      final page = await _api.groupTimeline(
-        groupId,
-        limit: limit,
-        beforeGlobalSeq: cursor.toString(),
-      );
-      // 与回填使用同一代际，即使切走又切回同 group，旧页也不能混进新快照。
-      if (_disposed || token != _backfillToken) return false;
-      final events = page.items.toList()
-        ..sort((a, b) => (a.globalSeq ?? 0).compareTo(b.globalSeq ?? 0));
-      if (events.isEmpty) return false;
-
-      // 前插：本页全部早于缓冲区里最早的事件，故插到头部即天然有序
-      // （页内已按 globalSeq 升序排好）。
-      //
-      // 去重是防御性的：服务端游标是严格 `<`，正常情况下不会重叠；但归约层
-      // 按 eventId 建项，一旦重叠就会渲染出重复气泡。
-      final known = _buffer.map((e) => e.eventId).toSet();
-      final fresh = events.where((e) => !known.contains(e.eventId)).toList();
-      if (fresh.isEmpty) {
-        // 全部已加载过 → 游标没能前进，再触发只会拉同一页。
-        return false;
-      }
-      _buffer.insertAll(0, fresh);
-      _reductionDirty = true;
-      // 前插的是更早的事件，最大值通常不变；仍走一遍以保持「任何灌入路径都
-      // 更新区间」这条不变式（避免将来改成乱序插入时静默失效）。
-      _noteMaxGlobalSeq(fresh);
-      // 历史边界下调到本页最小值（只降不升）：裁剪不影响它，故这里用
-      // 「本页最小值」而不是「缓冲区最小值」。
-      final oldest = _minGlobalSeqOf(fresh);
-      if (oldest != null &&
-          (_oldestLoadedGlobalSeq == null ||
-              oldest < _oldestLoadedGlobalSeq!)) {
-        _oldestLoadedGlobalSeq = oldest;
-      }
-      _trimBuffer();
-      _emit();
-      SpbLog.info('加载更早历史完成', {
-        'groupId': groupId,
-        'cursor': cursor,
-        'count': fresh.length,
-      });
-      // 写缓存：与 `_backfill` 同一写点（§4.3）。只写**新取到的**那页，
-      // upsert 语义下不会影响已有页。
-      unawaited(_saveTimelineCache(groupId, fresh));
-      // 网络又通了 → 撤下「离线数据」提示。
-      //
-      // 此时缓冲里是「缓存 + 新拉的更早页」的混合体，严格说仍含陈旧数据；
-      // 但提示条的语义是「你现在离线，看到的东西不会再更新」——既然能成功
-      // 拉到更早的历史，后半句已经不成立。整段刷新留给下一次 `_backfill`
-      // （重连 / 切 group 会触发），不在翻页路径上做。
-      _setFromCache(false);
-      return events.length >= limit;
-    } catch (e) {
-      if (_disposed || token != _backfillToken) return false;
-      SpbLog.warn('加载更早历史失败', {'error': e.toString()});
-      if (e is SpbError && !_errorController.isClosed) {
-        _errorController.add(e);
-      }
-      // 失败一律返回 false：让调用方停下，避免在滚动中疯狂重试。
-      return false;
-    } finally {
-      if (_loadingOlderToken == token) _loadingOlderToken = null;
-    }
-  }
-
-  /// 一组事件中最小的**落库** globalSeq；无有效值返回 null。
-  ///
-  /// 跳过 `null` 与 `<= 0`：前者是本地乐观回显，后者是 transient 事件
-  /// （不落库，服务端从不给它分配 global_seq）。
-  static int? _minGlobalSeqOf(Iterable<ChatEvent> events) {
-    int? min;
-    for (final e in events) {
-      final g = e.globalSeq;
-      if (g == null || g <= 0) continue;
-      if (min == null || g < min) min = g;
-    }
-    return min;
-  }
-
-  /// 一组事件中最大的**落库** globalSeq；无有效值返回 null。
-  ///
-  /// 与 [_minGlobalSeqOf] 同一语义（跳过 `null` 与 `<= 0`），用在缺口探测与
-  /// [TimelineDiagnostics] 的「本地覆盖到哪一段」上。
-  static int? _maxGlobalSeqOf(Iterable<ChatEvent> events) {
-    int? max;
-    for (final e in events) {
-      final g = e.globalSeq;
-      if (g == null || g <= 0) continue;
-      if (max == null || g > max) max = g;
-    }
-    return max;
-  }
-
-  /// 把 [events] 的落库 globalSeq 并入 [_maxBufferedGlobalSeq]（只增不减）。
-  void _noteMaxGlobalSeq(Iterable<ChatEvent> events) {
-    final max = _maxGlobalSeqOf(events);
-    if (max == null) return;
-    final cur = _maxBufferedGlobalSeq;
-    if (cur == null || max > cur) _maxBufferedGlobalSeq = max;
-  }
-
-  /// 换 group / 重新 start 时重置「本地覆盖区间」与裁剪、修复统计。
-  ///
-  /// 与 `_oldestLoadedGlobalSeq` 同一时机：换了一个 group，这些数字描述的
-  /// 都是**上一个**对话的事实，留着会让诊断报告张冠李戴。
-  void _resetTimelineTracking() {
-    _maxBufferedGlobalSeq = null;
-    _diagnostics.reset();
-    _gapProbeAttempts = 0;
-    _gapProbeTimer?.cancel();
-    _gapProbeTimer = null;
-  }
+  /// 加载更早历史。取满一页或已有请求在途时返回 true。无持久游标时不发请求。
+  Future<bool> loadOlder({int limit = 50}) => _history.loadOlder(limit: limit);
 
   /// 把事件追加到缓冲区尾部（**流式增量先与尾部合并**）。
   ///
   /// 所有「往尾部追加」的路径都必须经这里，而不是直接 `_buffer.add`——否则
   /// 增量合并会在某些入口失效，表现为「同一段回复有时能超过上限、有时不能」。
-  /// 目前只有 [_onFrame] 走这条路径；[_backfill] / [loadOlder] 灌的是**落库**
+  /// 目前只有 [_onFrame] 走这条路径。首屏回填与 [loadOlder] 灌的是**落库**
   /// 事件（`transient == false`），不参与合并。
   void _appendEvent(ChatEvent event) {
     // 先置脏：合并与追加都会改缓冲。放在最前面是因为 [_coalesceIntoTail] 的
@@ -1645,7 +1209,7 @@ class ChatStreamController {
     }
     // 合并路径不会走到这里，而增量事件本就没有 globalSeq——故只需在真正
     // 追加时更新一次。
-    _noteMaxGlobalSeq([event]);
+    _history.noteEvent(event);
   }
 
   /// 若 [event] 可以并入 `_buffer.last` 就并入并返回 true。
@@ -1709,7 +1273,7 @@ class ChatStreamController {
       eventType: last.eventType,
       seq: last.seq,
       // transient 事件不落库、globalSeq 恒为 null；保留首条的值以保持
-      // 「合并前后对 [_minGlobalSeqOf] / 缓存过滤的可见性完全一致」。
+      // 合并前后对历史边界和缓存过滤的可见性完全一致。
       globalSeq: last.globalSeq,
       source: last.source,
       createdAt: last.createdAt,
@@ -1745,7 +1309,7 @@ class ChatStreamController {
   ///
   /// ## 为什么从头部丢
   ///
-  /// [_buffer] 按 globalSeq 升序（见 [_backfill] / [loadOlder] 的排序），头部
+  /// [_buffer] 按 globalSeq 升序（见 [TimelineHistory] 的排序），头部
   /// 最旧。时间线以「最新」为焦点（打开即滚到底部、新事件从尾部追加），故丢
   /// 头部对用户可感知的影响最小。
   ///
@@ -1768,8 +1332,7 @@ class ChatStreamController {
   ///
   /// ## 为什么不抬高翻页游标
   ///
-  /// 只丢事件、**不动** [_oldestLoadedGlobalSeq]——否则被裁掉的事件会被再次
-  /// 拉回来。见 [_oldestLoadedGlobalSeq] 的说明。
+  /// 只丢事件，保留 [TimelineHistory.oldest]，防止下一次请求重新拉回刚裁掉的事件。
   ///
   /// ## 已知边界：[loadOlder] 在触顶时的翻页会「白拉」
   ///
@@ -1833,110 +1396,6 @@ class ChatStreamController {
   // ==================== 诊断：时间线数据面快照 ====================
 
   TimelineDiagnostics timelineDiagnostics() => _diagnostics.snapshot();
-
-  // ==================== 断线回放缺口探测 ====================
-
-  /// 排一次缺口探测（见 [_probeReplayGap]）。
-  ///
-  /// 只在**带游标的重连**上排：首次连接（游标为空）时 [start] 已经整段回填过，
-  /// 没有「回放」可言；全局模式（`_groupId == null`）没有时间线，也无从对账。
-  void _scheduleReplayGapProbe() {
-    if (_disposed || _groupId == null) return;
-    final cursor = _connection.lastEventId;
-    if (cursor == null || cursor.isEmpty) return;
-    _gapProbeAttempts = 0;
-    _gapProbeTimer?.cancel();
-    _gapProbeTimer = Timer(
-      replayGapProbeDelay,
-      () => unawaited(_probeReplayGap()),
-    );
-  }
-
-  /// 最大 globalSeq 只能证明最新帧到达，不能证明中间没有缺页。
-  /// 从最新页回溯到本次请求前的历史边界，再按 ID 合并，保留实时增量。
-  Future<void> _probeReplayGap() async {
-    final groupId = _groupId;
-    if (_disposed || groupId == null) return;
-    final token = _backfillToken;
-    final generation = ++_gapProbeGeneration;
-    final boundary = _minGlobalSeqOf(_buffer);
-    final events = <ChatEvent>[];
-    int? cursor;
-    try {
-      while (true) {
-        final page = await _api.groupTimeline(
-          groupId,
-          limit: 200,
-          beforeGlobalSeq: cursor?.toString(),
-        );
-        if (_disposed ||
-            token != _backfillToken ||
-            generation != _gapProbeGeneration) {
-          return;
-        }
-        final oldest = _minGlobalSeqOf(page.items);
-        if (page.items.isEmpty) break;
-        if (oldest == null || (cursor != null && oldest >= cursor)) {
-          throw StateError('历史分页游标未前进');
-        }
-        events.addAll(page.items);
-        cursor = oldest;
-        if (boundary == null ||
-            oldest <= boundary ||
-            events.length >= maxBufferEvents) {
-          break;
-        }
-      }
-      if (_disposed ||
-          token != _backfillToken ||
-          generation != _gapProbeGeneration) {
-        return;
-      }
-      final known = _buffer.map((e) => e.eventId).toSet();
-      final fresh = events.where((e) => known.add(e.eventId)).toList();
-      // 超出内存窗口时只保留连续的最新区间，翻页入口从此区间继续向前。
-      if (boundary != null && cursor != null && cursor > boundary) {
-        _buffer.removeWhere(
-          (e) => (e.globalSeq ?? 0) > 0 && e.globalSeq! < cursor!,
-        );
-        _oldestLoadedGlobalSeq = cursor;
-      }
-      // HTTP 回填后到达的 SSE 重放也可能已重复落入 buffer，一并按持久 ID 收敛。
-      final seen = <String>{};
-      _buffer.removeWhere(
-        (e) => !e.transient && e.eventId.isNotEmpty && !seen.add(e.eventId),
-      );
-      _buffer.addAll(fresh);
-      _buffer.sort((a, b) => (a.globalSeq ?? 0).compareTo(b.globalSeq ?? 0));
-      if (cursor != null &&
-          (_oldestLoadedGlobalSeq == null ||
-              cursor < _oldestLoadedGlobalSeq!)) {
-        _oldestLoadedGlobalSeq = cursor;
-      }
-      _reductionDirty = true;
-      _noteMaxGlobalSeq(events);
-      _trimBuffer();
-      if (fresh.isNotEmpty) _diagnostics.recordGapRepair();
-      _gapProbeAttempts = 0;
-      unawaited(_saveTimelineCache(groupId, events));
-      _setFromCache(false);
-      _emit();
-    } on Object catch (e) {
-      if (_disposed ||
-          token != _backfillToken ||
-          generation != _gapProbeGeneration) {
-        return;
-      }
-      SpbLog.debug('重连历史补拉失败，稍后重试', {'error': e.toString()});
-      // 补拉失败不能依赖下一次重连，否则中间缺页会永久留在当前会话。
-      _gapProbeAttempts++;
-      _gapProbeTimer?.cancel();
-      _gapProbeTimer = Timer(
-        Duration(seconds: _gapProbeAttempts.clamp(1, 6) * 5),
-        () => unawaited(_probeReplayGap()),
-      );
-    }
-  }
 
   void _onFrame(SseFrame frame) {
     // 心跳帧：不产生对话项，但可用于刷新「连接存活」UI 状态。
@@ -2216,7 +1675,7 @@ class ChatStreamController {
     // token_usage：本地增量累加到 group 总量（账单口径）。
     //
     // 放在 group 过滤**之后**（不按当前 group 过滤就会把别的对话的账记到本 group），
-    // 且只在这里（实时帧）做——[_backfill] / [loadOlder] 拿到的是**已落库**的
+    // 且只在这里（实时帧）做。首屏回填与 [loadOlder] 拿到的是**已落库**的
     // 同一批事件，REST 基线已包含它们，再累加就是双重计数。
     //
     // 它**继续**走下面的通用路径：`token_usage` 是落库事件（`Transient` 为零值
@@ -2748,7 +2207,7 @@ class ChatStreamController {
   /// ## 为什么不在这里重拉 timeline
   ///
   /// 重连带的 cursor 会触发服务端回放；回放被截断（>500 条）时已有缺口
-  /// 探测（[_probeReplayGap]）自动整段回填。再补一次回填就是第二套语义，
+  /// 探测自动分页补齐。再补一次回填就是第二套语义，
   /// 两套并存必然漂移。
   ///
   /// 返回是否真的发起了重连（供装配层记日志 / 测试断言）。
@@ -2767,9 +2226,7 @@ class ChatStreamController {
     _emitTimer?.cancel();
     _emitTimer = null;
     _pendingTouchedTurnIds = null;
-    // 丢弃挂起的缺口探测（回调里会再查 `_disposed`，但取消更干净）。
-    _gapProbeTimer?.cancel();
-    _gapProbeTimer = null;
+    final historyClosed = _history.dispose();
     for (final t in _staleTimers.values) {
       t.cancel();
     }
@@ -2785,7 +2242,7 @@ class ChatStreamController {
     await _executionStatusController.close();
     await _ttsStatusController.close();
     await _staleTurnIdsController.close();
-    await _fromCacheController.close();
+    await historyClosed;
     await _groupUpdatesController.close();
     await _goalUpdatesController.close();
     await _groupTurnEvents.close();
