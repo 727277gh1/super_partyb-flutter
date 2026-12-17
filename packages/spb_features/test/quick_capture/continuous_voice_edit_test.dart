@@ -516,6 +516,28 @@ void main() {
     await stopVoice(tester);
   });
 
+  testWidgets('内联改写后说「撤销改写」本地撤销，不再请求决策或改写端点', (tester) async {
+    createVoice();
+    decide.inlineEditText = '明天下午四点开会。';
+    await tester.pumpWidget(build(handsFree: true));
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+    expect(decide.calls, 1);
+    expect(edit.calls, 0);
+    expect(draftText(tester), '明天下午四点开会。');
+
+    decide.inlineEditText = null;
+    decide.intent = VoiceIntent.undo;
+    await speak(tester, '撤销改写');
+
+    expect(decide.calls, 1, reason: '本地动作不进入决策');
+    expect(edit.calls, 0, reason: '撤销不请求改写端点');
+    expect(draftText(tester), '明天下午三点开会。');
+    expect(find.text('已撤销这次改写'), findsOneWidget);
+    expect(submitEnabled(tester), isTrue);
+    await stopVoice(tester);
+  });
+
   testWidgets('改写失败有可见的放弃入口，点了就解除门控且草稿不变', (tester) async {
     createVoice();
     edit.error = const VoiceApiException(VoiceErrorCategory.timeout);

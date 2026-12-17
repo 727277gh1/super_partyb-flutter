@@ -38,6 +38,17 @@ class CaptureAttachments extends ChangeNotifier {
   bool get isNotEmpty => _items.isNotEmpty;
   bool get hasInvalid => _items.any((a) => a.tooLarge || a.size < 0);
   int get revision => _revision;
+  int get count => _items.length;
+  bool get expanded => _expanded;
+
+  /// 当前实际渲染的附件数（折叠时只露出前几个）。
+  bool get _collapsed =>
+      _items.length > kOverlayMaxVisibleAttachments &&
+      !_expanded &&
+      !hasInvalid;
+  int get visibleCount =>
+      _collapsed ? kOverlayMaxVisibleAttachments : _items.length;
+  bool get hasHidden => _items.length > visibleCount;
   List<DroppedFile> snapshot() => [for (final item in _items) item.file];
 
   /// 清空后晚到的文件不能回填，也不能解除新一批文件的发送门控。
@@ -114,11 +125,7 @@ class CaptureAttachmentList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final items = attachments._items;
-    final collapsed =
-        items.length > kOverlayMaxVisibleAttachments &&
-        !attachments._expanded &&
-        !attachments.hasInvalid;
-    final visible = collapsed ? kOverlayMaxVisibleAttachments : items.length;
+    final visible = attachments.visibleCount;
     final hidden = items.length - visible;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),

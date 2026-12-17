@@ -455,6 +455,25 @@ void main() {
     });
   }
 
+  testWidgets('语音口令「播放第二段语音」直接跳到第二段，不把口令写进草稿', (tester) async {
+    final j = _Journey(tester)..autoPlay = false;
+    await j.mount();
+    await j.send();
+    await j.respond();
+    expect(j.players, isEmpty, reason: '关闭自动播报后不自动挂播放器');
+    expect(j.voice.monitoringReply, isFalse);
+    expect(j.voice.continuousMode, isTrue);
+
+    await j.speak('播放第二段语音');
+
+    expect(j.players, hasLength(1));
+    final player = j.players.single;
+    expect(player.opened.last, 'speech_t_2.mp3');
+    expect(player.playing, isTrue);
+    expect(j.draft, '', reason: '页面动作口令不能写进草稿');
+    await j.close();
+  });
+
   testWidgets('紧凑播放条调速不重建播放器、不中断本轮口令监听', (tester) async {
     final j = _Journey(tester);
     await j.mount();

@@ -38,8 +38,13 @@ enum AgentMediaPlaybackEnd { completed, paused, failed, interrupted }
 
 class AgentMediaPreviewController extends ChangeNotifier {
   Future<void> Function()? _stop;
+  Future<void> Function(int index)? _playIndex;
   bool get attached => _stop != null;
   void replay() => notifyListeners();
+
+  /// 跳到队列中的指定段（0-based）；越界或未挂载时为空操作。
+  Future<void> playIndex(int index) =>
+      _playIndex?.call(index) ?? Future<void>.value();
   Future<void> stop() => _stop?.call() ?? Future<void>.value();
 }
 
@@ -149,6 +154,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     WidgetsBinding.instance.addObserver(this);
     widget.controller?.addListener(_replay);
     widget.controller?._stop = _stopPlayback;
+    widget.controller?._playIndex = _playIndex;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = widget.playbackActive == null
         ? lifecycle == null || lifecycle == AppLifecycleState.resumed
@@ -191,8 +197,10 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.removeListener(_replay);
       oldWidget.controller?._stop = null;
+      oldWidget.controller?._playIndex = null;
       widget.controller?.addListener(_replay);
       widget.controller?._stop = _stopPlayback;
+      widget.controller?._playIndex = _playIndex;
     }
   }
 
@@ -200,6 +208,13 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     if (!mounted || !_canPlay) return;
     _autoAdvance = true;
     unawaited(_open(0, resetPosition: true));
+  }
+
+  Future<void> _playIndex(int index) async {
+    if (!mounted || !_canPlay || index < 0 || index >= _queue.length) return;
+    _autoAdvance = true;
+    if (_jumpTo(index)) return;
+    await _open(index, resetPosition: true);
   }
 
   Future<void> _stopPlayback() async {
@@ -593,6 +608,7 @@ class _AgentMediaPreviewState extends State<AgentMediaPreview>
     WidgetsBinding.instance.removeObserver(this);
     widget.controller?.removeListener(_replay);
     widget.controller?._stop = null;
+    widget.controller?._playIndex = null;
     unawaited(_updates?.cancel());
     final player = _player;
     player?.removeListener(_changed);

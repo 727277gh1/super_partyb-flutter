@@ -126,4 +126,5 @@
 - [x] 助手页从快速输入窗拆出（[§11.28](design-decisions/hands-free-quick-chat.md)）：`AssistantPage` 独立成页，`handsFree` 从构造参数降级为状态 getter，共用状态机收进 `_QuickCaptureCore`；附件/填充/贴合高度仍留在 core，留作下一步
 - [x] 助手页历史改读 group 的 turn（[§11.29](design-decisions/hands-free-quick-chat.md)）：删掉页面自攒的 6 条回复环，内容源换成 `groupTimeline` + `EventReducer`；入口改叫「更早的对话（N）」，历史轮无语音待补
 - [x] 全程监听第一步（[§11.30](design-decisions/hands-free-quick-chat.md)）：回复轮次不关麦，只跑离线口令（跳过/停止/算了），删掉「播完不再听」与半双工续听状态；第 3 步（开关语义、状态文案、设备自动恢复）待做，真机 TTS 误触发待验
+- [x] 助手页本地可见语音动作 Phase 1（[§11.35](design-decisions/hands-free-quick-chat.md#1135-助手页本地可见语音动作)）：`spb_domain/voice_action.dart` 闭集动作/实体快照与保守解析、多候选待澄清；助手页接入音频跳段、历史回看、附件移除、撤销改写/追加、暂停监听等，本地执行不请求决策。Go API 与群组 agent 未改；真机语音与复杂指代（Phase 2）待验收
 - [ ] iOS 出包（需 Apple Developer 账号 $99/年 + 签名证书，无法 ad-hoc 凑合）

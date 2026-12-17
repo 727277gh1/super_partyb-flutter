@@ -263,6 +263,53 @@ void main() {
     expect(player.closed, isTrue);
   });
 
+  testWidgets('控制器可按队列序号跳到指定语音段', (tester) async {
+    final player = _PlaylistPlayer();
+    final control = AgentMediaPreviewController();
+    addTearDown(control.dispose);
+    final first = _file(
+      'reports/tts/t2/speech_t2_1.mp3',
+      tts: TtsStreamKind.reply,
+    );
+    final second = _file(
+      'reports/tts/t2/speech_t2_2.mp3',
+      tts: TtsStreamKind.reply,
+    );
+    final third = _file(
+      'reports/tts/t2/speech_t2_3.mp3',
+      tts: TtsStreamKind.reply,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentMediaPreview(
+            file: first,
+            siblings: [first, second, third],
+            orderedTts: true,
+            controller: control,
+            load: (file, _) async => file.fileName,
+            createPlayer: () => player,
+          ),
+        ),
+      ),
+    );
+    await _pump(tester);
+    await control.playIndex(2);
+    await _pump(tester);
+    expect(player.playlist, [
+      'speech_t2_1.mp3',
+      'speech_t2_2.mp3',
+      'speech_t2_3.mp3',
+    ]);
+    expect(player.index, 2);
+    expect(player.playing, isTrue);
+
+    // 越界不改变当前段。
+    await control.playIndex(9);
+    await _pump(tester);
+    expect(player.index, 2);
+  });
+
   testWidgets('TTS 分段连续播放，支持晚到片段；进入后台后不续播', (tester) async {
     final player = _Player();
     final updates = StreamController<List<AgentFileItem>>.broadcast();

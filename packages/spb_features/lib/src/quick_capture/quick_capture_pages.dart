@@ -321,6 +321,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 消失计时（widget test 里需要 pumpAndSettle 等待，容易引入时序脆弱性）。
   Hint? _hint;
 
+  /// 本地可见动作等待用户从多个候选里选一个（下一句补全）。
+  VoiceActionPending? _pendingVoiceAction;
+
   /// 是否处于**一次性**语音命令模式。
   ///
   /// ## 为什么必须有这个开关（而不是看文本里有没有「打开设置」）
@@ -1085,6 +1088,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           setState(() {});
           return;
         }
+        final localAction = _parseLocalVoiceAction(text);
+        if (localAction != null) {
+          session.discardUtterance(token);
+          voice.acknowledgeTranscript(voice.transcriptRevision);
+          _handleLocalVoiceAction(localAction);
+          setState(() {});
+          return;
+        }
         if (widget.voiceDecide == null) {
           // 没有决策回调：保持 V1 听写语义，转写直接追加。
           final outcome = session.applyTranscript(
@@ -1567,6 +1578,280 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
   }
 
+  bool get _canVoiceReplayAction =>
+      handsFree &&
+      _pageActive &&
+      !_busy &&
+      !_fillBusy &&
+      !_selectingReply &&
+      !_currentReply.loading &&
+      (widget.submissionAccountId?.call() ?? '') == _currentReply.accountId &&
+      _displayedReplyAudio.isNotEmpty &&
+      widget.loadVoiceReplyMedia != null &&
+      widget.createVoiceReplyPlayer != null;
+
+  List<HandsFreeTurn> get _earlierVoiceTurns => _groupTurns
+      .where((turn) => turn.turnId != _currentReply.turnId)
+      .toList(growable: false);
+
+  List<AgentFileItem> get _voiceAudioEntities {
+    final files = _displayedReplyAudio;
+    if (files.isEmpty) return const [];
+    return mediaPlaybackQueue(files.first, files, orderedTts: true);
+  }
+
+  VoiceActionSnapshot _voiceActionSnapshot() {
+    final available = <VoiceUiAction>{};
+    final entities = <VoiceActionEntityType, List<VoiceActionEntity>>{};
+    final canOperate = _pageActive && !_busy && !_fillBusy && !_fillMode;
+
+    final audioQueue = _voiceAudioEntities;
+    final audio = <VoiceActionEntity>[];
+    for (var i = 0; i < audioQueue.length; i++) {
+      final file = audioQueue[i];
+      audio.add(
+        VoiceActionEntity(
+          id: file.id,
+          type: VoiceActionEntityType.audio,
+          ordinal: i + 1,
+          label: file.displayName.isNotEmpty ? file.displayName : file.fileName,
+          aliases: [
+            if (file.fileName.isNotEmpty) file.fileName,
+            if (file.displayName.isNotEmpty) file.displayName,
+          ],
+          enabled: !file.isDeleted && (file.ufsFileId ?? '').isNotEmpty,
+        ),
+      );
+    }
+    entities[VoiceActionEntityType.audio] = List.unmodifiable(audio);
+    if (_canVoiceReplayAction) {
+      available.add(VoiceUiAction.replyReplay);
+      if (audio.isNotEmpty) available.add(VoiceUiAction.replyPlaySegment);
+    }
+
+    final earlier = _earlierVoiceTurns;
+    final history = <VoiceActionEntity>[];
+    for (var i = 0; i < earlier.length; i++) {
+      final turn = earlier[i];
+      final input = turn.input.trim();
+      final reply = turn.reply.trim();
+      history.add(
+        VoiceActionEntity(
+          id: turn.turnId,
+          type: VoiceActionEntityType.history,
+          ordinal: i + 1,
+          label: input.isNotEmpty
+              ? input
+              : (reply.isNotEmpty ? reply : '第${i + 1}轮'),
+        ),
+      );
+    }
+    entities[VoiceActionEntityType.history] = List.unmodifiable(history);
+    final canSelectHistory = !_selectingReply && !_busy && !_fillBusy;
+    if (canSelectHistory && _selectedTurn != null) {
+      available.add(VoiceUiAction.historyReturnLatest);
+    }
+    if (canSelectHistory && _selectedTurn == null && earlier.isNotEmpty) {
+      available.add(
+        _historyExpanded
+            ? VoiceUiAction.historyCollapse
+            : VoiceUiAction.historyExpand,
+      );
+      available.add(VoiceUiAction.historySelect);
+    }
+
+    final attachmentFiles = _attachments.snapshot();
+    final visibleAttachments = _attachments.visibleCount;
+    final attachments = <VoiceActionEntity>[];
+    for (var i = 0; i < visibleAttachments && i < attachmentFiles.length; i++) {
+      final file = attachmentFiles[i];
+      attachments.add(
+        VoiceActionEntity(
+          id: 'attachment:$i',
+          type: VoiceActionEntityType.attachment,
+          ordinal: i + 1,
+          label: file.name,
+          aliases: [file.name],
+        ),
+      );
+    }
+    entities[VoiceActionEntityType.attachment] = List.unmodifiable(attachments);
+    if (canOperate && !_attachments.loading) {
+      if (attachments.isNotEmpty) {
+        available.add(VoiceUiAction.attachmentRemove);
+      }
+      if (_attachments.hasHidden) {
+        available.add(VoiceUiAction.attachmentExpand);
+      }
+      if (_attachments.expanded &&
+          _attachments.count > kOverlayMaxVisibleAttachments) {
+        available.add(VoiceUiAction.attachmentCollapse);
+      }
+    }
+
+    final voice = widget.voiceActivation;
+    if (canOperate) {
+      if (_continuousActive && !_handsFreeManaged) {
+        available.add(VoiceUiAction.captureStop);
+        final paused =
+            _continuousSession.phase == ContinuousVoicePhase.paused ||
+            (voice?.continuousIdle ?? false);
+        available.add(
+          paused ? VoiceUiAction.captureResume : VoiceUiAction.capturePause,
+        );
+      } else if (!_continuousActive &&
+          !_handsFreeManaged &&
+          !_commandMode &&
+          voice != null) {
+        available.add(VoiceUiAction.captureStart);
+      }
+      if (!_editBusy &&
+          (_editSession.lastChanges.isNotEmpty ||
+              _editSession.retryInstruction != null)) {
+        available.add(VoiceUiAction.editUndo);
+      }
+      if (!_editBusy && _editSession.retryInstruction != null) {
+        available.add(VoiceUiAction.editRetry);
+      }
+      if (voice?.canRetry == true && !_handsFreeManaged) {
+        available.add(VoiceUiAction.transcriptionRetry);
+        available.add(VoiceUiAction.utteranceRerecord);
+      }
+      if (_continuousSession.hasUndo) {
+        available.add(VoiceUiAction.draftUndo);
+      }
+      if (_handsFreeManaged) {
+        available.add(VoiceUiAction.replyStop);
+        available.add(VoiceUiAction.replySkip);
+        if (_currentReply.autoPlay) {
+          available.add(VoiceUiAction.replyMuteOnce);
+        }
+      }
+    }
+
+    return VoiceActionSnapshot(available: available, entities: entities);
+  }
+
+  VoiceActionParseResult? _parseLocalVoiceAction(String text) {
+    final snapshot = _voiceActionSnapshot();
+    final pending = _pendingVoiceAction;
+    if (pending != null) {
+      final result = resolveVoiceActionClarification(pending, text, snapshot);
+      if (result is VoiceActionNotMatched) {
+        _pendingVoiceAction = null;
+        return null;
+      }
+      return result;
+    }
+    final result = parseVoiceAction(text, snapshot);
+    return result is VoiceActionNotMatched ? null : result;
+  }
+
+  void _handleLocalVoiceAction(VoiceActionParseResult result) {
+    switch (result) {
+      case VoiceActionMatched():
+        _pendingVoiceAction = null;
+        _executeVoiceAction(result.command);
+      case VoiceActionClarification():
+        _pendingVoiceAction = VoiceActionPending(
+          action: result.action,
+          entityType: result.entityType,
+          candidates: result.candidates,
+          message: result.message,
+        );
+        _hint = Hint(result.message, HintKind.info);
+      case VoiceActionUnavailable():
+        _pendingVoiceAction = null;
+        _hint = Hint(result.message, HintKind.warn);
+      case VoiceActionCancelled():
+        _pendingVoiceAction = null;
+        _hint = const Hint('已取消选择', HintKind.info);
+      case VoiceActionNotMatched():
+        break;
+    }
+  }
+
+  void _executeVoiceAction(VoiceActionCommand command) {
+    final entity = command.entity;
+    switch (command.action) {
+      case VoiceUiAction.captureStart:
+        unawaited(_startContinuousMode());
+      case VoiceUiAction.capturePause:
+      case VoiceUiAction.captureResume:
+        unawaited(_toggleContinuousPause());
+      case VoiceUiAction.captureStop:
+        unawaited(_stopContinuousMode());
+      case VoiceUiAction.replyReplay:
+        _replayVoiceReply();
+      case VoiceUiAction.replyPlaySegment:
+        if (entity == null) return;
+        _replayVoiceReply(startIndex: entity.ordinal - 1);
+      case VoiceUiAction.replyStop:
+        _stopReplyPlaybackAndListen();
+      case VoiceUiAction.replySkip:
+        _skipReplyPlayback();
+      case VoiceUiAction.replyMuteOnce:
+        _revokeAutoplayThisRound();
+      case VoiceUiAction.historyReturnLatest:
+        _hint = const Hint('已回到最新', HintKind.info);
+        unawaited(_selectTurnFromHistory(null));
+      case VoiceUiAction.historyExpand:
+        _historyExpanded = true;
+        _hint = const Hint('已展开更早的对话', HintKind.info);
+      case VoiceUiAction.historyCollapse:
+        _historyExpanded = false;
+        _hint = const Hint('已收起更早的对话', HintKind.info);
+      case VoiceUiAction.historySelect:
+        if (entity == null) return;
+        HandsFreeTurn? turn;
+        for (final item in _earlierVoiceTurns) {
+          if (item.turnId == entity.id) {
+            turn = item;
+            break;
+          }
+        }
+        if (turn == null) {
+          _hint = const Hint('这条对话已变化，请重新说一次', HintKind.warn);
+          return;
+        }
+        _hint = Hint('正在查看第 ${entity.ordinal} 条历史对话', HintKind.info);
+        unawaited(_selectTurnFromHistory(turn));
+      case VoiceUiAction.editUndo:
+        _undoEdit();
+      case VoiceUiAction.editRetry:
+        final instruction = _editSession.retryInstruction;
+        if (instruction == null) return;
+        unawaited(_runDraftEdit(instruction: instruction));
+      case VoiceUiAction.transcriptionRetry:
+        final voice = widget.voiceActivation;
+        if (voice?.canRetry != true) return;
+        _hint = const Hint('正在重试转写', HintKind.info);
+        unawaited(voice!.retryTranscription());
+      case VoiceUiAction.utteranceRerecord:
+        _discardTranscription(_continuousSession.pendingToken);
+      case VoiceUiAction.draftUndo:
+        _undoVoiceAppend();
+      case VoiceUiAction.attachmentRemove:
+        if (entity == null) return;
+        final index = entity.ordinal - 1;
+        final files = _attachments.snapshot();
+        if (index < 0 ||
+            index >= files.length ||
+            files[index].name != entity.label) {
+          _hint = const Hint('附件已变化，请重新说一次', HintKind.warn);
+          return;
+        }
+        _attachments.removeAt(index);
+        _hint = Hint('已移除附件：${entity.label}', HintKind.info);
+      case VoiceUiAction.attachmentExpand:
+        _attachments.setExpanded(true);
+        _hint = const Hint('已展开全部附件', HintKind.info);
+      case VoiceUiAction.attachmentCollapse:
+        _attachments.setExpanded(false);
+        _hint = const Hint('已收起附件', HintKind.info);
+    }
+  }
+
   /// 播报/等待期听到一段话但没命中口令（§11.30）。
   ///
   /// 播报期静默丢弃：那多半是喇叭自己，不该弹提示；等待期必须回一句，
@@ -1635,6 +1920,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   Future<void> _stopContinuousMode() async {
     if (!_continuousActive) return;
+    _pendingVoiceAction = null;
     final stopping = _capture.stop(
       widget.voiceActivation,
       handsFree: handsFree,
@@ -1704,6 +1990,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 也不能让它们的 `baseRevision` 在新账号的草稿上生效。
   void _resetVoiceSession(String reason, {bool showHint = true}) {
     _pageActivityEpoch++;
+    _pendingVoiceAction = null;
     _cancelVoiceReply();
     _capture.reset(reason, newSession: true);
     _groupTurns = const [];
@@ -2253,6 +2540,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _onTextChanged() {
     // 用户手动编辑也算新版本：在途转写的 baseRevision 随即使旧结果失效。
     if (_continuousSession.text != _controller.text) {
+      _pendingVoiceAction = null;
       final staged = _continuousSession.staged;
       final voice = widget.voiceActivation;
       final transcriptRevision = voice?.transcriptRevision;
@@ -2576,7 +2864,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
   }
 
-  void _replayVoiceReply() async {
+  void _replayVoiceReply({int? startIndex}) async {
     if (!handsFree ||
         !_pageActive ||
         _busy ||
@@ -2627,8 +2915,15 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       _currentReply.replay(replaceNarration: replaceNarration);
       _setPlaybackHint(null);
     });
-    // 首次挂载本来就从第 1 段打开；已有队列则显式回首段并 seek(0)。
-    if (alreadyPlaying && !replaceNarration) {
+    if (startIndex != null && startIndex > 0) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_replyRoundCurrent(round, account, activity)) {
+          unawaited(_voiceReplyPlayerControl.playIndex(startIndex));
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    } else if (alreadyPlaying && !replaceNarration) {
+      // 首次挂载本来就从第 1 段打开；已有队列则显式回首段并 seek(0)。
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_replyRoundCurrent(round, account, activity)) {
           _voiceReplyPlayerControl.replay();
