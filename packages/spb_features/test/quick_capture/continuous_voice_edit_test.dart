@@ -462,6 +462,51 @@ void main() {
     await stopVoice(tester);
   });
 
+  testWidgets('改写失败有可见的放弃入口，点了就解除门控且草稿不变', (tester) async {
+    createVoice();
+    edit.error = const VoiceApiException(VoiceErrorCategory.timeout);
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+
+    expect(draftText(tester), '明天下午三点开会。');
+    final undo = find.byKey(const ValueKey('overlay-voice-edit-undo'));
+    expect(undo, findsOneWidget, reason: '失败时没有 diff 也必须有可见出口');
+    expect(find.text('放弃改写'), findsOneWidget);
+    expect(submitEnabled(tester), isFalse);
+
+    await tester.tap(undo);
+    await tester.pump();
+    expect(draftText(tester), '明天下午三点开会。', reason: '放弃不得改动草稿');
+    expect(
+      find.byKey(const ValueKey('overlay-voice-edit-retry')),
+      findsNothing,
+    );
+    expect(undo, findsNothing);
+    expect(find.text('已放弃未执行的改写，草稿未变'), findsOneWidget);
+    expect(submitEnabled(tester), isTrue, reason: '放弃后不得再被失败要求挡住');
+    await stopVoice(tester);
+  });
+
+  testWidgets('改写失败后重说一句成功即解除门控，无需再点跳过', (tester) async {
+    createVoice();
+    edit.error = const VoiceApiException(VoiceErrorCategory.timeout);
+    await tester.pumpWidget(build());
+    await startContinuous(tester);
+    await speak(tester, '改成四点');
+    expect(submitEnabled(tester), isFalse);
+
+    decide.intent = VoiceIntent.append;
+    await speak(tester, '记得带电脑');
+    expect(draftText(tester), '明天下午三点开会。\n记得带电脑');
+    expect(
+      find.byKey(const ValueKey('overlay-voice-edit-retry')),
+      findsNothing,
+    );
+    expect(submitEnabled(tester), isTrue, reason: '重说落地后旧改写要求不得继续挡住发送');
+    await stopVoice(tester);
+  });
+
   testWidgets('重录只替换明确目标，失败不删除原稿', (tester) async {
     createVoice();
     await tester.pumpWidget(build());

@@ -93,11 +93,15 @@ class VoiceDecisionFlow {
   void clearReentry() {
     _rerecord = null;
     _reentry.clear();
+    // 与失败改写一同留下的可重试要求属于同一句；重说成功或上下文失效时
+    // 一并放弃，否则跳过重输后仍会被改写门控挡住。
+    edits.discardFailed();
   }
 
   void skip() {
     _rerecord = null;
     _reentry.skip();
+    edits.discardFailed();
   }
 
   void beginReentry({

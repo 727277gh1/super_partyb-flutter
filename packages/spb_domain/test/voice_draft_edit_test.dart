@@ -148,6 +148,20 @@ void main() {
     expect(retried.originalText, '明天下午三点开会。');
   });
 
+  test('失败保留的改写要求可被显式放弃，草稿与撤销历史不动', () {
+    voice.start();
+    final token = voice.beginUtterance()!;
+    voice.applyTranscript(token, '明天下午三点开会。');
+    session.begin(sessionId: 's1', utteranceId: 'u2', instruction: '改成四点');
+    session.fail('timeout');
+    expect(session.retryInstruction, '改成四点');
+
+    expect(session.discardFailed(), isTrue);
+    expect(session.retryInstruction, isNull);
+    expect(voice.text, '明天下午三点开会。');
+    expect(session.discardFailed(), isFalse);
+  });
+
   test('重录优先替换关联候选，成功前保留原文', () {
     voice.start();
     final token = voice.beginUtterance()!;

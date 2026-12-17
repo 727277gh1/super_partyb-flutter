@@ -831,7 +831,7 @@ desktop 95），全仓分析与 27 个守卫脚本通过，Android arm64 debug A
   避免同一句话在窗口里出现两遍。
 - **两个停止入口 + 缺「重说」**。操作条现在固定为「开始/结束听写 + 暂停/继续 + 发送」；
   重输入未解决时临时出现「跳过这句」（`hands-free-skip-utterance`），点它只关掉门控、
-  不改草稿、继续听下一句。针对回复的「跳过播放，继续听」「播完不再听」移到回复区，
+  不改草稿、继续听下一句（§11.33 起同时放弃同一句留下的失败改写要求）。针对回复的「跳过播放，继续听」「播完不再听」移到回复区，
   操作条不再随回复状态增减按钮。
 - **改写差异是默认小字**。`_buildEditPanel` 复用同一面板，但在免手页用
   `DefaultTextStyle.merge(titleLarge)` 提升字级，与草稿同一量级；
@@ -1531,3 +1531,25 @@ TTS 外放是否误命中「跳过/停止」、设备被抢占后的恢复仍按
 「免手布局无附件」旧断言。
 
 未验证：真机文件选择器/系统分享与拖入的真实观感、桌面宽窗与读屏仍待手工验收。
+
+### 11.33 改写失败与重说/跳过不再互相卡住
+
+用户反馈助手页语音常卡住，提示「要先跳过这句，或者撤销变更」。根因是改写可重试
+失败会同时留下两样状态：`VoiceDraftEditSession` 的 `retryInstruction`（挡住
+`_canSubmit` 与语音发送授权）和 `VoiceReentryReason.serviceFailure` 重输问题。
+重说成功或显式跳过只清 reentry，`retryInstruction` 继续挡住发送；而失败时
+`lastChanges` 为空，`VoiceDraftEditPanel` 只在有 diff 时才渲染撤销按钮，
+`undoLastEdit()` 也不清 `_failed`——门控文案让人撤销却没有任何出口。
+
+| 决定 | 为什么 |
+|---|---|
+| 新增 `VoiceDraftEditSession.discardFailed()`，只放弃失败要求，不动草稿与撤销历史 | 失败要求与重输是同一句的两个侧面；放弃语义必须独立可测，不能靠 `invalidate` 误清撤销历史 |
+| `VoiceDecisionFlow.clearReentry()` 与 `skip()` 同步调用 `discardFailed()` | 重说成功、跳过、取消、手改任一出口都解除整条门控，不再要求先点跳过 |
+| 失败（无 diff）也渲染面板按钮，文案为「放弃改写」；门控文案同步改为「先重试或放弃改写」 | 门控要求撤销时必须有可见按钮可按 |
+| `_undoEdit()` 依次尝试 `undoLastEdit()` 与 `discardFailed()`，并在当前问题是 serviceFailure 时清掉重输 | 一个动作把「撤销已生效改写」和「放弃未执行改写」都处理完，不留下第二次点击 |
+| 过期改写提示改为「草稿未变；可重新说一次」 | `clearReentry()` 已丢弃失败要求，不再保留「重试改写」入口 |
+
+自动化：`spb_domain` 新增 `discardFailed` 与「跳过/重说成功一并放弃失败改写要求」
+用例；`spb_features` 新增「失败有可见的放弃入口并解除门控」「失败后重说成功即
+解除门控」用例；`test/quick_capture` 335 项、`spb_domain` 1786 项通过，
+`dart analyze`（domain/features/apps）0 issue，`tools/check_*.sh` 全部通过。

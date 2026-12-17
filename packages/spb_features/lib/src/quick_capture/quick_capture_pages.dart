@@ -1983,7 +1983,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       }
       // 版本已变化（用户手改/另一次改写先落地）：旧上下文立即失效，不再阻塞提交。
       _decisions.clearReentry();
-      setState(() => _hint = const Hint('改写结果已过期，草稿未变；可重试', HintKind.warn));
+      setState(() => _hint = const Hint('改写结果已过期，草稿未变；可重新说一次', HintKind.warn));
       return false;
     } finally {
       // 消费转写期间仍保持 busy；旧结果不能释放新请求的所有权。
@@ -2024,12 +2024,28 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   }
 
   void _undoEdit() {
-    if (!_editSession.undoLastEdit()) {
+    final undone = _editSession.undoLastEdit();
+    final discarded = _editSession.discardFailed();
+    if (!undone && !discarded) {
       setState(() => _hint = const Hint('没有可撤销的改写', HintKind.info));
       return;
     }
+    // 改写失败留下的 serviceFailure 重输与失败要求是同一句：放弃改写时
+    // 一并解除，不能要求用户再点一次「跳过这句」。
+    if (_decisions.problem?.reason == VoiceReentryReason.serviceFailure) {
+      _decisions.clearReentry();
+    }
     _syncDraftFromSession();
-    setState(() => _hint = const Hint('已撤销这次改写', HintKind.info));
+    setState(
+      () => _hint = Hint(
+        undone && discarded
+            ? '已撤销这次改写，并放弃未执行的改写要求'
+            : undone
+            ? '已撤销这次改写'
+            : '已放弃未执行的改写，草稿未变',
+        HintKind.info,
+      ),
+    );
   }
 
   Widget _buildEditPanel({bool summarize = false}) {
@@ -3150,7 +3166,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       }
     }
     if (_editBusy) return '正在修改草稿…';
-    if (_editSession.retryInstruction != null) return '改写失败，先重试或撤销改写';
+    if (_editSession.retryInstruction != null) return '改写失败，先重试或放弃改写';
     if (_editSession.hasPending) return '有未应用的改写，先撤销或重试';
     if (_hasOversizedAttachment) return '附件超出大小限制，先移除再发送';
     // 空草稿的禁用原因不需要文案：页面本来就是空的。

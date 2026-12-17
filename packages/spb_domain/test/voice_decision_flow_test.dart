@@ -32,6 +32,7 @@ VoiceDecisionResponse _response(
 
 void main() {
   late ContinuousVoiceSession voice;
+  late VoiceDraftEditSession edits;
   late VoiceDecisionFlow flow;
   late List<VoiceDecisionResult> results;
   late List<VoiceReentryReason> cues;
@@ -42,13 +43,11 @@ void main() {
     results = [];
     cues = [];
     finished = 0;
-    flow = VoiceDecisionFlow(
-      VoiceDraftEditSession(
-        voice: voice,
-        decisions: VoiceDecisionSession(voice: voice),
-      ),
-      onReentry: cues.add,
+    edits = VoiceDraftEditSession(
+      voice: voice,
+      decisions: VoiceDecisionSession(voice: voice),
     );
+    flow = VoiceDecisionFlow(edits, onReentry: cues.add);
   });
 
   Future<void> decide(
@@ -183,6 +182,53 @@ void main() {
       },
     );
     expect(flow.busy, isFalse);
+  });
+
+  test('跳过失败改写留下的重输时一并放弃重试要求', () async {
+    await decide('原稿');
+    edits.begin(
+      sessionId: 'session',
+      utteranceId: 'u-fail',
+      instruction: '改成四点',
+    );
+    edits.fail('timeout');
+    flow.beginReentry(
+      utteranceId: 'u-fail',
+      baseRevision: voice.revision,
+      originalText: '改成四点',
+      reason: VoiceReentryReason.serviceFailure,
+      failure: 'timeout',
+    );
+    expect(flow.hasUnresolved, isTrue);
+    expect(edits.retryInstruction, '改成四点');
+
+    flow.skip();
+    expect(flow.hasUnresolved, isFalse);
+    expect(edits.retryInstruction, isNull, reason: '跳过不能留下仍挡住发送的改写要求');
+    expect(voice.text, '原稿');
+  });
+
+  test('重说成功解除重输时一并放弃失败改写要求', () async {
+    await decide('原稿');
+    edits.begin(
+      sessionId: 'session',
+      utteranceId: 'u-fail',
+      instruction: '改成四点',
+    );
+    edits.fail('timeout');
+    flow.beginReentry(
+      utteranceId: 'u-fail',
+      baseRevision: voice.revision,
+      originalText: '改成四点',
+      reason: VoiceReentryReason.serviceFailure,
+      failure: 'timeout',
+    );
+    expect(edits.retryInstruction, '改成四点');
+
+    await decide('补充');
+    expect(voice.text, '原稿\n补充');
+    expect(flow.hasUnresolved, isFalse);
+    expect(edits.retryInstruction, isNull);
   });
 
   test('跳过重录清除替换目标，下一句不能覆盖原稿', () async {

@@ -143,6 +143,16 @@ class VoiceDraftEditSession {
     return true;
   }
 
+  /// 放弃失败后保留的改写要求（不动草稿与已生效的撤销历史）。
+  ///
+  /// 失败要求会挡住发送；用户显式跳过/重说或放弃改写时必须能清掉它，
+  /// 否则会一直卡在「先重试或撤销改写」而没有任何可见出口。
+  bool discardFailed() {
+    if (_failed == null) return false;
+    _failed = null;
+    return true;
+  }
+
   /// 开始一次改写：快照当前草稿与版本。
   ///
   /// 返回 null 表示不应发起（没有指令、超长、已有在途操作）。

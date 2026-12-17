@@ -48,11 +48,13 @@ class VoiceDraftEditPanel extends StatelessWidget {
           Wrap(
             spacing: SpbSpacing.xs,
             children: [
-              if (changes.isNotEmpty)
+              // 失败时草稿未变、没有 diff，但同样需要「撤销/放弃这次改写」
+              // 的可见出口，否则门控文案要求撤销却没有按钮可按。
+              if (changes.isNotEmpty || onRetry != null)
                 TextButton(
                   key: const ValueKey('overlay-voice-edit-undo'),
                   onPressed: onUndo,
-                  child: const Text('撤销改写'),
+                  child: Text(changes.isNotEmpty ? '撤销改写' : '放弃改写'),
                 ),
               if (onRetry != null)
                 TextButton(
