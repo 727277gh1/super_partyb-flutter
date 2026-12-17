@@ -27,8 +27,9 @@ class ChatStreamConnection {
   StreamSubscription<SseState>? _stateSub;
   bool _disposed = false;
   bool _connectRequested = false;
-  Future<void>? _preparing;
-  int _focus = 0;
+  Object? _pendingFocus;
+  // 列表页等的是用户级连接，不能绑到某一次对话回填。
+  Completer<void>? _connectionWaiter;
 
   bool get isConnected => _frameSub != null;
   Stream<SseState> get states => _states.stream;
@@ -40,24 +41,46 @@ class ChatStreamConnection {
   Future<void> focus(Future<void>? history, {required bool connect}) {
     if (_disposed) return Future.value();
     if (connect) _connectRequested = true;
-    final focus = ++_focus;
     if (history == null) return _ready();
-    return _preparing = history.then((_) {
-      if (!_disposed && focus == _focus) return _ready();
-    });
+    final focus = Object();
+    _pendingFocus = focus;
+    return _prepare(history, focus);
+  }
+
+  Future<void> _prepare(Future<void> history, Object focus) async {
+    try {
+      await history;
+    } catch (error, stack) {
+      if (focus == _pendingFocus) {
+        _pendingFocus = null;
+        _connectRequested = false;
+        _connectionWaiter?.completeError(error, stack);
+        _connectionWaiter = null;
+      }
+      rethrow;
+    }
+    if (focus == _pendingFocus) await _ready();
   }
 
   Future<void> ensureConnected() {
     if (_disposed || isConnected) return Future.value();
-    if (_preparing != null) {
+    if (_pendingFocus != null) {
       _connectRequested = true;
-      return _preparing!;
+      return (_connectionWaiter ??= Completer<void>()).future;
     }
     return _connect();
   }
 
-  Future<void> _ready() async {
-    _preparing = null;
+  Future<void> _ready() {
+    _pendingFocus = null;
+    final waiter = _connectionWaiter;
+    _connectionWaiter = null;
+    final result = _publishAndConnect();
+    waiter?.complete(result);
+    return result;
+  }
+
+  Future<void> _publishAndConnect() async {
     // 先发布历史，网络建连失败也能看到已加载的内容。
     onHistoryReady();
     if (_connectRequested) {
@@ -95,7 +118,9 @@ class ChatStreamConnection {
 
   Future<void> dispose() async {
     _disposed = true;
-    _preparing = null;
+    _pendingFocus = null;
+    _connectionWaiter?.complete();
+    _connectionWaiter = null;
     await Future.wait([
       if (_frameSub != null) _frameSub!.cancel(),
       if (_stateSub != null) _stateSub!.cancel(),

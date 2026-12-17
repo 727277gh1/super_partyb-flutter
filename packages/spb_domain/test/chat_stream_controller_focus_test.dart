@@ -7,11 +7,17 @@ import 'package:test/test.dart';
 import 'support/chat_stream_controller_harness.dart';
 
 class _SlowCache extends FakeTimelineCache {
+  final secondReading = Completer<void>();
+  final secondResult = Completer<List<ChatEvent>>();
   final reading = Completer<void>();
   final result = Completer<List<ChatEvent>>();
 
   @override
   Future<List<ChatEvent>> load(String groupId, {String? userId, int? limit}) {
+    if (groupId == 'grp_2') {
+      secondReading.complete();
+      return secondResult.future;
+    }
     reading.complete();
     return result.future;
   }
@@ -114,6 +120,75 @@ void main() {
       chat.snapshot.whereType<UserMessageItem>().map((item) => item.text),
       ['旧缓存', '实时'],
     );
+  });
+
+  test('列表等待建连时切组，新连接完成即可返回，无需等旧缓存', () async {
+    final starting = chat.start(groupId: 'grp_1');
+    await cache.reading.future;
+    var ready = false;
+    final waiting = chat.ensureConnected().then((_) => ready = true);
+    await pumpEventQueue();
+    expect(ready, isFalse);
+    mockTimelineSequence([[]], groupId: 'grp_2');
+    await chat.switchGroup('grp_2');
+    await pumpEventQueue();
+    expect(ready, isTrue);
+    cache.finish();
+    await starting;
+    await waiting;
+    expect(sse.connectedPaths, hasLength(1));
+  });
+
+  test('旧缓存先返回时，列表仍等待新首屏，多个调用只建连一次', () async {
+    final starting = chat.start(groupId: 'grp_1');
+    await cache.reading.future;
+    var completed = 0;
+    final first = chat.ensureConnected().then((_) => completed++);
+    final switching = chat.switchGroup('grp_2');
+    await cache.secondReading.future;
+    final second = chat.ensureConnected().then((_) => completed++);
+    cache.finish();
+    await starting;
+    await pumpEventQueue();
+    expect(completed, 0);
+    expect(sse.connectedPaths, isEmpty);
+    cache.secondResult.complete([]);
+    await switching;
+    await Future.wait([first, second]);
+    expect(completed, 2);
+    expect(sse.connectedPaths, hasLength(1));
+  });
+
+  test('首屏异常会通知所有等待方，后续切组不沿用失败的建连请求', () async {
+    final starting = chat.start(groupId: 'grp_1');
+    await cache.reading.future;
+    final waiting = chat.ensureConnected();
+    final error = StateError('缓存不可用');
+    final results = Future.wait([
+      expectLater(starting, throwsA(same(error))),
+      expectLater(waiting, throwsA(same(error))),
+    ]);
+    cache.result.completeError(error);
+    await results;
+    mockTimelineSequence([[]], groupId: 'grp_2');
+    await chat.switchGroup('grp_2');
+    expect(sse.connectedPaths, isEmpty);
+    await chat.ensureConnected();
+    expect(sse.connectedPaths, hasLength(1));
+  });
+
+  test('控制器销毁时释放首屏建连等待，不依赖缓存完成', () async {
+    final starting = chat.start(groupId: 'grp_1');
+    await cache.reading.future;
+    var ready = false;
+    final waiting = chat.ensureConnected().then((_) => ready = true);
+    await chat.dispose();
+    await pumpEventQueue();
+    expect(ready, isTrue);
+    cache.finish();
+    await starting;
+    await waiting;
+    expect(sse.connectedPaths, isEmpty);
   });
 
   test('首次建连中途切组，按新对话的首屏游标连接一次', () async {
