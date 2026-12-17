@@ -142,6 +142,38 @@ void main() {
       await c.dispose();
     });
 
+    test('同一排队请求重试保留原回显，续跑后没有遗留的发送中气泡', () async {
+      final hang = _HangAdapter();
+      final c = _controllerWith(hang);
+      addTearDown(c.dispose);
+      await c.start(groupId: 'grp_1');
+      Future<void> send() async {
+        final sending = c.send(input: '继续', requestId: 'req_7');
+        await hang.waitForRequest();
+        hang.resolve({
+          'group_id': 'grp_1',
+          'status': 'deferred',
+          'inbox_message_id': 'inbox_7',
+        });
+        await sending;
+      }
+
+      await send();
+      final original = c.bufferedEventIds.single;
+      await send();
+      expect(c.bufferedEventIds, [original]);
+      expect(c.snapshot.whereType<UserMessageItem>().single.pending, isTrue);
+      await _pushDrainedFrames(
+        c: c,
+        inboxMessageId: 'inbox_7',
+        turnId: 'turn_real',
+        input: '继续',
+      );
+      final item = c.snapshot.whereType<UserMessageItem>().single;
+      expect(item.pending, isFalse);
+      expect(item.turnId, 'turn_real');
+    });
+
     test('续跑那一轮到达：回显被原位吸收，时间线仍只有一条', () async {
       final hang = _HangAdapter();
       final c = _controllerWith(hang);

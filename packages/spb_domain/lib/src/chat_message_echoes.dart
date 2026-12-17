@@ -77,7 +77,16 @@ class ChatMessageEchoes {
   }
 
   void _trackDeferredEcho(String echoId, String groupId, String inboxId) {
-    _deferred.remove(inboxId)?.cancel();
+    final previous = _deferred[inboxId];
+    if (previous != null) {
+      // 幂等重试仍是同一条排队消息。保留原位置和期限；原回显被裁剪后才换用新回显。
+      if (_buffer.any((event) => event.eventId == previous.echoId)) {
+        if (echoId != previous.echoId) remove(echoId);
+        return;
+      }
+      _deferred.remove(inboxId);
+      previous.cancel();
+    }
     // SSE 可能先于 HTTP 响应到达。只在登记时查找已有权威帧，无需额外缓存。
     for (final event in _buffer.reversed) {
       if (event.eventType == EventTypes.userMessage &&
