@@ -38,6 +38,10 @@ class CurrentReplySession extends ChangeNotifier {
   QuickCaptureTtsStatus? _ttsStatus;
   String? _hint;
   String? _progress;
+  List<ReplyStep> _steps = const [];
+  final _wait = Stopwatch();
+  List<ReplyStep> get steps => _steps;
+  Duration get elapsed => _wait.elapsed;
   String _groupId = '';
   String _turnId = '';
   String _agentId = '';
@@ -107,6 +111,8 @@ class CurrentReplySession extends ChangeNotifier {
   void clear() {
     _cancelTask();
     playback.invalidate();
+    _steps = const [];
+    _wait.reset();
     _accountId = null;
     _input = '';
     _text = '';
@@ -128,6 +134,7 @@ class CurrentReplySession extends ChangeNotifier {
   void _cancelTask() {
     // 先使回调失效，dispose 也可能同步完成底层 Future。
     _generation++;
+    _wait.stop();
     _watchdog?.cancel();
     _watchdog = null;
     final task = _task;
@@ -158,6 +165,10 @@ class CurrentReplySession extends ChangeNotifier {
     _text = '';
     _textComplete = false;
     _loading = true;
+    _steps = const [];
+    _wait
+      ..reset()
+      ..start();
     _autoPlay = autoPlay;
     _manualPlay = false;
     _playbackEpoch++;
@@ -202,6 +213,7 @@ class CurrentReplySession extends ChangeNotifier {
       final first = _text.isEmpty;
       _text = value;
       _textComplete = complete;
+      if (complete) _wait.stop();
       _progress = null;
       notifyListeners();
       if (value.trim().isEmpty) return;
@@ -233,6 +245,12 @@ class CurrentReplySession extends ChangeNotifier {
         onReplyText: (text) => updateText(text, complete: true),
         onNarration: (prefix) => appendAudio(prefix, narration: true),
         onAudio: appendAudio,
+        onSteps: (steps) {
+          if (!current() || _textComplete) return;
+          armWatchdog();
+          _steps = steps;
+          notifyListeners();
+        },
         onProgress: (status) {
           if (!current()) return;
           armWatchdog();
@@ -250,6 +268,7 @@ class CurrentReplySession extends ChangeNotifier {
       _watchdog = null;
       _loading = false;
       _textComplete = true;
+      _wait.stop();
       _text = result.text;
       if (!keepPrefix) _audio = List.unmodifiable(result.audio);
       _ttsStatus = result.ttsStatus;
@@ -278,6 +297,7 @@ class CurrentReplySession extends ChangeNotifier {
       _watchdog?.cancel();
       _watchdog = null;
       _loading = false;
+      _wait.stop();
       _hint = _text.isEmpty ? '等待回复失败，可在主窗口查看；消息不会重新发送' : '语音回复暂不可用，已保留回复正文';
       _log('回复失败', {'error': error.runtimeType.toString()});
       notifyListeners();

@@ -19,7 +19,12 @@ ChatEvent _event(
   String? request,
   String? text,
   String? agent,
+  String? call,
+  String? name,
+  bool failed = false,
+  bool transient = false,
 }) => ChatEvent(
+  transient: transient,
   eventId: '$turn-$seq',
   userId: 'u',
   groupId: group,
@@ -31,6 +36,9 @@ ChatEvent _event(
   source: 'agent',
   createdAt: _now,
   payload: {
+    if (call != null) 'id': call,
+    if (name != null) 'name': name,
+    if (failed) 'status': 'failed',
     if (request != null) 'request_id': request,
     if (text != null) 'content': text,
   },
@@ -178,6 +186,57 @@ void main() {
     expect(await result, '第一段\n\n第二段');
     expect(api.requests, ['client-1']);
     expect(api.readCursors, [null, '4']);
+  });
+
+  test('实时并行工具按 id 去重，回放补漏并按调用顺序合并，失败不被迟到帧覆盖', () async {
+    final updates = <List<ReplyStep>>[];
+    final start = _event(EventTypes.userMessage, 1, request: _request);
+    final read = _event(EventTypes.toolCall, 2, call: 'a', name: 'Read');
+    final other = _event(EventTypes.toolCall, 4, call: 'c', name: '未公开工具');
+    final failed = _event(
+      EventTypes.toolResult,
+      5,
+      call: 'c',
+      failed: true,
+      text: '输出详情',
+    );
+    api.pages[null] = CursorPage(
+      items: [
+        start,
+        read,
+        _event(EventTypes.toolCall, 3, call: 'b', name: 'read'),
+        other,
+        failed,
+        _event(EventTypes.toolResult, 6, call: 'a'),
+        _event(EventTypes.toolResult, 7, call: 'b'),
+        _event(EventTypes.message, 8, text: '答案'),
+        _event(EventTypes.done, 9),
+      ],
+    );
+    final result = task.watch(
+      input: '问题',
+      clientRequestId: 'client-1',
+      onSteps: updates.add,
+    );
+    emit(start);
+    emit(_event(EventTypes.toolCall, 2, call: 'z', turn: 'other'));
+    emit(read);
+    emit(
+      _event(EventTypes.toolCall, 0, call: 'a', name: 'read', transient: true),
+    );
+    emit(other);
+    emit(failed);
+    emit(_event(EventTypes.toolCall, 0, call: 'c', transient: true));
+    expect(await result, '答案');
+    expect(updates.length, 4);
+    expect(updates[2], [
+      (action: ReplyAction.read, state: ReplyActionState.running, count: 1),
+      (action: ReplyAction.other, state: ReplyActionState.failed, count: 1),
+    ]);
+    expect(updates.last, [
+      (action: ReplyAction.read, state: ReplyActionState.completed, count: 2),
+      (action: ReplyAction.other, state: ReplyActionState.failed, count: 1),
+    ]);
   });
 
   test('同轮思考和工具切换只发布状态，不发布过程正文', () async {

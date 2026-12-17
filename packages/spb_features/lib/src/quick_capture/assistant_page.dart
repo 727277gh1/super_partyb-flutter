@@ -487,6 +487,9 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
             : _currentReply.textComplete
             ? '等待语音…'
             : '仍在生成回复…');
+    final hasSteps = selected == null && _currentReply.steps.isNotEmpty;
+    final activeSteps =
+        hasSteps && _currentReply.loading && !_currentReply.textComplete;
     final silent =
         _displayedReplyAudio.isNotEmpty &&
         !_currentReply.autoPlay &&
@@ -548,6 +551,14 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         ],
         AssistantExchange(
           bodyKey: _replyAnchorKey,
+          activity: hasSteps
+              ? AssistantActivity(
+                  steps: _currentReply.steps,
+                  elapsed: () => _currentReply.elapsed,
+                  active: activeSteps,
+                  label: waitingLabel,
+                )
+              : null,
           utterance: selected?.input ?? _currentReply.input,
           reply: _displayedReplyText,
           identity: identity,
@@ -560,6 +571,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         if (selected == null && _currentReply.loading)
           AssistantThinking(
             label: waitingLabel,
+            showLabel: !activeSteps,
             onStop: _stopVoiceReplyWaiting,
             onMute: _currentReply.autoPlay && !_hasPlayer
                 ? _revokeAutoplayThisRound

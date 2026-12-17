@@ -6,6 +6,7 @@ import 'package:spb_core/spb_core.dart';
 import 'conversation_item.dart';
 import 'quick_capture_reply_task.dart';
 import 'quick_capture_tts_task.dart';
+import 'reply_activity.dart';
 
 /// 一次无归属投递的回复语音等待结果。
 class QuickCaptureVoiceReplyResult {
@@ -88,6 +89,7 @@ class QuickCaptureVoiceReply {
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
+    void Function(List<ReplyStep>)? onSteps,
     void Function(String)? onReplyText,
 
     /// 生成过程中的累计正文；最终正文仍由 onReplyText 交付。
@@ -139,6 +141,7 @@ class QuickCaptureVoiceReply {
         input: input,
         clientRequestId: clientRequestId,
         onProgress: onProgress,
+        onSteps: onSteps,
         onReplyText: (text) {
           if (!_disposed && !_cancelled) onReplyDelta?.call(text);
         },

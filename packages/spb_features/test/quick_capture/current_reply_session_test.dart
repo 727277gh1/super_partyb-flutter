@@ -17,6 +17,7 @@ class _Reply extends QuickCaptureVoiceReply {
 
   final result = Completer<QuickCaptureVoiceReplyResult>();
   void Function(String)? text;
+  void Function(List<ReplyStep>)? steps;
   void Function(List<AgentFileItem>)? audio;
   void Function(List<AgentFileItem>)? narration;
   bool disposed = false;
@@ -27,6 +28,7 @@ class _Reply extends QuickCaptureVoiceReply {
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
+    void Function(List<ReplyStep>)? onSteps,
     void Function(String)? onReplyText,
     void Function(String)? onReplyDelta,
     void Function(List<AgentFileItem>)? onNarration,
@@ -34,6 +36,7 @@ class _Reply extends QuickCaptureVoiceReply {
   }) {
     runs++;
     text = onReplyText;
+    steps = onSteps;
     audio = onAudio;
     narration = onNarration;
     return result.future;
@@ -89,6 +92,13 @@ void main() {
     testWidgets('旧任务迟到${failed ? '失败' : '成功'}和音频回调不能覆盖新回复', (tester) async {
       final old = _Reply();
       final previous = start(old);
+      const step = (
+        action: ReplyAction.web,
+        state: ReplyActionState.running,
+        count: 1,
+      );
+      old.steps!([step]);
+      expect(session.steps, [step]);
       old.text!('旧正文');
       session.stopWaiting();
       expect(old.disposed, isTrue);
@@ -97,6 +107,8 @@ void main() {
       events.clear();
       old.audio!([_audio('old')]);
       old.text!('迟到正文');
+      old.steps!([step]);
+      expect(session.steps, isEmpty);
       if (failed) {
         old.result.completeError(StateError('old failure'));
       } else {

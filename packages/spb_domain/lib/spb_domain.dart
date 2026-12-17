@@ -135,6 +135,7 @@ export 'src/quick_capture_enqueue_usecase.dart';
 export 'src/submission_attempt.dart';
 export 'src/voice_send_policy.dart';
 export 'src/quick_capture_reply_task.dart';
+export 'src/reply_activity.dart';
 export 'src/quick_capture_tts_task.dart';
 export 'src/quick_capture_voice_reply.dart';
 export 'src/quick_capture_usecase.dart';

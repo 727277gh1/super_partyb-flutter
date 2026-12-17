@@ -8,6 +8,7 @@ import 'package:uuid/uuid.dart';
 
 import 'conversation_item.dart';
 import 'event_reducer.dart';
+import 'reply_activity.dart';
 
 /// 无归属投递后只等待本次请求的回答，不改变主对话控制器的聚焦目标。
 /// SSE 实时交付正文预览，持久化轮次和完整分页负责断线补齐及最终正文。
@@ -52,7 +53,11 @@ class QuickCaptureReplyTask {
   int _epoch = 0;
   static const thinkingStatus = '正在思考…';
   static const executingStatus = '正在执行工具…';
+  static const pendingStatus = '任务等待确认，请在主窗口处理；此处继续等待…';
+  static const retryStatus = '暂时无法读取回复，正在重试…';
   String? _activity;
+  ReplyActivities? _tools;
+  void Function(List<ReplyStep>)? _onSteps;
   void Function(String)? _onProgress;
   void Function(String)? _onReplyText;
   void Function(String groupId, String turnId)? _onTurn;
@@ -90,6 +95,8 @@ class QuickCaptureReplyTask {
     required String clientRequestId,
     void Function(String)? onProgress,
 
+    void Function(List<ReplyStep>)? onSteps,
+
     /// 累计正文预览；最终完成仍以返回的 Future 为准。
     void Function(String)? onReplyText,
     void Function(String groupId, String turnId)? onTurn,
@@ -106,6 +113,8 @@ class QuickCaptureReplyTask {
     final result = _begin(text, id, onProgress);
     _onReplyText = onReplyText;
     _onTurn = onTurn;
+    _onSteps = onSteps;
+    if (onSteps != null) _tools = ReplyActivities();
     unawaited(ensureConnected().catchError((Object _) {}));
     _accepted = true;
     _onProgress?.call('已提交，正在等待回复…');
@@ -192,6 +201,8 @@ class QuickCaptureReplyTask {
       if (event.turnId == _turnId && event.groupId == _groupId) {
         if (event.transient || _liveIds.add(event.eventId)) {
           _appendLive(event);
+          if (_tools?.add(event) ?? false) _onSteps?.call(_tools!.snapshot());
+          if (!_active(epoch)) return;
           // 与 group 页共用归约器；节流避免每个 token 都重建页面。
           _previewTimer ??= Timer(const Duration(milliseconds: 50), () {
             _previewTimer = null;
@@ -342,7 +353,7 @@ class QuickCaptureReplyTask {
         return;
       }
       if (turn.isPending) {
-        _onProgress?.call('任务等待确认，请在主窗口处理；此处继续等待…');
+        _onProgress?.call(pendingStatus);
         return;
       }
       if (!turn.isCompleted) {
@@ -396,6 +407,14 @@ class QuickCaptureReplyTask {
       final unique = {
         for (final event in events) event.eventId: event,
       }.values.toList()..sort((a, b) => a.seq.compareTo(b.seq));
+      if (_tools case final tools?) {
+        var changed = false;
+        for (final event in unique) {
+          if (tools.add(event)) changed = true;
+        }
+        if (changed) _onSteps?.call(tools.snapshot());
+        if (!_active(epoch)) return;
+      }
       // 无实时正文时也显示落库的中间段；有增量时不让较旧的轮询覆盖它。
       if (!_liveEvents.any((event) => event.eventType == EventTypes.message) &&
           !turn.isCompleted) {
@@ -411,7 +430,7 @@ class QuickCaptureReplyTask {
         _finish(text: text);
       }
     } on SpbError {
-      if (_active(epoch)) _onProgress?.call('暂时无法读取回复，正在重试…');
+      if (_active(epoch)) _onProgress?.call(retryStatus);
     } catch (_) {
       // 解析错误不能降级为猜测正文；向用户说明需在主窗口查看。
       if (_active(epoch)) _fail('无法解析回复，请在主窗口查看');
@@ -435,6 +454,8 @@ class QuickCaptureReplyTask {
     unawaited(_subscription?.cancel());
     _subscription = null;
     _onProgress = null;
+    _tools = null;
+    _onSteps = null;
     _onReplyText = null;
     _onTurn = null;
     _previewTimer?.cancel();

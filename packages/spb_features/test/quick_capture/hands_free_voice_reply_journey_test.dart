@@ -195,6 +195,7 @@ class _Reply extends QuickCaptureVoiceReply {
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
+    void Function(List<ReplyStep>)? onSteps,
     void Function(String)? onReplyText,
     void Function(String)? onReplyDelta,
     void Function(List<AgentFileItem> prefix)? onNarration,

@@ -95,6 +95,7 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
   bool disposed = false;
   Completer<QuickCaptureVoiceReplyResult>? pending;
   void Function(String)? progress;
+  void Function(List<ReplyStep>)? steps;
   void Function(String)? replyText;
   int cancellations = 0;
 
@@ -103,6 +104,7 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
     required String input,
     required String clientRequestId,
     void Function(String)? onProgress,
+    void Function(List<ReplyStep>)? onSteps,
     void Function(String)? onReplyText,
     void Function(String)? onReplyDelta,
     void Function(List<AgentFileItem> prefix)? onNarration,
@@ -110,6 +112,7 @@ class _FakeVoiceReply extends QuickCaptureVoiceReply {
   }) async {
     runs++;
     progress = onProgress;
+    steps = onSteps;
     replyText = onReplyText;
     onProgress?.call('已提交，正在等待回复…');
     return pending?.future ?? Future.value(result);
@@ -1032,6 +1035,73 @@ void main() {
       await tester.pump(const Duration(milliseconds: 10));
     }
   }
+
+  testWidgets('助手页展示当前操作，正文完成时折叠，等待语音时仍可查看失败项', (tester) async {
+    createVoice();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(text: '答案', audio: []),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'progress'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    const read = (
+      action: ReplyAction.read,
+      state: ReplyActionState.completed,
+      count: 3,
+    );
+    const failed = (
+      action: ReplyAction.command,
+      state: ReplyActionState.failed,
+      count: 1,
+    );
+    reply.steps!([
+      read,
+      failed,
+      (action: ReplyAction.search, state: ReplyActionState.running, count: 1),
+    ]);
+    reply.progress!(QuickCaptureReplyTask.thinkingStatus);
+    await pumpFrames(tester);
+    expect(find.text('正在搜索内容…'), findsOneWidget);
+    reply.progress!(QuickCaptureReplyTask.pendingStatus);
+    await pumpFrames(tester);
+    expect(find.text(QuickCaptureReplyTask.pendingStatus), findsOneWidget);
+    reply.progress!(QuickCaptureReplyTask.executingStatus);
+    await pumpFrames(tester);
+    expect(find.text('阅读文件 × 3 · 已完成'), findsOneWidget);
+    expect(find.textContaining('5 次操作 · 1 次失败'), findsOneWidget);
+    final toggle = find.byKey(const ValueKey('hands-free-activity-toggle'));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await pumpFrames(tester);
+    expect(find.text('搜索内容 · 进行中'), findsOneWidget);
+    reply.steps!([
+      read,
+      failed,
+      (action: ReplyAction.search, state: ReplyActionState.completed, count: 1),
+    ]);
+    reply.replyText!('答案');
+    reply.progress!('正在等待语音回复…');
+    await pumpFrames(tester);
+    expect(find.text('执行命令 · 失败'), findsNothing);
+    expect(find.text('正在等待语音回复…'), findsOneWidget);
+    expect(find.byKey(const ValueKey('hands-free-reply-text')), findsOneWidget);
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    await pumpFrames(tester);
+    expect(find.text('执行命令 · 失败'), findsOneWidget);
+    reply.pending!.complete(reply.result);
+    await pumpFrames(tester);
+    expect(find.textContaining('5 次操作'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('回复等待超时后收尾并恢复采集，不把用户锁在转圈里', (tester) async {
     createVoice();

@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
 
 import '../chat/assistant_message_bubble.dart';
+
+part 'assistant_activity.dart';
 
 /// 提交前不猜测落点。绑定轮次后才有 agent 和对话标题。
 @immutable
@@ -225,7 +229,7 @@ class AssistantTtsButton extends StatelessWidget {
       AssistantTtsState.unavailable => Icons.volume_off,
       _ => Icons.volume_up,
     };
-    return IconButton(
+    final button = IconButton(
       key: const ValueKey('hands-free-replay-reply'),
       onPressed: switch (state) {
         AssistantTtsState.playing ||
@@ -239,6 +243,19 @@ class AssistantTtsButton extends StatelessWidget {
           : null,
       icon: Icon(icon),
     );
+    if (MediaQuery.disableAnimationsOf(context) ||
+        (state != AssistantTtsState.playing &&
+            state != AssistantTtsState.thinking)) {
+      return button;
+    }
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(state),
+      duration: const Duration(milliseconds: 240),
+      tween: Tween(begin: .86, end: 1),
+      curve: Curves.easeOutBack,
+      builder: (_, scale, child) => Transform.scale(scale: scale, child: child),
+      child: button,
+    );
   }
 }
 
@@ -249,10 +266,12 @@ class AssistantThinking extends StatelessWidget {
     required this.label,
     required this.onStop,
     this.onMute,
+    this.showLabel = true,
   });
   final String label;
   final VoidCallback onStop;
   final VoidCallback? onMute;
+  final bool showLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -261,22 +280,25 @@ class AssistantThinking extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: SpbSpacing.sm,
       children: [
-        Semantics(
-          liveRegion: true,
-          child: Text(
-            label,
-            key: const ValueKey('hands-free-thinking'),
-            maxLines:
-                label == QuickCaptureReplyTask.thinkingStatus ||
-                    label == QuickCaptureReplyTask.executingStatus
-                ? 1
-                : 3,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+        if (showLabel && label == QuickCaptureReplyTask.thinkingStatus)
+          const _ActivityIcon(icon: Icons.more_horiz),
+        if (showLabel)
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              label,
+              key: const ValueKey('hands-free-thinking'),
+              maxLines:
+                  label == QuickCaptureReplyTask.thinkingStatus ||
+                      label == QuickCaptureReplyTask.executingStatus
+                  ? 1
+                  : 3,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
-        ),
         TextButton(
           key: const ValueKey('hands-free-stop-waiting'),
           onPressed: onStop,
@@ -306,6 +328,7 @@ class AssistantExchange extends StatelessWidget {
     this.selectKey,
     this.preview = false,
     this.showIdentity = false,
+    this.activity,
   });
 
   final String utterance;
@@ -317,6 +340,7 @@ class AssistantExchange extends StatelessWidget {
   final Key? selectKey;
   final bool preview;
   final bool showIdentity;
+  final Widget? activity;
 
   @override
   Widget build(BuildContext context) {
@@ -358,6 +382,7 @@ class AssistantExchange extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: textTheme.titleSmall?.copyWith(color: scheme.primary),
           ),
+        if (activity != null) activity!,
         if (preview)
           Text(
             reply,
