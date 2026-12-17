@@ -245,6 +245,106 @@ void main() {
       await c.dispose();
     });
 
+    test('离线重试进入群忙排队，续跑后只保留一个气泡', () async {
+      final queue = OutboxQueue(
+        store: FakeOutboxStore(),
+        send: (entry) async => const SendMessageResult(
+          turnId: '',
+          groupId: 'grp_1',
+          status: 'deferred',
+          deferred: true,
+          inboxMessageId: 'inbox_7',
+        ),
+      );
+      addTearDown(queue.dispose);
+      final c = ChatStreamController(
+        sse: sse,
+        api: api,
+        userId: 'usr_1',
+        outbox: queue,
+      );
+      addTearDown(c.dispose);
+      await c.start();
+      await c.send(input: '重试', groupId: 'grp_1');
+      await pumpEventQueue();
+      expect(c.snapshot.whereType<UserMessageItem>().single.pending, isTrue);
+      await _pushDrainedFrames(
+        c: c,
+        inboxMessageId: 'inbox_7',
+        turnId: 'turn_retry',
+        input: '重试',
+      );
+      final item = c.snapshot.whereType<UserMessageItem>().single;
+      expect(item.pending, isFalse);
+      expect(item.turnId, 'turn_retry');
+      await c.switchGroup(null);
+      expect(c.lastSentTurnId, isEmpty);
+    });
+
+    test('续跑 SSE 比 202 先到时，响应按 inbox id 合并已有权威帧', () async {
+      final hang = _HangAdapter();
+      final c = _controllerWith(hang);
+      addTearDown(c.dispose);
+      await c.start(groupId: 'grp_1');
+      final sending = c.send(input: '继续');
+      await hang.waitForRequest();
+      await _pushDrainedFrames(
+        c: c,
+        inboxMessageId: 'inbox_7',
+        turnId: 'turn_early',
+        input: '继续',
+      );
+      hang.resolve({
+        'group_id': 'grp_1',
+        'status': 'deferred',
+        'inbox_message_id': 'inbox_7',
+      });
+      await sending;
+      c.flushEmit();
+      final item = c.snapshot.whereType<UserMessageItem>().single;
+      expect(item.pending, isFalse);
+      expect(item.turnId, 'turn_early');
+      expect(c.lastSentTurnId, 'turn_early');
+    });
+
+    for (final when in ['登记后销毁', '响应前销毁', '响应前切组']) {
+      test('$when 不保留或新建排队回显的长计时器', () async {
+        final hang = _HangAdapter();
+        final c = _controllerWith(hang);
+        addTearDown(c.dispose);
+        final timers = <Timer>[];
+        await runZoned(
+          () async {
+            final sending = c.send(input: '继续', groupId: 'grp_1');
+            await hang.waitForRequest();
+            if (when == '响应前销毁') await c.dispose();
+            if (when == '响应前切组') await c.switchGroup(null);
+            hang.resolve({
+              'group_id': 'grp_1',
+              'status': 'deferred',
+              'inbox_message_id': 'inbox_7',
+            });
+            await sending;
+            if (when == '登记后销毁') {
+              expect(timers.where((timer) => timer.isActive), hasLength(2));
+              await c.dispose();
+            }
+            expect(timers.where((timer) => timer.isActive), isEmpty);
+          },
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, duration, callback) {
+              final timer = parent.createTimer(zone, duration, callback);
+              if (duration == c.deferredSettleTimeout ||
+                  duration == c.deferredAbsorbWindow) {
+                timers.add(timer);
+              }
+              return timer;
+            },
+          ),
+        );
+      });
+    }
+
     test('缺 inbox_message_id 的 deferred 响应：退化成普通落地，不永久转圈', () async {
       final hang = _HangAdapter();
       final c = _controllerWith(hang);

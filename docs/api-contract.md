@@ -507,7 +507,7 @@ Go API 返回**裸 JSON**（如 `{items: [...]}`），**不是** Python 时代�
 与 `error` 事件同一分工（见 5.4.2）：正文文案唯一来源是服务端 `message`，客户端不抄文案表。
 
 实现：`spb_api` 的 `SendMessageResult.deferred` / `inboxMessageId`，
-`ChatStreamController` 的 `_trackDeferredEcho` / `_absorbDeferredEcho`。
+`ChatMessageEchoes` 的 `accepted` / `absorb`。若 SSE 先到，收到 202 时按 `inbox_message_id` 查找已入缓冲的权威帧。切组和销毁时取消计时器，原气泡已移除时忽略迟到的登记。
 
 ### 5.4 SSE 事件契约
 

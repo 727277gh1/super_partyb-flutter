@@ -7,6 +7,7 @@ import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:uuid/uuid.dart';
 
+import 'chat_message_echoes.dart';
 import 'chat_stream_connection.dart';
 import 'conversation_item.dart';
 import 'dispatch_stage.dart';
@@ -72,11 +73,7 @@ class ChatStreamController {
       diagnostics: _diagnostics,
       maxBufferEvents: maxBufferEvents,
       replayGapProbeDelay: replayGapProbeDelay,
-      onChanged: () {
-        _reductionDirty = true;
-        _trimBuffer();
-        _emit();
-      },
+      onChanged: _onTimelineChanged,
       onError: _errorController.add,
     );
     _connection = ChatStreamConnection(
@@ -313,40 +310,23 @@ class ChatStreamController {
     );
   }
 
-  /// 乐观回显 eventId 的单调计数（见 [injectLocalUserMessage] 里的碰撞说明）。
-  int _echoSeq = 0;
+  void _onTimelineChanged() {
+    _reductionDirty = true;
+    _trimBuffer();
+    _emit();
+  }
 
-  /// 被服务端缓冲（`202 deferred`）的乐观回显，key 是 `inbox_message_id`。
-  ///
-  /// ## 为什么需要登记（issue #113）
-  ///
-  /// 群正忙时服务端**不建 turn**，把输入塞进 inbox（super_partyb#168），返回
-  /// `{"status":"deferred","turn_id":"","inbox_message_id":"…"}`。此时如果把
-  /// 回显当成普通成功转正，用户会看到「已发送」然后安静几分钟；若一直停在
-  /// 「发送中」，遇到 group 被归档（服务端标 `superseded`）就永久转圈。
-  ///
-  /// 续跑时服务端新建的那一轮，其 `user_message` 事件 payload 里带**同一个**
-  /// `inbox_message_id`——据此可以把回显「吸收」进真正的那一轮（原位替换），
-  /// 而不是在时间线上再冒一个重复气泡（去重是按 turnId 的，而回显此刻没有
-  /// turnId，不吸收必然重复）。
-  final Map<String, _DeferredEcho> _deferredEchoes = {};
+  late final ChatMessageEchoes _echoes = ChatMessageEchoes(
+    userId: userId,
+    buffer: _buffer,
+    onChanged: _onTimelineChanged,
+  );
 
-  /// 缓冲中的回显多久后不再显示「发送中」（issue #113）。
-  ///
-  /// 到期只改**显示状态**（pending → false），登记仍然保留：续跑帧晚到时依旧
-  /// 能吸收，不会因为等久了就变成两条气泡。
-  Duration deferredSettleTimeout = const Duration(minutes: 10);
-
-  /// 登记保留多久（超过即丢弃）。默认 6h：覆盖「一轮跑很久」的极端情况，
-  /// 又不至于让 map 无限增长。
-  Duration deferredAbsorbWindow = const Duration(hours: 6);
-
-  /// 本会话最近一次**本地投递成功**的 turnId；空串 = 还没发过。
-  ///
-  /// 用途：对话页的兵底细条只对该 turn 显示「正在准备响应」（见
-  /// [lastSentTurnId]）。为何不用「最后一个 turn 是 preparing」直接判，见 getter
-  /// 的说明。
-  String _lastSentTurnId = '';
+  /// 群忙时先结束「发送中」提示，仍允许在登记窗口内合并续跑帧。
+  Duration get deferredSettleTimeout => _echoes.settleTimeout;
+  set deferredSettleTimeout(Duration value) => _echoes.settleTimeout = value;
+  Duration get deferredAbsorbWindow => _echoes.absorbWindow;
+  set deferredAbsorbWindow(Duration value) => _echoes.absorbWindow = value;
 
   late final _diagnostics = TimelineDiagnosticsTracker(
     maxBufferEvents: maxBufferEvents,
@@ -614,7 +594,7 @@ class ChatStreamController {
   /// 「可能仍在后台运行」）。故兵底细条只认本会话真正发出去的那个 turn——
   /// 控制器的生命周期是 `autoDispose.family`（离开对话页即释放），重开对话
   /// 时本字段自然为空，情形 2 不会误报。
-  String get lastSentTurnId => _lastSentTurnId;
+  String get lastSentTurnId => _echoes.lastSentTurnId;
 
   /// 缓冲区当前事件数（仅测试用）。
   ///
@@ -736,10 +716,7 @@ class ChatStreamController {
     _groupId = groupId;
     _diagnostics.reset();
     _watch.reset();
-    for (final echo in _deferredEchoes.values) {
-      echo.cancel();
-    }
-    _deferredEchoes.clear();
+    _echoes.reset();
     _usage.focus(groupId);
     // 分发进度属于**上一个对话**的那次发送：新页面不该显示它。
     // 同时在飞的 rid 一并作废（它属于旧上下文，晚到的帧不再归因到新页面）。
@@ -880,10 +857,7 @@ class ChatStreamController {
   ///
   /// ## 返回值与 pending（issue #52）
   ///
-  /// 返回本地事件的 eventId，供调用方在「响应到达后」原位转正/移除这条回显
-  /// （[_settleLocalEcho] / [_removeLocalEcho]）。
-  /// `pending: true` 时归约层给 [UserMessageItem.pending] 置 true（UI 显示
-  /// 「发送中」）——仅用于「请求在飞、尚未拿到服务端 turnId」的窗口。
+  /// 返回本地事件的 eventId。请求在飞或群忙排队期间用 pending 表示「发送中」。
   String injectLocalUserMessage({
     required String input,
     required String groupId,
@@ -892,40 +866,14 @@ class ChatStreamController {
     DateTime? createdAt,
     bool pending = false,
   }) {
-    final now = createdAt ?? DateTime.now().toUtc();
-    // ⚠️ 同微秒碰撞防御：这个 ID 现在被 [_settleLocalEcho] / [_removeLocalEcho]
-    // 用作**精确定位**（不再只是去重标记）。两次注入若拿到同一微秒，会拿到
-    // 同一个 eventId，转正/移除就会命中错误的回显。outbox 批量投递等路径
-    // 有可能在同一微秒内连续注入，故补一个单调计数。
-    final echoId = 'local-${now.microsecondsSinceEpoch}-${_echoSeq++}';
-    _buffer.add(
-      ChatEvent(
-        eventId: echoId,
-        userId: userId,
-        groupId: groupId,
-        turnId: turnId ?? '',
-        eventType: EventTypes.userMessage,
-        seq: 0,
-        source: 'client',
-        createdAt: now,
-        payload: {
-          'input': input,
-          if (agentId != null) 'agent_id': agentId,
-          if (pending) 'pending': true,
-        },
-        // 见方法文档：绝不能推进游标。
-        transient: true,
-      ),
+    return _echoes.inject(
+      input: input,
+      groupId: groupId,
+      turnId: turnId,
+      agentId: agentId,
+      createdAt: createdAt,
+      pending: pending,
     );
-    // 乐观回显在尾部，裁剪只丢头部，故它不会被丢；这里仍调用以维持
-    // 「所有 _buffer 变更点都裁剪」这一不变式。
-    _trimBuffer();
-    // 记住「本会话刚投递出去的 turn」：对话页据此判断要不要报「正在准备响应」
-    // （见 [lastSentTurnId]）。turnId 为空（请求在飞 / 反馈类响应不建 turn）
-    // 时**不**覆盖——上一次发送的值仍然有效。
-    if ((turnId ?? '').isNotEmpty) _lastSentTurnId = turnId!;
-    _emit();
-    return echoId;
   }
 
   /// 加载更早历史。取满一页或已有请求在途时返回 true。无持久游标时不发请求。
@@ -1429,9 +1377,7 @@ class ChatStreamController {
     // 缓冲消息续跑：把排队中的回显吸收进这一轮（issue #113）。
     // 必须早于 [_appendEvent]：吸收会把回显的 turnId 换成服务端的，随后归约
     // 按 turnId 原位合并，时间线上仍然只有一条用户消息。
-    if (event.eventType == EventTypes.userMessage) {
-      _absorbDeferredEcho(event);
-    }
+    _echoes.absorb(event);
 
     _appendEvent(event);
     _trimBuffer();
@@ -1620,9 +1566,7 @@ class ChatStreamController {
   /// ## 为什么 pending 的注入与移除都在这里集中
   ///
   /// 请求在飞时回显带 `pending: true`（UI 显示「发送中」）；成功后
-  /// [_settleLocalEcho] 原位转正（关 pending、落 turnId）；失败（含**入队**
-  /// ——待发送条有自己的 UI，issue #30）由 [_removeLocalEcho] 移除，不留
-  /// 幽灵气泡。
+  /// [ChatMessageEchoes] 负责转正、群忙续跑与失败移除。离线入队后由待发送条显示。
   Future<SendMessageResult> send({
     required String input,
     String? groupId,
@@ -1662,23 +1606,10 @@ class ChatStreamController {
         requestId: rid,
         fileContext: fileContext,
       );
-      if (result.deferred) {
-        // 群正忙：服务端把输入缓冲进 inbox，**没有建 turn**（issue #113）。
-        // 回显保持「发送中」由 [_trackDeferredEcho] 兜住超时，等续跑那一轮的
-        // `user_message`（带同一个 inbox_message_id）来吸收。
-        _trackDeferredEcho(
-          echoId: echoId,
-          inboxMessageId: result.inboxMessageId,
-          groupId: result.groupId,
-          input: input,
-          agentId: agentId,
-        );
-        return result;
-      }
-      _settleLocalEcho(echoId, result.groupId, result.turnId, input, agentId);
+      _echoes.accepted(echoId, result);
       return result;
     } on SpbError catch (e) {
-      _removeLocalEcho(echoId);
+      _echoes.remove(echoId);
       final outbox = _outbox;
       // 现有离线队列只持久化文字，不能丢掉附件后悄悄重发。附件草稿留在输入栏重试。
       if (fileContext.isNotEmpty ||
@@ -1698,8 +1629,10 @@ class ChatStreamController {
       );
       switch (outcome) {
         case OutboxSubmittedNow(:final result):
-          // 队列自己重试成功了（例如第一次失败只是偶发）。
-          _injectEcho(result, input, agentId: agentId);
+          // 立即成功也会广播 delivered。只有尚未订阅时才需要从返回值补回显。
+          if (_outboxDeliveredSub == null) {
+            _injectEcho(result, input, agentId: agentId);
+          }
           return result;
         case OutboxQueuedOffline():
           // 已入队。调用方需要知道「没发出去」——用一条携带原始错误的信息
@@ -1718,7 +1651,7 @@ class ChatStreamController {
       //
       // ⚠️ 不要顺手入队：非 SpbError 无法判定 isTransient / isQueueable，
       // 盲目入队会把不可重试的请求塞进离线队列，变成一条永远发不出去的「待发送」。
-      _removeLocalEcho(echoId);
+      _echoes.remove(echoId);
       SpbLog.error(
         '发送失败（非 SpbError），已移除乐观回显',
         error: e,
@@ -1736,145 +1669,17 @@ class ChatStreamController {
     }
   }
 
-  /// 发送成功后把 [injectLocalUserMessage] 注入的乐观回显**原位转正**：
-  /// 换成带服务端 turnId、`pending: false` 的版本。后续权威 `user_message` 帧
-  /// 到达时按 turnId 原位合并，不产生第二个气泡。
-  ///
-  /// ## turnId 为空也要转正（不能提前 return）
-  ///
-  /// [SendMessageResult.turnId] 可为空：反馈类响应（`feedback_recorded`）
-  /// **不建 turn**——此后不会再有权威帧到达。若 turnId 为空时直接 return，
-  /// 回显会带着 `pending: true` **永久**显示「发送中」。故转正分两档：
-  ///
-  /// - turnId 非空：换上真 turnId，后续权威帧按 turnId 去重合并；
-  /// - turnId 为空：只关 pending（保持无 turnId）。不会再来权威帧可去重，
-  ///   这是 [injectLocalUserMessage] 文档里「无 turnId 不去重」的既有取舍；
-  ///   防御性解析失败（turn 对象缺失但 turn 存在）时可能短暂双气泡，
-  ///   仍优于永久转圈。
-  void _settleLocalEcho(
-    String echoId,
-    String? groupId,
-    String turnId,
-    String input,
-    String? agentId,
-  ) {
-    final idx = _buffer.indexWhere((e) => e.eventId == echoId);
-    if (idx < 0) {
-      // 回显已不在缓冲（切 group 清空 / 入队前移除）。**不重新注入**：
-      // 此时缓冲可能已属于另一个对话，往里塞旧对话的消息会串场；
-      // 且服务端权威帧自会把它渲染出来。
-      return;
-    }
-    _buffer[idx] = ChatEvent(
-      eventId: echoId,
-      userId: _buffer[idx].userId,
-      groupId: groupId ?? _buffer[idx].groupId,
-      turnId: turnId,
-      eventType: EventTypes.userMessage,
-      seq: 0,
-      source: 'client',
-      createdAt: _buffer[idx].createdAt,
-      payload: {'input': input, if (agentId != null) 'agent_id': agentId},
-      transient: true,
-    );
-    // 转正是「本会话真正发出去了」的确切时刻（也是 `preparing` 成立的前提）：
-    // 对话页据此显示「正在准备响应」，见 [lastSentTurnId]。
-    //
-    // ⚠️ 不能只写在 [injectLocalUserMessage] 里：本方法**原位替换**缓冲事件，
-    // 不走那个入口（pending 阶段 turnId 还是空的，那时也无从判断）。
-    if (turnId.isNotEmpty) _lastSentTurnId = turnId;
-    _trimBuffer();
-    _emit();
-  }
-
-  /// 登记一条被服务端缓冲的乐观回显（issue #113）。
-  ///
-  /// `inboxMessageId` 缺失时**不登记**：没有关联凭据就无法把续跑帧与这条回显
-  /// 对上号，登记只会让它在窗口期内白白占着「发送中」。这种情况下按普通响应
-  /// 落地处理——先把 pending 关掉，用户至少看到一条正常气泡。
-  void _trackDeferredEcho({
-    required String echoId,
-    required String? inboxMessageId,
-    required String groupId,
-    required String input,
-    String? agentId,
-  }) {
-    if (inboxMessageId == null || inboxMessageId.isEmpty) {
-      SpbLog.warn('deferred 响应缺少 inbox_message_id，按普通响应落地', {'group': groupId});
-      _settleLocalEcho(echoId, groupId, '', input, agentId);
-      return;
-    }
-    // 同一 id 重复登记（客户端重试拿到同一 inbox 行）时先清掉旧的计时器。
-    _deferredEchoes.remove(inboxMessageId)?.cancel();
-
-    final echo = _DeferredEcho(
-      echoId: echoId,
-      groupId: groupId,
-      input: input,
-      agentId: agentId,
-    );
-    // 到期只关「发送中」：一轮跑十几分钟很正常，不能把气泡永久钉在转圈上。
-    echo.settleTimer = Timer(deferredSettleTimeout, () {
-      _settleLocalEcho(echo.echoId, echo.groupId, '', echo.input, echo.agentId);
-    });
-    echo.expireTimer = Timer(deferredAbsorbWindow, () {
-      _deferredEchoes.remove(inboxMessageId)?.cancel();
-    });
-    _deferredEchoes[inboxMessageId] = echo;
-
-    SpbLog.debug('输入已被服务端缓冲（群忙），等续跑吸收回显', {
-      'group': groupId,
-      'inbox_message_id': inboxMessageId,
-      'settle_timeout_s': deferredSettleTimeout.inSeconds,
-    });
-  }
-
-  /// 续跑的 `user_message` 到达时，把对应的排队回显吸收进这一轮（issue #113）。
-  ///
-  /// 判据是 payload 里的 `inbox_message_id`（服务端 `chat/inbox.go` 的
-  /// `UserMessageExtra` 写入），**不是文本相似度**：用户完全可以连发两条一样的
-  /// 「继续」，按文本匹配会把第二条接到第一条的气泡上。
-  void _absorbDeferredEcho(ChatEvent event) {
-    if (_deferredEchoes.isEmpty) return;
-    final inboxId = event.payload?['inbox_message_id'];
-    if (inboxId is! String || inboxId.isEmpty) return;
-    final echo = _deferredEchoes.remove(inboxId);
-    if (echo == null) return;
-    echo.cancel();
-    // 原位替换成带服务端 turnId 的版本：随后归约按 turnId 找到它并合并成一条。
-    _settleLocalEcho(
-      echo.echoId,
-      event.groupId.isEmpty ? echo.groupId : event.groupId,
-      event.turnId,
-      echo.input,
-      echo.agentId,
-    );
-    SpbLog.debug('缓冲的输入已开跑，回显被吸收进该轮', {
-      'group': event.groupId,
-      'turn': event.turnId,
-      'inbox_message_id': inboxId,
-    });
-  }
-
-  /// 发送失败时把乐观回显移除（避免永久停留的幽灵消息）。
-  /// **不可重试错误与入队成功**都走这里（入队那条有自己的「待发送」UI，issue #30）。
-  void _removeLocalEcho(String echoId) {
-    final before = _buffer.length;
-    _buffer.removeWhere((e) => e.eventId == echoId);
-    if (_buffer.length == before) return;
-    _trimBuffer();
-    _emit();
-  }
-
-  /// 注入乐观回显（构造细节集中在 [injectLocalUserMessage]，那里解释了
-  /// 「为什么事件类型必须是 user_message」「为什么 transient 必须为 true」）。
+  /// 队列投递成功可能得到 turnId，也可能进入群忙排队。
   void _injectEcho(SendMessageResult result, String input, {String? agentId}) {
-    injectLocalUserMessage(
+    if (_disposed || (_groupId != null && _groupId != result.groupId)) return;
+    final echoId = injectLocalUserMessage(
       input: input,
       groupId: result.groupId,
       turnId: result.turnId,
       agentId: agentId,
+      pending: result.deferred,
     );
+    if (result.deferred) _echoes.accepted(echoId, result);
   }
 
   /// 把离线队列接上：订阅投递成功 / 终态失败。
@@ -1888,14 +1693,6 @@ class ChatStreamController {
     final outbox = _outbox;
     if (outbox == null) return;
     _outboxDeliveredSub = outbox.delivered.listen((d) {
-      if (_disposed) return;
-      // 投递成功：用**服务端返回的 turnId** 注入回显。此时 turnId 是真的，
-      // 服务端随后的 `user_message` 会原位合并，不会出现两个气泡。
-      //
-      // ⚠️ 只在「这条消息属于当前打开的对话」时注入：队列是全局的，用户可能
-      // 在 A 对话里发了一条，投递成功时已经切到 B 对话。
-      final target = d.result.groupId;
-      if (_groupId != null && target != _groupId) return;
       _injectEcho(d.result, d.entry.input, agentId: d.entry.agentId);
     });
     _outboxFailureSub = outbox.failures.listen((f) {
@@ -1951,6 +1748,7 @@ class ChatStreamController {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _echoes.dispose();
     final usageClosed = _usage.dispose();
     _visualizationRecovery?.stop();
     _visualizationTimer?.cancel();
@@ -1995,36 +1793,5 @@ class ChatStreamController {
     if (decoded is Map<String, dynamic>) return decoded;
     if (decoded is Map) return Map<String, dynamic>.from(decoded);
     return null;
-  }
-}
-
-/// 一条被服务端缓冲（`202 deferred`）的乐观回显（issue #113）。
-///
-/// 生命周期：`send` 收到 deferred 响应时登记 → 续跑那一轮的 `user_message`
-/// 带同一个 `inbox_message_id` 到达时吸收（原位替换成带 turnId 的版本）→
-/// 登记移除。若续跑一直不来，[settleTimer] 到点只关掉「发送中」，登记继续
-/// 保留到 [expireTimer]——晚到的续跑帧仍然能吸收，不会变成两条气泡。
-class _DeferredEcho {
-  _DeferredEcho({
-    required this.echoId,
-    required this.groupId,
-    required this.input,
-    required this.agentId,
-  });
-
-  /// 缓冲里那条乐观回显事件的 eventId。
-  final String echoId;
-  final String groupId;
-  final String input;
-  final String? agentId;
-
-  Timer? settleTimer;
-  Timer? expireTimer;
-
-  void cancel() {
-    settleTimer?.cancel();
-    settleTimer = null;
-    expireTimer?.cancel();
-    expireTimer = null;
   }
 }

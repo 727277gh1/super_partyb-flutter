@@ -794,13 +794,14 @@ getter 加参数、改所有调用点——那是一次接口变更，不是「�
 只覆盖了「不等 SSE」，并没有覆盖「不等 HTTP 响应」。本轮把回显提前到**请求发出
 之前**，并给它一个显式的 `pending` 状态。
 
-#### 三段生命周期（`ChatStreamController.send`）
+#### 回显生命周期（`ChatStreamController.send` 与 `ChatMessageEchoes`）
 
 | 阶段 | 动作 | UI |
 |---|---|---|
 | 请求在飞 | `injectLocalUserMessage(pending: true)`，**同步**注入 | 正文半透明 + 「发送中…」+ 无复制入口 |
 | 响应成功 | `_settleLocalEcho(echoId, …)` **原位转正**（关 pending、落真 turnId） | 正常气泡 + 复制入口 |
-| 响应失败 / 入队 | `_removeLocalEcho(echoId)` | 气泡消失（入队时「待发送」条是另一个 UI，issue #30） |
+| 群忙排队 | 按 `inbox_message_id` 对齐先到或后到的续跑帧 | 保持发送中，超时后仍允许合并 |
+| 响应失败 / 入队 | `ChatMessageEchoes.remove(echoId)` | 气泡消失（入队时「待发送」条是另一个 UI，issue #30） |
 | 权威 `user_message` 帧 | 归约层按 **turnId** 原位合并（id 换成服务端 eventId） | 不变（不产生第二个气泡） |
 
 事件仍是 `transient: true` 且不调 `recordEventId`——**乐观回显绝不能推进 SSE
@@ -815,7 +816,7 @@ getter 加参数、改所有调用点——那是一次接口变更，不是「�
 **只关 pending**、保持无 turnId（此时无权威帧可去重，宁可不合并也不要永久转圈）。
 
 **2. `echoId` 是精确定位键，必须唯一。** 它此前只是「本地项」的标记，现在被
-`_settleLocalEcho` / `_removeLocalEcho` 用作 `indexWhere(eventId == …)` 的
+`_settleLocalEcho` 和 `ChatMessageEchoes.remove` 用作事件的
 定位条件。`'local-<microseconds>'` 在同一微秒内两次注入会**撞车**（outbox 批量
 投递路径真实会发生），于是转正命中错误的回显。故加 `_echoSeq` 单调计数。
 
@@ -835,7 +836,7 @@ getter 加参数、改所有调用点——那是一次接口变更，不是「�
 | 路径 | 为什么不带 |
 |---|---|
 | `QuickCaptureUseCase.submit(echoInto:)` | 无归属入口在拿到归属 `group_id` **之前**不知道该注入哪个控制器，注入天然发生在响应之后 |
-| outbox 投递成功回调 `_injectEcho` | 消息早已落库（turnId 是真的），没有「在飞」窗口 |
+| outbox 投递成功回调 `_injectEcho` | 已订阅时只处理 `delivered`，未订阅时用立即重试结果补回显。群忙排队沿用相同的登记逻辑 |
 
 回填/离线缓存路径同理不会误显示：`pending` 只在客户端注入时写入，服务端事件
 不带该键，归约按 `ev.payload?['pending'] == true` 解析（**只认字面 true**，
@@ -866,8 +867,8 @@ getter 加参数、改所有调用点——那是一次接口变更，不是「�
 |---|---|
 | `_settleLocalEcho` 在 `turnId.isEmpty` 时提前 return | 1 |
 | `echoId` 去掉 `_echoSeq` 后缀 | 1 |
-| 失败分支不调 `_removeLocalEcho` | 2 |
-| `_removeLocalEcho` 的 `removeWhere` 条件永假 | 2 |
+| 失败分支不调 `ChatMessageEchoes.remove` | 2 |
+| `ChatMessageEchoes.remove` 的 `removeWhere` 条件永假 | 2 |
 | `send()` 注入时不带 `pending: true` | 3 |
 | 归约层 `== true` 改成 `!= null` | 1 |
 | 页面把 `pending` 写死 `false` | 1 |

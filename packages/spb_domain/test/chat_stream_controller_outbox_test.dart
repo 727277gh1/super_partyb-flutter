@@ -112,6 +112,33 @@ void main() {
       await c.dispose();
     });
 
+    for (final subscribed in [true, false]) {
+      test('离线队列立即重试成功只写入一次回显，已订阅=$subscribed', () async {
+        final queue = queueFor(store);
+        addTearDown(queue.dispose);
+        final c = ChatStreamController(
+          sse: sse,
+          api: api,
+          userId: 'usr_1',
+          outbox: queue,
+        );
+        addTearDown(c.dispose);
+        if (subscribed) await c.start();
+        adapter.onPost(
+          '/users/usr_1/chat/messages',
+          (server) => server.reply(503, {'error': 'unavailable'}),
+          data: Matchers.any,
+        );
+        await c.send(input: '只显示一次', groupId: 'grp_1');
+        await pumpEventQueue();
+        expect(c.bufferedEventCount, 1);
+        expect(
+          c.snapshot.whereType<UserMessageItem>().single.turnId,
+          'turn-out',
+        );
+      });
+    }
+
     test('队列投递成功 → 用服务端 turnId 注入回显（进时间线）', () async {
       final queue = queueFor(store);
       final c = ChatStreamController(
