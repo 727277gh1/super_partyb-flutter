@@ -1600,6 +1600,18 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     return mediaPlaybackQueue(files.first, files, orderedTts: true);
   }
 
+  String get _voiceUiRevision => [
+    _voiceActionEpoch,
+    _attachments.revision,
+    _continuousSession.revision,
+    _currentReply.turnId,
+    _currentReply.audio.length,
+    _selectedTurn?.turnId ?? '',
+    _historyExpanded ? 1 : 0,
+    _editSession.lastChanges.length,
+    _continuousSession.phase.name,
+  ].join(':');
+
   VoiceActionSnapshot _voiceActionSnapshot() {
     final available = <VoiceUiAction>{};
     final entities = <VoiceActionEntityType, List<VoiceActionEntity>>{};
@@ -1660,18 +1672,22 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       available.add(VoiceUiAction.historySelect);
     }
 
-    final attachmentFiles = _attachments.snapshot();
+    final attachmentEntries = _attachments.entries();
     final visibleAttachments = _attachments.visibleCount;
     final attachments = <VoiceActionEntity>[];
-    for (var i = 0; i < visibleAttachments && i < attachmentFiles.length; i++) {
-      final file = attachmentFiles[i];
+    for (
+      var i = 0;
+      i < visibleAttachments && i < attachmentEntries.length;
+      i++
+    ) {
+      final entry = attachmentEntries[i];
       attachments.add(
         VoiceActionEntity(
-          id: 'attachment:$i',
+          id: 'att:${entry.key}',
           type: VoiceActionEntityType.attachment,
           ordinal: i + 1,
-          label: file.name,
-          aliases: [file.name],
+          label: entry.file.name,
+          aliases: [entry.file.name],
         ),
       );
     }
@@ -1833,7 +1849,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _undoVoiceAppend();
       case VoiceUiAction.attachmentRemove:
         if (entity == null) return;
-        final index = entity.ordinal - 1;
+        final key = entity.id.startsWith('att:')
+            ? int.tryParse(entity.id.substring(4))
+            : null;
+        final index = key == null ? -1 : _attachments.indexOfKey(key);
         final files = _attachments.snapshot();
         if (index < 0 ||
             index >= files.length ||
@@ -2034,10 +2053,15 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (decide == null || _syncAccountScope()) return;
     final scope = _captureVoiceAction();
     final cancellable = widget.voiceDecideCancellable;
+    final snapshot = _voiceActionSnapshot();
+    final ui = handsFree && snapshot.available.isNotEmpty
+        ? snapshot.toVoiceUiContext(revision: _voiceUiRevision)
+        : null;
     unawaited(
       _decisions.run(
         sessionId: scope.sessionId,
         handsFree: handsFree,
+        ui: ui,
         canEdit: () => widget.voiceEdit != null,
         isCurrent: () => _voiceScopeCurrent(scope),
         decide: (request, signal) => cancellable != null
@@ -2072,6 +2096,35 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     scope.voice?.acknowledgeTranscript(scope.transcriptRevision!);
+    if (result is VoiceUiActionRequested) {
+      final resolution = resolveVoiceUiAction(
+        result.payload,
+        _voiceActionSnapshot(),
+      );
+      switch (resolution) {
+        case VoiceActionMatched():
+          _pendingVoiceAction = null;
+          _executeVoiceAction(resolution.command);
+        case VoiceActionClarification():
+          _pendingVoiceAction = VoiceActionPending(
+            action: resolution.action,
+            entityType: resolution.entityType,
+            candidates: resolution.candidates,
+            message: resolution.message,
+          );
+          _hint = Hint(resolution.message, HintKind.info);
+        case VoiceActionUnavailable():
+          _pendingVoiceAction = null;
+          _hint = Hint(resolution.message, HintKind.warn);
+        case VoiceActionCancelled():
+          _pendingVoiceAction = null;
+          _hint = const Hint('已取消选择', HintKind.info);
+        case VoiceActionNotMatched():
+          _pendingVoiceAction = null;
+          _hint = const Hint('页面状态已变化，请重新说一次', HintKind.warn);
+      }
+      return;
+    }
     if (result is VoiceDecisionFailed) {
       final category = result.category;
       _logHandsFree('决策失败', {'category': category?.name ?? 'unknown'});

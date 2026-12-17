@@ -18,7 +18,16 @@ library;
 enum VoiceIntent { append, edit, send, rerecord, cancel, undo, unknown }
 
 /// 服务端两阶段决策的最终动作。clarify 交给客户端的重说流程。
-enum VoiceDecisionAction { append, edit, send, rerecord, cancel, undo, clarify }
+enum VoiceDecisionAction {
+  append,
+  edit,
+  send,
+  rerecord,
+  cancel,
+  undo,
+  clarify,
+  uiAction,
+}
 
 /// 辅助证据三值。`unknown` 与 `no` 不等价。
 enum VoiceEvidence { yes, no, unknown }
@@ -51,6 +60,156 @@ class VoiceClarificationTarget {
   final List<VoiceClarificationReply> allowedReplies;
 }
 
+/// 页面快照上限（与服务端 `internal/voice/ui_action.go` 一致）。
+const int maxVoiceUiActions = 24;
+const int maxVoiceUiEntitiesPerType = 8;
+const int maxVoiceUiLabelScalars = 80;
+const int maxVoiceUiRevisionScalars = 128;
+
+/// 页面可见实体（P2）。服务端只用于 LLM 选择，不执行也不保存。
+class VoiceUiEntity {
+  const VoiceUiEntity({
+    required this.id,
+    required this.ordinal,
+    required this.label,
+    this.enabled = true,
+  });
+
+  final String id;
+  final int ordinal;
+  final String label;
+  final bool enabled;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'ordinal': ordinal,
+    'label': label,
+    'enabled': enabled,
+  };
+
+  factory VoiceUiEntity.fromJson(Map<String, dynamic> json) {
+    final id = _requiredString(json, 'id');
+    final ordinal = json['ordinal'];
+    if (ordinal is! int || ordinal < 1 || ordinal > 999) {
+      throw FormatException('ordinal 非法：${json['ordinal']}');
+    }
+    final label = _requiredString(json, 'label');
+    if (label.runes.length > maxVoiceUiLabelScalars) {
+      throw const FormatException('label 超过页面快照上限');
+    }
+    final enabled = json['enabled'];
+    if (enabled is! bool) {
+      throw FormatException('enabled 应为布尔：${enabled.runtimeType}');
+    }
+    return VoiceUiEntity(
+      id: id,
+      ordinal: ordinal,
+      label: label,
+      enabled: enabled,
+    );
+  }
+}
+
+/// 当前页面可见动作与实体快照；`revision` 由客户端生成，用于后续追踪。
+class VoiceUiContext {
+  const VoiceUiContext({
+    required this.revision,
+    required this.actions,
+    this.entities = const {},
+  });
+
+  final String revision;
+  final List<String> actions;
+  final Map<String, List<VoiceUiEntity>> entities;
+
+  Map<String, dynamic> toJson() => {
+    'revision': revision,
+    'actions': actions,
+    if (entities.isNotEmpty)
+      'entities': {
+        for (final entry in entities.entries)
+          entry.key: [for (final entity in entry.value) entity.toJson()],
+      },
+  };
+
+  factory VoiceUiContext.fromJson(Map<String, dynamic> json) {
+    final revision = _requiredString(json, 'revision');
+    if (revision.runes.length > maxVoiceUiRevisionScalars) {
+      throw const FormatException('revision 超过页面快照上限');
+    }
+    final actions = _strings(json, 'actions');
+    if (actions.isEmpty || actions.length > maxVoiceUiActions) {
+      throw FormatException('actions 数量非法：${actions.length}');
+    }
+    final rawEntities = json['entities'];
+    final entities = <String, List<VoiceUiEntity>>{};
+    if (rawEntities != null) {
+      if (rawEntities is! Map<String, dynamic>) {
+        throw FormatException('entities 应为对象：${rawEntities.runtimeType}');
+      }
+      for (final entry in rawEntities.entries) {
+        if (!const {'audio', 'history', 'attachment'}.contains(entry.key)) {
+          throw FormatException('entities 类别不合法：${entry.key}');
+        }
+        final value = entry.value;
+        if (value is! List || value.length > maxVoiceUiEntitiesPerType) {
+          throw FormatException('entities.${entry.key} 数量非法');
+        }
+        entities[entry.key] = value
+            .map((item) {
+              if (item is! Map<String, dynamic>) {
+                throw FormatException('entities.${entry.key} 元素应为对象');
+              }
+              return VoiceUiEntity.fromJson(item);
+            })
+            .toList(growable: false);
+      }
+    }
+    return VoiceUiContext(
+      revision: revision,
+      actions: actions,
+      entities: entities,
+    );
+  }
+}
+
+/// 服务端选出的页面动作；目标由 `targetId`/`targetType` 绑定当前快照实体。
+class VoiceUiActionPayload {
+  const VoiceUiActionPayload({
+    required this.action,
+    this.targetId,
+    this.targetType,
+  });
+
+  final String action;
+  final String? targetId;
+  final String? targetType;
+
+  factory VoiceUiActionPayload.fromJson(Map<String, dynamic> json) {
+    final action = _requiredString(json, 'action');
+    final targetId = json['target_id'];
+    if (targetId != null && (targetId is! String || targetId.isEmpty)) {
+      throw FormatException('target_id 应为非空字符串：${targetId.runtimeType}');
+    }
+    final targetType = json['target_type'];
+    if (targetType != null && (targetType is! String || targetType.isEmpty)) {
+      throw FormatException('target_type 应为非空字符串：${targetType.runtimeType}');
+    }
+    if (targetId != null && targetType == null) {
+      throw const FormatException('ui_action 带目标时必须提供 target_type');
+    }
+    if (targetType != null &&
+        !const {'audio', 'history', 'attachment'}.contains(targetType)) {
+      throw FormatException('target_type 不合法：$targetType');
+    }
+    return VoiceUiActionPayload(
+      action: action,
+      targetId: targetId as String?,
+      targetType: targetType as String?,
+    );
+  }
+}
+
 /// 决策请求。`allowedIntents` 只限定可执行动作，不裁剪响应分布。
 class VoiceDecisionRequest {
   const VoiceDecisionRequest({
@@ -62,6 +221,7 @@ class VoiceDecisionRequest {
     required this.allowedIntents,
     this.clarification,
     this.resolveAction = false,
+    this.ui,
   });
 
   final String sessionId;
@@ -73,6 +233,9 @@ class VoiceDecisionRequest {
   final VoiceClarificationTarget? clarification;
   final bool resolveAction;
 
+  /// 当前页面可见动作与实体快照；仅 `resolveAction` 为 true 时使用。
+  final VoiceUiContext? ui;
+
   Map<String, dynamic> toJson() => {
     'session_id': sessionId,
     'utterance_id': utteranceId,
@@ -80,6 +243,7 @@ class VoiceDecisionRequest {
     'draft_text': draftText,
     'latest_text': latestText,
     if (resolveAction) 'resolve_action': true,
+    if (ui != null) 'ui': ui!.toJson(),
     'allowed_intents': [
       for (final intent in allowedIntents) voiceIntentWireName(intent),
     ],
@@ -116,6 +280,7 @@ class VoiceDecisionResponse {
     required this.modelVersion,
     required this.policyVersion,
     this.edit,
+    this.uiAction,
   }) {
     _requireNonEmpty('session_id', sessionId);
     _requireNonEmpty('utterance_id', utteranceId);
@@ -170,6 +335,13 @@ class VoiceDecisionResponse {
         throw const FormatException('edit 关联字段与决策不一致');
       }
     }
+    if (uiAction != null) {
+      if (action != VoiceDecisionAction.uiAction) {
+        throw const FormatException('ui_action 仅在 action=ui_action 时允许');
+      }
+    } else if (action == VoiceDecisionAction.uiAction) {
+      throw const FormatException('action=ui_action 缺少 ui_action');
+    }
   }
 
   factory VoiceDecisionResponse.fromJson(Map<String, dynamic> json) {
@@ -191,10 +363,7 @@ class VoiceDecisionResponse {
     }
     VoiceDecisionAction? action;
     if (json.containsKey('action')) {
-      action = VoiceDecisionAction.values
-          .where((v) => v.name == json['action'])
-          .firstOrNull;
-      if (action == null) throw const FormatException('action 不合法');
+      action = parseVoiceDecisionAction(json['action']);
     }
     VoiceDraftEditResponse? edit;
     final rawEdit = json['edit'];
@@ -204,9 +373,18 @@ class VoiceDecisionResponse {
       }
       edit = VoiceDraftEditResponse.fromJson(rawEdit);
     }
+    VoiceUiActionPayload? uiAction;
+    final rawUiAction = json['ui_action'];
+    if (rawUiAction != null) {
+      if (rawUiAction is! Map<String, dynamic>) {
+        throw const FormatException('ui_action 应为对象');
+      }
+      uiAction = VoiceUiActionPayload.fromJson(rawUiAction);
+    }
     return VoiceDecisionResponse(
       action: action,
       edit: edit,
+      uiAction: uiAction,
       sessionId: _requiredString(json, 'session_id'),
       utteranceId: _requiredString(json, 'utterance_id'),
       baseRevision: _requiredVersion(json, 'base_revision'),
@@ -243,6 +421,9 @@ class VoiceDecisionResponse {
   ///
   /// 存在时客户端直接按 `result_text` 整段替换，不再请求 `/api/voice/draft-edits`。
   final VoiceDraftEditResponse? edit;
+
+  /// 两阶段决策中 LLM 从页面快照选出的页面动作；仅 `action=ui_action` 时存在。
+  final VoiceUiActionPayload? uiAction;
 
   /// 最高分意图。并列时按闭集顺序取前者，调用方仍须检查 [margin] 与澄清。
   VoiceIntent get topIntent {
@@ -381,6 +562,18 @@ class VoiceDraftEditResponse {
 
 /// 草稿上限（Unicode scalar，与服务端候选提案一致）。
 const int maxVoiceDraftScalars = 16000;
+
+/// 最终动作的 wire 名称（`uiAction` 对应 `ui_action`）。
+String voiceDecisionActionWireName(VoiceDecisionAction action) =>
+    action == VoiceDecisionAction.uiAction ? 'ui_action' : action.name;
+
+/// 解析最终动作；未知值直接报错，不降级成其他动作。
+VoiceDecisionAction parseVoiceDecisionAction(Object? value) {
+  for (final action in VoiceDecisionAction.values) {
+    if (voiceDecisionActionWireName(action) == value) return action;
+  }
+  throw const FormatException('action 不合法');
+}
 
 /// 意图的 wire 名称（snake_case 闭集）。
 String voiceIntentWireName(VoiceIntent intent) => intent.name;

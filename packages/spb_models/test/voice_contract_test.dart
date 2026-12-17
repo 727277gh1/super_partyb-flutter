@@ -251,6 +251,82 @@ void main() {
     );
   });
 
+  test('决策请求可携带页面动作快照，响应可解析 ui_action', () {
+    const request = VoiceDecisionRequest(
+      sessionId: 's1',
+      utteranceId: 'u1',
+      baseRevision: 3,
+      draftText: '草稿',
+      latestText: '删掉报价附件',
+      allowedIntents: [VoiceIntent.append, VoiceIntent.edit],
+      resolveAction: true,
+      ui: VoiceUiContext(
+        revision: 'ui_1',
+        actions: ['attachment.remove'],
+        entities: {
+          'attachment': [
+            VoiceUiEntity(id: 'attachment:1', ordinal: 2, label: '报价.xlsx'),
+          ],
+        },
+      ),
+    );
+    expect(request.toJson()['ui'], {
+      'revision': 'ui_1',
+      'actions': ['attachment.remove'],
+      'entities': {
+        'attachment': [
+          {
+            'id': 'attachment:1',
+            'ordinal': 2,
+            'label': '报价.xlsx',
+            'enabled': true,
+          },
+        ],
+      },
+    });
+
+    final raw = _decisionJson(fixture)
+      ..['action'] = 'ui_action'
+      ..['ui_action'] = {
+        'action': 'attachment.remove',
+        'target_id': 'attachment:1',
+        'target_type': 'attachment',
+      };
+    final response = VoiceDecisionResponse.fromJson(raw);
+    expect(response.action, VoiceDecisionAction.uiAction);
+    expect(response.uiAction?.action, 'attachment.remove');
+    expect(response.uiAction?.targetId, 'attachment:1');
+    expect(response.uiAction?.targetType, 'attachment');
+
+    final wrongAction = _decisionJson(fixture)
+      ..['action'] = 'append'
+      ..['ui_action'] = raw['ui_action'];
+    expect(
+      () => VoiceDecisionResponse.fromJson(wrongAction),
+      throwsFormatException,
+      reason: '非 ui_action 动作不得携带 ui_action',
+    );
+
+    final missingPayload = _decisionJson(fixture)..['action'] = 'ui_action';
+    expect(
+      () => VoiceDecisionResponse.fromJson(missingPayload),
+      throwsFormatException,
+      reason: 'ui_action 必须带负载',
+    );
+
+    final targetWithoutType = _decisionJson(fixture)
+      ..['action'] = 'ui_action'
+      ..['ui_action'] = {
+        'action': 'attachment.remove',
+        'target_id': 'attachment:1',
+      };
+    expect(
+      () => VoiceDecisionResponse.fromJson(targetWithoutType),
+      throwsFormatException,
+      reason: '目标动作必须回显 target_type',
+    );
+  });
+
   test('改写响应拒绝空结果、超限结果与缺失数组', () {
     final raw = fixture['draft_edit_response'] as Map<String, dynamic>;
     expect(

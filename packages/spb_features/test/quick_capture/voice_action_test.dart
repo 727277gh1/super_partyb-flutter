@@ -53,10 +53,20 @@ class _NoDrop implements DragDropCapability {
 
 class _FakeDecide {
   VoiceIntent intent = VoiceIntent.append;
+  VoiceUiActionPayload? remoteUiAction;
+  Completer<VoiceDecisionResponse>? hold;
   int calls = 0;
+  final requests = <VoiceDecisionRequest>[];
 
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
     calls++;
+    requests.add(request);
+    final held = hold;
+    if (held != null) return held.future;
+    return response(request);
+  }
+
+  VoiceDecisionResponse response(VoiceDecisionRequest request) {
     final scores = <VoiceIntent, double>{
       for (final intent in VoiceIntent.values) intent: 0.0,
     };
@@ -70,12 +80,15 @@ class _FakeDecide {
         VoiceIntentCandidate(intent: item, score: scores[item]!),
     ];
     final sorted = scores.values.toList()..sort((a, b) => b.compareTo(a));
+    final uiAction = remoteUiAction;
     return VoiceDecisionResponse(
       sessionId: request.sessionId,
       utteranceId: request.utteranceId,
       baseRevision: request.baseRevision,
       decisionId: 'vd-test',
       candidates: candidates,
+      action: uiAction == null ? null : VoiceDecisionAction.uiAction,
+      uiAction: uiAction,
       margin: sorted[0] - sorted[1],
       concentration: 0.8,
       negatedOrConditional: VoiceEvidence.no,
@@ -191,6 +204,82 @@ void main() {
     expect(find.text('c.txt'), findsOneWidget);
     expect(find.text('已移除附件：b.txt'), findsOneWidget);
     expect(decide.calls, 0, reason: '本地动作不请求决策');
+    expect(draftText(tester), '明天下午三点开会。');
+    await stopVoice(tester);
+  });
+
+  testWidgets('服务端页面动作按请求快照选择附件，并在执行前复核新鲜快照', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        initialFiles: [
+          DroppedFile.fromBytes(name: 'a.txt', bytes: const [1]),
+          DroppedFile.fromBytes(name: 'b.txt', bytes: const [2]),
+        ],
+      ),
+    );
+    await pumpFrames(tester);
+    await startContinuous(tester);
+
+    decide.remoteUiAction = const VoiceUiActionPayload(
+      action: 'attachment.remove',
+      targetId: 'att:1',
+      targetType: 'attachment',
+    );
+    await speak(tester, '把带报价的那个附件删掉');
+
+    final request = decide.requests.single;
+    expect(request.resolveAction, isTrue);
+    expect(request.ui?.actions, contains('attachment.remove'));
+    expect(request.ui?.entities['attachment']?.map((e) => e.id), [
+      'att:0',
+      'att:1',
+    ]);
+    expect(find.text('a.txt'), findsOneWidget);
+    expect(find.text('b.txt'), findsNothing);
+    expect(find.text('已移除附件：b.txt'), findsOneWidget);
+    expect(draftText(tester), '明天下午三点开会。');
+    await stopVoice(tester);
+  });
+
+  testWidgets('服务端页面动作响应迟到且目标已删除时不误删另一个附件', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        initialFiles: [
+          DroppedFile.fromBytes(name: 'a.txt', bytes: const [1]),
+          DroppedFile.fromBytes(name: 'b.txt', bytes: const [2]),
+        ],
+      ),
+    );
+    await pumpFrames(tester);
+    await startContinuous(tester);
+
+    decide.hold = Completer<VoiceDecisionResponse>();
+    await speak(tester, '把刚才那个附件删掉');
+    final request = decide.requests.single;
+    final oldTarget = request.ui!.entities['attachment']!.first.id;
+
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const ValueKey('overlay-attachment-0')),
+        matching: find.byIcon(Icons.close),
+      ),
+    );
+    await pumpFrames(tester);
+    expect(find.text('a.txt'), findsNothing);
+    expect(find.text('b.txt'), findsOneWidget);
+
+    decide.remoteUiAction = VoiceUiActionPayload(
+      action: 'attachment.remove',
+      targetId: oldTarget,
+      targetType: 'attachment',
+    );
+    decide.hold!.complete(decide.response(request));
+    await pumpFrames(tester);
+
+    expect(find.text('b.txt'), findsOneWidget, reason: '目标已删除后不能按旧快照误删新首项');
+    expect(find.textContaining('对象已变化'), findsOneWidget);
     expect(draftText(tester), '明天下午三点开会。');
     await stopVoice(tester);
   });

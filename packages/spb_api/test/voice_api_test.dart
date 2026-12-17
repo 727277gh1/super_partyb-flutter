@@ -77,6 +77,77 @@ void main() {
     expect(result.modelVersion, 'jev-1.0');
   });
 
+  test('页面动作请求携带 ui 快照，响应按快照校验动作与目标', () async {
+    const request = VoiceDecisionRequest(
+      sessionId: 'session-1',
+      utteranceId: 'u2',
+      baseRevision: 3,
+      draftText: '明天下午三点开会。',
+      latestText: '删掉报价附件',
+      allowedIntents: [
+        VoiceIntent.append,
+        VoiceIntent.edit,
+        VoiceIntent.send,
+        VoiceIntent.rerecord,
+        VoiceIntent.cancel,
+        VoiceIntent.undo,
+      ],
+      resolveAction: true,
+      ui: VoiceUiContext(
+        revision: 'ui_1',
+        actions: ['attachment.remove'],
+        entities: {
+          'attachment': [
+            VoiceUiEntity(id: 'att:1', ordinal: 2, label: '报价.xlsx'),
+          ],
+        },
+      ),
+    );
+    final body = {
+      ..._responseJson(),
+      'action': 'ui_action',
+      'ui_action': {
+        'action': 'attachment.remove',
+        'target_id': 'att:1',
+        'target_type': 'attachment',
+      },
+    };
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, body),
+      data: request.toJson(),
+    );
+    final result = await api.decide(request);
+    expect(result.action, VoiceDecisionAction.uiAction);
+    expect(result.uiAction?.action, 'attachment.remove');
+    expect(result.uiAction?.targetId, 'att:1');
+    expect(result.uiAction?.targetType, 'attachment');
+
+    final invalid = {
+      ...body,
+      'ui_action': {
+        'action': 'attachment.remove',
+        'target_id': 'att:99',
+        'target_type': 'attachment',
+      },
+    };
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, invalid),
+      data: request.toJson(),
+    );
+    await expectLater(
+      api.decide(request),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+  });
+
   test('澄清请求携带候选关联字段', () async {
     const request = VoiceDecisionRequest(
       sessionId: 'session-1',

@@ -25,11 +25,19 @@ const int kOverlayMaxAttachmentBytes = 50 * 1024 * 1024;
 /// 不再长高；超限或不可读的附件例外。
 const int kOverlayMaxVisibleAttachments = 3;
 
+/// 附件草稿中的一个带稳定标识的条目（供可见动作绑定，不随下标变化）。
+class AttachmentEntry {
+  const AttachmentEntry({required this.key, required this.file});
+  final int key;
+  final DroppedFile file;
+}
+
 /// 悬浮窗与助手页共用的附件草稿。文件选择、拖入、分享和粘贴都计入导入中。
 class CaptureAttachments extends ChangeNotifier {
   final _items = <_PendingAttachment>[];
   int _generation = 0;
   int _pending = 0;
+  int _nextAttachmentKey = 0;
   bool _expanded = false;
   int _revision = 0;
 
@@ -50,6 +58,10 @@ class CaptureAttachments extends ChangeNotifier {
       _collapsed ? kOverlayMaxVisibleAttachments : _items.length;
   bool get hasHidden => _items.length > visibleCount;
   List<DroppedFile> snapshot() => [for (final item in _items) item.file];
+  List<AttachmentEntry> entries() => [
+    for (final item in _items) AttachmentEntry(key: item.key, file: item.file),
+  ];
+  int indexOfKey(int key) => _items.indexWhere((item) => item.key == key);
 
   /// 清空后晚到的文件不能回填，也不能解除新一批文件的发送门控。
   Future<bool> importFiles(
@@ -71,7 +83,9 @@ class CaptureAttachments extends ChangeNotifier {
           SpbLog.warn('读取附件大小失败');
         }
         if (generation != _generation) return false;
-        added.add(_PendingAttachment(file: file, size: size));
+        added.add(
+          _PendingAttachment(key: _nextAttachmentKey++, file: file, size: size),
+        );
       }
       _items.addAll(added);
       _revision++;
@@ -172,8 +186,13 @@ class CaptureAttachmentList extends StatelessWidget {
 /// UI 需要在**加入列表时**就把大小拿到（显示「12.3 MB」并做上限预检），
 /// 而不是等到提交。故这里在加入时读一次大小，之后列表渲染是纯同步的。
 class _PendingAttachment {
-  const _PendingAttachment({required this.file, required this.size});
+  const _PendingAttachment({
+    required this.key,
+    required this.file,
+    required this.size,
+  });
 
+  final int key;
   final DroppedFile file;
 
   /// 已知字节数。-1 表示读取失败（文件已不可用）。

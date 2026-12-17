@@ -13,6 +13,8 @@
 /// 把正常内容变成提示。
 library;
 
+import 'package:spb_models/spb_models.dart';
+
 /// 可被语音控制的页面实体类别。
 enum VoiceActionEntityType { audio, history, attachment }
 
@@ -63,6 +65,60 @@ enum VoiceUiAction {
   attachmentCollapse,
 }
 
+/// 页面动作的 wire 名称（与服务端 `internal/voice/ui_action.go` 一致）。
+String voiceUiActionWireName(VoiceUiAction action) => switch (action) {
+  VoiceUiAction.captureStart => 'capture.start',
+  VoiceUiAction.capturePause => 'capture.pause',
+  VoiceUiAction.captureResume => 'capture.resume',
+  VoiceUiAction.captureStop => 'capture.stop',
+  VoiceUiAction.replyReplay => 'reply.replay',
+  VoiceUiAction.replyPlaySegment => 'reply.play_segment',
+  VoiceUiAction.replyStop => 'reply.stop',
+  VoiceUiAction.replySkip => 'reply.skip',
+  VoiceUiAction.replyMuteOnce => 'reply.mute_once',
+  VoiceUiAction.historyReturnLatest => 'history.return_latest',
+  VoiceUiAction.historyExpand => 'history.expand',
+  VoiceUiAction.historyCollapse => 'history.collapse',
+  VoiceUiAction.historySelect => 'history.select',
+  VoiceUiAction.editUndo => 'edit.undo',
+  VoiceUiAction.editRetry => 'edit.retry',
+  VoiceUiAction.transcriptionRetry => 'transcription.retry',
+  VoiceUiAction.utteranceRerecord => 'utterance.rerecord',
+  VoiceUiAction.draftUndo => 'draft.undo',
+  VoiceUiAction.attachmentRemove => 'attachment.remove',
+  VoiceUiAction.attachmentExpand => 'attachment.expand',
+  VoiceUiAction.attachmentCollapse => 'attachment.collapse',
+};
+
+VoiceUiAction? parseVoiceUiActionWireName(String value) {
+  for (final action in VoiceUiAction.values) {
+    if (voiceUiActionWireName(action) == value) return action;
+  }
+  return null;
+}
+
+/// 需要绑定实体的动作及其实体类别；无参动作返回 null。
+VoiceActionEntityType? voiceUiActionEntityType(VoiceUiAction action) =>
+    switch (action) {
+      VoiceUiAction.replyPlaySegment => VoiceActionEntityType.audio,
+      VoiceUiAction.historySelect => VoiceActionEntityType.history,
+      VoiceUiAction.attachmentRemove => VoiceActionEntityType.attachment,
+      _ => null,
+    };
+
+String voiceUiEntityTypeWireName(VoiceActionEntityType type) => switch (type) {
+  VoiceActionEntityType.audio => 'audio',
+  VoiceActionEntityType.history => 'history',
+  VoiceActionEntityType.attachment => 'attachment',
+};
+
+VoiceActionEntityType? parseVoiceUiEntityTypeWireName(String value) {
+  for (final type in VoiceActionEntityType.values) {
+    if (voiceUiEntityTypeWireName(type) == value) return type;
+  }
+  return null;
+}
+
 /// 无参动作的本地别名（规范化后整句精确匹配）。
 const Map<VoiceUiAction, List<String>> voiceUiActionAliases = {
   VoiceUiAction.captureStart: ['开始听', '开始听写', '打开麦克风', '开始录音', '开始监听'],
@@ -107,6 +163,63 @@ class VoiceActionSnapshot {
 
   List<VoiceActionEntity> entitiesOf(VoiceActionEntityType type) =>
       entities[type] ?? const [];
+}
+
+/// 把当前快照压缩成请求里的页面上下文；不发送完整控件树或历史全文。
+extension VoiceActionSnapshotWire on VoiceActionSnapshot {
+  VoiceUiContext toVoiceUiContext({
+    required String revision,
+    int maxAudio = 8,
+    int maxHistory = 6,
+    int maxAttachments = 8,
+    int maxLabelScalars = maxVoiceUiLabelScalars,
+  }) {
+    final wireActions = <String>[];
+    for (final action in VoiceUiAction.values) {
+      if (available.contains(action)) {
+        wireActions.add(voiceUiActionWireName(action));
+      }
+    }
+    final wireEntities = <String, List<VoiceUiEntity>>{};
+    for (final type in VoiceActionEntityType.values) {
+      final limit = switch (type) {
+        VoiceActionEntityType.audio => maxAudio,
+        VoiceActionEntityType.history => maxHistory,
+        VoiceActionEntityType.attachment => maxAttachments,
+      };
+      final source = entitiesOf(type).take(limit).toList(growable: false);
+      if (source.isEmpty) continue;
+      wireEntities[voiceUiEntityTypeWireName(type)] = [
+        for (final entity in source)
+          VoiceUiEntity(
+            id: entity.id,
+            ordinal: entity.ordinal,
+            label: _sanitizeUiLabel(
+              entity.label,
+              entity.ordinal,
+              maxLabelScalars,
+            ),
+            enabled: entity.enabled,
+          ),
+      ];
+    }
+    return VoiceUiContext(
+      revision: revision,
+      actions: wireActions,
+      entities: wireEntities,
+    );
+  }
+}
+
+String _sanitizeUiLabel(String raw, int ordinal, int maxScalars) {
+  final cleaned = raw.replaceAll(RegExp(r'[\r\n\t]+'), ' ').trim();
+  final source = cleaned.isEmpty ? '第$ordinal项' : cleaned;
+  final runes = source.runes.toList(growable: false);
+  if (runes.length <= maxScalars) return source;
+  if (maxScalars <= 1) {
+    return String.fromCharCodes(runes.take(maxScalars));
+  }
+  return '${String.fromCharCodes(runes.take(maxScalars - 1))}…';
 }
 
 /// 已绑定参数的本地动作命令。
@@ -725,4 +838,50 @@ VoiceActionParseResult resolveVoiceActionClarification(
   }
 
   return parseVoiceAction(raw, snapshot);
+}
+
+/// 解析服务端返回的页面动作，并在新鲜快照中按实体 id 复核。
+VoiceActionParseResult resolveVoiceUiAction(
+  VoiceUiActionPayload payload,
+  VoiceActionSnapshot snapshot,
+) {
+  final action = parseVoiceUiActionWireName(payload.action);
+  if (action == null) return const VoiceActionNotMatched();
+  if (!snapshot.available.contains(action)) {
+    return VoiceActionUnavailable(action, _unavailableMessage(action));
+  }
+  final requiredType = voiceUiActionEntityType(action);
+  final targetId = payload.targetId;
+  if (requiredType != null) {
+    final expectedType = voiceUiEntityTypeWireName(requiredType);
+    if (payload.targetType != null && payload.targetType != expectedType) {
+      return const VoiceActionNotMatched();
+    }
+    if (targetId == null || targetId.isEmpty) {
+      return VoiceActionUnavailable(action, _unavailableMessage(action));
+    }
+    VoiceActionEntity? entity;
+    for (final candidate in snapshot.entitiesOf(requiredType)) {
+      if (candidate.id == targetId) {
+        entity = candidate;
+        break;
+      }
+    }
+    if (entity == null) {
+      return VoiceActionUnavailable(action, '对象已变化，请重新说一次');
+    }
+    if (!entity.enabled) {
+      return VoiceActionUnavailable(
+        action,
+        '这个${_entityTypeName(requiredType)}当前不可用',
+      );
+    }
+    return VoiceActionMatched(
+      VoiceActionCommand(action, entity: entity, ordinal: entity.ordinal),
+    );
+  }
+  if (targetId != null && targetId.isNotEmpty) {
+    return VoiceActionUnavailable(action, _unavailableMessage(action));
+  }
+  return VoiceActionMatched(VoiceActionCommand(action));
 }

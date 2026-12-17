@@ -140,6 +140,24 @@ class VoiceDecisionApi {
           response.baseRevision != request.baseRevision) {
         throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
       }
+      if (response.action == VoiceDecisionAction.uiAction) {
+        final payload = response.uiAction;
+        final ui = request.ui;
+        if (!request.resolveAction || payload == null || ui == null) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+        if (!ui.actions.contains(payload.action)) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+        final targetId = payload.targetId;
+        if (targetId != null) {
+          final type = payload.targetType;
+          final entities = type == null ? null : ui.entities[type];
+          if (entities == null || !entities.any((e) => e.id == targetId)) {
+            throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+          }
+        }
+      }
       return response;
     } on VoiceApiException {
       rethrow;

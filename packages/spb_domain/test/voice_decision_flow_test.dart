@@ -11,6 +11,7 @@ VoiceDecisionResponse _response(
   VoiceIntent intent = VoiceIntent.append,
   VoiceDecisionAction? action,
   VoiceDraftEditResponse? edit,
+  VoiceUiActionPayload? uiAction,
   bool ambiguous = false,
 }) => VoiceDecisionResponse(
   sessionId: request.sessionId,
@@ -23,6 +24,7 @@ VoiceDecisionResponse _response(
   ],
   action: action,
   edit: edit,
+  uiAction: uiAction,
   margin: 1,
   concentration: 1,
   negatedOrConditional: VoiceEvidence.no,
@@ -55,6 +57,7 @@ void main() {
   Future<void> decide(
     String text, {
     bool handsFree = false,
+    VoiceUiContext? ui,
     bool Function()? isCurrent,
     Future<VoiceDecisionResponse> Function(VoiceDecisionRequest, CancelSignal)?
     request,
@@ -67,6 +70,7 @@ void main() {
     return flow.run(
       sessionId: 'session',
       handsFree: handsFree,
+      ui: ui,
       canEdit: () => true,
       isCurrent: isCurrent ?? () => true,
       decide: request ?? (req, _) async => _response(req),
@@ -321,5 +325,101 @@ void main() {
     expect(flow.hasUnresolved, isFalse);
     await decide('补充');
     expect(voice.text, '原稿\n补充');
+  });
+
+  const uiSnapshot = VoiceUiContext(
+    revision: 'ui_1',
+    actions: ['attachment.remove', 'reply.replay'],
+    entities: {
+      'attachment': [
+        VoiceUiEntity(
+          id: 'attachment:1',
+          ordinal: 2,
+          label: '报价.xlsx',
+          enabled: true,
+        ),
+      ],
+    },
+  );
+
+  test('免手页两阶段决策返回页面动作时保留暂存句语义并交给页面复核', () async {
+    await decide('原稿');
+    await decide(
+      '删掉报价附件',
+      handsFree: true,
+      ui: uiSnapshot,
+      request: (req, _) async {
+        expect(req.ui?.actions, contains('attachment.remove'));
+        expect(req.toJson()['ui'], isA<Map<String, dynamic>>());
+        return _response(
+          req,
+          action: VoiceDecisionAction.uiAction,
+          uiAction: const VoiceUiActionPayload(
+            action: 'attachment.remove',
+            targetId: 'attachment:1',
+            targetType: 'attachment',
+          ),
+        );
+      },
+    );
+    expect(voice.staged, isNull);
+    expect(voice.text, '原稿', reason: '页面动作不能改动草稿');
+    final result = results.last;
+    expect(result, isA<VoiceUiActionRequested>());
+    expect((result as VoiceUiActionRequested).payload.targetId, 'attachment:1');
+    expect(flow.hasUnresolved, isFalse);
+  });
+
+  test('页面动作缺少请求快照、动作不可用或目标不在快照都按非法输出拒绝', () async {
+    await decide('原稿');
+    for (final testCase in [
+      (
+        ui: null,
+        action: 'attachment.remove',
+        targetId: 'attachment:1',
+        targetType: 'attachment',
+      ),
+      (
+        ui: uiSnapshot,
+        action: 'history.select',
+        targetId: 'attachment:1',
+        targetType: 'attachment',
+      ),
+      (
+        ui: uiSnapshot,
+        action: 'attachment.remove',
+        targetId: 'attachment:99',
+        targetType: 'attachment',
+      ),
+      (
+        ui: uiSnapshot,
+        action: 'reply.replay',
+        targetId: 'attachment:1',
+        targetType: 'attachment',
+      ),
+    ]) {
+      await decide(
+        '执行页面动作',
+        handsFree: true,
+        ui: testCase.ui,
+        request: (req, _) async => _response(
+          req,
+          action: VoiceDecisionAction.uiAction,
+          uiAction: VoiceUiActionPayload(
+            action: testCase.action,
+            targetId: testCase.targetId,
+            targetType: testCase.targetType,
+          ),
+        ),
+      );
+      expect(
+        (results.last as VoiceDecisionFailed).category,
+        VoiceErrorCategory.invalidOutput,
+        reason: '${testCase.action}/${testCase.targetId}',
+      );
+      expect(flow.hasUnresolved, isTrue);
+      flow.skip();
+    }
+    expect(voice.text, '原稿');
   });
 }

@@ -1599,3 +1599,24 @@ Phase 1（客户端），不改 Go API，也不让群组 agent 感知页面 UI�
 内联改写后说「撤销改写」本地撤销、`AgentMediaPreviewController.playIndex` 跳段，
 以及助手页「播放第二段语音」直接播第二段且口令不进草稿。文档：`api-contract.md`
 客户端候选处理与 roadmap 同步。
+
+### 11.36 页面可见语音动作 Phase 2a：服务端从快照选动作
+
+Phase 1 已把确定性强的可见动作放在客户端本地解析；Phase 2a 让服务端 LLM 处理本地
+未命中的复杂指代，但执行权与最终校验仍在客户端。服务端只读页面快照，不执行动作、
+不镜像页面状态，也不让群组 agent 感知 UI。
+
+| 决定 | 为什么 |
+|---|---|
+| `/api/voice/decisions` 请求可选 `ui`（revision/actions/entities，仅 `resolve_action`）；客户端只发当前可见动作与最多 8+6+8 个实体，label 清洗截断到 80 scalar | 给 LLM 足够候选做指代绑定，又避免发送控件树/路径/正文/历史全文；保持请求小且无敏感内容 |
+| 带 `ui` 时跳过 Jev 高分 fast path，始终走一次 LLM `ResolveAction`，输入附 Jev 证据与页面快照 | “删掉报价那个附件”可能被 Jev 判成 `edit/undo`；fast path 会直接误改草稿，不能省这次调用 |
+| LLM 只允许返回 `ui_action` + `action`/`target_id`，且 action 必须来自 `ui.actions`、目标必须是对应类别 enabled 实体；服务端按动作推导 `target_type`，非法输出 502 | 不允许模型编造回调或越出当前可见范围；无参动作多给目标、缺目标、禁用目标都拒绝 |
+| 页面动作仍由客户端执行：`VoiceActionSnapshot` 生成稳定实体 id（附件绑定导入 key，不随下标漂移），响应先按请求快照校验，再在新鲜快照按 id/可用性复核后调用既有 `_executeVoiceAction` | 决策期间附件/历史/语音列表可能变化；旧序号或旧下标不能误删另一项，过期只提示重说 |
+| 本地解析仍先于决策请求；P2a 不引入 `ui_clarification`，多候选/不确定返回 `clarify` 让用户重说 | 常见口令零网络且不把控制词写进草稿；先跑通契约与远程执行，候选澄清留在 P2b |
+
+自动化：Go 新增 `ui_action.go` 校验与 `TestVoiceUIActionCascade` / `TestVoiceUIRequestValidation` /
+`TestVoiceResolveActionCarriesUIContextAndPromptRules`（含 Jev 高分仍调用 LLM、禁用/越界/无目标拒绝、
+无 ui 快照拒绝、prompt 携带快照）；Flutter `spb_models` 新增请求 `ui` 与响应 `ui_action`
+解析校验，`spb_api` 新增按请求快照校验，`spb_domain` 新增快照 wire 映射/裁剪/远程复核与
+`VoiceUiActionRequested` 流程用例，`spb_features` 新增附件选择/迟到目标不误删用例。
+`docs/api-contract.md`、Go `voice-contract-proposal.md` 与 roadmap 同步。

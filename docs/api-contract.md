@@ -62,6 +62,19 @@ Jev 最多 5 秒，进入 LLM 后另有 15 秒。
 旧请求只接收候选；新版客户端遇到旧服务端省略 `action` 时仍按候选处理，
 遇到 `action=edit` 但无 `edit` 时仍走 `/api/voice/draft-edits`。
 
+P2a 页面可见动作快照：请求可带可选 `ui`（仅 `resolve_action: true`），形状为
+`{"revision":"ui_…","actions":["reply.play_segment","attachment.remove",…],"entities":{"audio|history|attachment":[{"id":"attachment:1","ordinal":2,"label":"报价.xlsx","enabled":true}]}}`。
+客户端只发送当前可见且可用的动作/实体：动作 wire ID 为稳定闭集（如 `reply.play_segment`、
+`history.select`、`attachment.remove`、`reply.replay`），实体每类最多 8 个、label 清除
+换行并截断至 80 scalar，不发送控件树、文件路径、正文或历史全文。带 `ui` 时服务端
+即使 Jev 高分也必须调用一次 `voice_edit` 动作解析（页面口令可能被 Jev 判成
+`edit/undo`），响应新增 `action=ui_action` + `ui_action: {action,target_id?,target_type?}`
+（目标类型由服务端按动作推导；缺目标、未知/禁用实体、无参动作多给目标或请求无 `ui`
+均为 502 `invalid_output`）。客户端执行前按当前新鲜快照的稳定实体 id 再次复核，
+过期只提示重新说，不按旧序号误删/误播；服务端不执行页面动作、不记录 label。
+本地解析命中的简单口令仍不请求决策；P2a 多候选/不确定返回 `clarify`，暂不回传
+候选列表（`ui_clarification` 留待后续）。
+
 响应回传三个关联字段，并含 `decision_id`、完整七类 `candidates`、`margin`、
 `concentration`、`negated_or_conditional`、`compound_or_ambiguous`、
 `requires_clarification`、`model_version`、`policy_version`。`send` 只是候选，
@@ -86,7 +99,8 @@ Jev 最多 5 秒，进入 LLM 后另有 15 秒。
 - 页面本地可见动作（暂停/结束听写、重播或按序号播放回复语音、回看历史、撤销改写/
   语音追加、移除附件等）在请求决策前由客户端解析；只匹配当前可见且可用的动作，
   疑问/否定/引用/复合句不执行，参数有多个候选时下一句按序号或名称补全；执行后
-  不请求决策、口令不进入草稿，复杂指代仍走上述决策链路；
+  不请求决策、口令不进入草稿。复杂指代走上述决策链路，请求携带 `ui` 快照，
+  服务端返回 `ui_action` 后客户端按新鲜快照复核并复用同一页面动作执行；
 - `unknown`、`requires_clarification`、否定/条件、复合歧义 → 保持原稿，提示「没听懂
   这句，请重新说一次」并恢复听写；重说成功后只应用一次；
 - 「跳过这句」是客户端闭集控制（问题存在时才生效），不请求决策，也不构成发送授权；

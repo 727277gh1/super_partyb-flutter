@@ -3,6 +3,7 @@ import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
 
 import 'continuous_voice_session.dart';
+import 'voice_action.dart';
 import 'voice_draft_edit.dart';
 import 'voice_reentry.dart';
 import 'voice_send_policy.dart';
@@ -31,6 +32,12 @@ final class VoiceDecisionApplied extends VoiceDecisionResult {
   const VoiceDecisionApplied(this.effect, {this.detail});
   final VoiceDecisionEffect effect;
   final String? detail;
+}
+
+/// 服务端从页面快照里选出的页面动作；页面需在新鲜快照中复核后再执行。
+final class VoiceUiActionRequested extends VoiceDecisionResult {
+  const VoiceUiActionRequested(this.payload);
+  final VoiceUiActionPayload payload;
 }
 
 enum VoiceDecisionEffect {
@@ -152,6 +159,7 @@ class VoiceDecisionFlow {
       CancelSignal,
     )
     decide,
+    VoiceUiContext? ui,
     required Future<void> Function(VoiceDecisionResult) consume,
     void Function(VoiceDecisionResponse)? onResponse,
     void Function()? onFinished,
@@ -167,6 +175,7 @@ class VoiceDecisionFlow {
       draftText: _voice.text,
       latestText: staged.text,
       resolveAction: handsFree,
+      ui: ui,
       allowedIntents: [
         for (final intent in VoiceIntent.values)
           if (!handsFree || intent != VoiceIntent.unknown) intent,
@@ -229,6 +238,35 @@ class VoiceDecisionFlow {
     final action = response.action;
     if (action != null && !request.resolveAction) {
       throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+    }
+    if (action == VoiceDecisionAction.uiAction) {
+      final payload = response.uiAction;
+      if (payload == null || request.ui == null) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      final parsed = parseVoiceUiActionWireName(payload.action);
+      if (parsed == null || !request.ui!.actions.contains(payload.action)) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      final requiredType = voiceUiActionEntityType(parsed);
+      if (requiredType != null) {
+        final expectedType = voiceUiEntityTypeWireName(requiredType);
+        if (payload.targetType != null && payload.targetType != expectedType) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+        final targetId = payload.targetId;
+        if (targetId == null || targetId.isEmpty) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+        final entities = request.ui!.entities[expectedType] ?? const [];
+        if (!entities.any((e) => e.id == targetId && e.enabled)) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+      } else if (payload.targetId != null && payload.targetId!.isNotEmpty) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      _voice.releaseStaged();
+      return VoiceUiActionRequested(payload);
     }
     if (action == VoiceDecisionAction.clarify) {
       return _repeat(

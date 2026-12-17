@@ -1,3 +1,4 @@
+import 'package:spb_models/spb_models.dart';
 import 'package:test/test.dart';
 import 'package:spb_domain/spb_domain.dart';
 
@@ -145,6 +146,104 @@ void main() {
       final result = parseVoiceAction('播放第二段语音', snapshot);
       expect(result, isA<VoiceActionUnavailable>());
       expect((result as VoiceActionUnavailable).message, '当前没有可播放的语音');
+    });
+  });
+
+  group('页面动作 wire 与远程复核', () {
+    test('所有动作与实体类型都有稳定 wire 名称', () {
+      final actionWires = VoiceUiAction.values
+          .map(voiceUiActionWireName)
+          .toList();
+      expect(actionWires.toSet().length, VoiceUiAction.values.length);
+      for (final action in VoiceUiAction.values) {
+        expect(
+          parseVoiceUiActionWireName(voiceUiActionWireName(action)),
+          action,
+        );
+      }
+      for (final type in VoiceActionEntityType.values) {
+        expect(
+          parseVoiceUiEntityTypeWireName(voiceUiEntityTypeWireName(type)),
+          type,
+        );
+      }
+      expect(
+        voiceUiActionEntityType(VoiceUiAction.attachmentRemove),
+        VoiceActionEntityType.attachment,
+      );
+      expect(voiceUiActionEntityType(VoiceUiAction.replyReplay), isNull);
+    });
+
+    test('页面快照只发送动作和可见实体，且截断长 label', () {
+      final snapshot = _snapshot(
+        available: {VoiceUiAction.attachmentRemove, VoiceUiAction.replyReplay},
+        attachments: [_attachment(1, 'a' * 120), _attachment(2, 'b.txt')],
+      );
+      final ui = snapshot.toVoiceUiContext(revision: 'ui_1');
+      expect(ui.revision, 'ui_1');
+      expect(ui.actions, ['reply.replay', 'attachment.remove']);
+      expect(ui.entities.keys, ['attachment']);
+      final entity = ui.entities['attachment']!.first;
+      expect(entity.label.runes.length, lessThanOrEqualTo(80));
+      expect(entity.id, 'att:0');
+      expect(entity.enabled, isTrue);
+    });
+
+    test('服务端动作只按新鲜快照的实体 id 执行，过期或禁用不误执行', () {
+      final snapshot = _snapshot(
+        available: {VoiceUiAction.attachmentRemove, VoiceUiAction.replyReplay},
+        attachments: [
+          _attachment(1, 'a.txt'),
+          _attachment(2, 'report.pdf'),
+          const VoiceActionEntity(
+            id: 'att:2',
+            type: VoiceActionEntityType.attachment,
+            ordinal: 3,
+            label: 'disabled.pdf',
+            aliases: ['disabled.pdf'],
+            enabled: false,
+          ),
+        ],
+      );
+      final matched = resolveVoiceUiAction(
+        const VoiceUiActionPayload(
+          action: 'attachment.remove',
+          targetId: 'att:1',
+          targetType: 'attachment',
+        ),
+        snapshot,
+      );
+      expect(matched, isA<VoiceActionMatched>());
+      expect((matched as VoiceActionMatched).command.entity?.ordinal, 2);
+
+      final parameterless = resolveVoiceUiAction(
+        const VoiceUiActionPayload(action: 'reply.replay'),
+        snapshot,
+      );
+      expect(
+        (parameterless as VoiceActionMatched).command.action,
+        VoiceUiAction.replyReplay,
+      );
+
+      for (final payload in [
+        const VoiceUiActionPayload(
+          action: 'attachment.remove',
+          targetId: 'att:99',
+          targetType: 'attachment',
+        ),
+        const VoiceUiActionPayload(
+          action: 'attachment.remove',
+          targetId: 'att:2',
+          targetType: 'attachment',
+        ),
+        const VoiceUiActionPayload(action: 'reply.replay', targetId: 'x'),
+      ]) {
+        expect(
+          resolveVoiceUiAction(payload, snapshot),
+          isA<VoiceActionUnavailable>(),
+          reason: payload.action,
+        );
+      }
     });
   });
 
