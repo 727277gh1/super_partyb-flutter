@@ -12,6 +12,7 @@ VoiceDecisionResponse _response(
   VoiceDecisionAction? action,
   VoiceDraftEditResponse? edit,
   VoiceUiActionPayload? uiAction,
+  VoiceUiClarificationPayload? uiClarification,
   bool ambiguous = false,
 }) => VoiceDecisionResponse(
   sessionId: request.sessionId,
@@ -25,6 +26,7 @@ VoiceDecisionResponse _response(
   action: action,
   edit: edit,
   uiAction: uiAction,
+  uiClarification: uiClarification,
   margin: 1,
   concentration: 1,
   negatedOrConditional: VoiceEvidence.no,
@@ -416,6 +418,133 @@ void main() {
         (results.last as VoiceDecisionFailed).category,
         VoiceErrorCategory.invalidOutput,
         reason: '${testCase.action}/${testCase.targetId}',
+      );
+      expect(flow.hasUnresolved, isTrue);
+      flow.skip();
+    }
+    expect(voice.text, '原稿');
+  });
+  const uiClarificationSnapshot = VoiceUiContext(
+    revision: 'ui_2',
+    actions: ['attachment.remove', 'reply.replay'],
+    entities: {
+      'attachment': [
+        VoiceUiEntity(
+          id: 'attachment:1',
+          ordinal: 1,
+          label: '报价.xlsx',
+          enabled: true,
+        ),
+        VoiceUiEntity(
+          id: 'attachment:2',
+          ordinal: 2,
+          label: '报价备份.xlsx',
+          enabled: true,
+        ),
+        VoiceUiEntity(
+          id: 'attachment:3',
+          ordinal: 3,
+          label: '旧文件.pdf',
+          enabled: false,
+        ),
+      ],
+    },
+  );
+
+  test('免手页页面动作多候选澄清交给页面按新鲜快照待选', () async {
+    await decide('原稿');
+    await decide(
+      '删掉那个报价附件',
+      handsFree: true,
+      ui: uiClarificationSnapshot,
+      request: (req, _) async => _response(
+        req,
+        action: VoiceDecisionAction.clarify,
+        uiClarification: const VoiceUiClarificationPayload(
+          action: 'attachment.remove',
+          targetType: 'attachment',
+          candidateIds: ['attachment:1', 'attachment:2'],
+        ),
+      ),
+    );
+    expect(voice.staged, isNull);
+    expect(voice.text, '原稿');
+    final result = results.last;
+    expect(result, isA<VoiceUiClarificationRequested>());
+    expect((result as VoiceUiClarificationRequested).payload.candidateIds, [
+      'attachment:1',
+      'attachment:2',
+    ]);
+    expect(flow.hasUnresolved, isFalse);
+  });
+
+  test('页面动作多候选澄清越界/无快照/非目标动作按非法输出拒绝', () async {
+    await decide('原稿');
+    final cases = [
+      (
+        ui: null,
+        payload: const VoiceUiClarificationPayload(
+          action: 'attachment.remove',
+          targetType: 'attachment',
+          candidateIds: ['attachment:1', 'attachment:2'],
+        ),
+      ),
+      (
+        ui: uiClarificationSnapshot,
+        payload: const VoiceUiClarificationPayload(
+          action: 'history.select',
+          targetType: 'attachment',
+          candidateIds: ['attachment:1', 'attachment:2'],
+        ),
+      ),
+      (
+        ui: uiClarificationSnapshot,
+        payload: const VoiceUiClarificationPayload(
+          action: 'reply.replay',
+          targetType: 'attachment',
+          candidateIds: ['attachment:1', 'attachment:2'],
+        ),
+      ),
+      (
+        ui: uiClarificationSnapshot,
+        payload: const VoiceUiClarificationPayload(
+          action: 'attachment.remove',
+          targetType: 'audio',
+          candidateIds: ['attachment:1', 'attachment:2'],
+        ),
+      ),
+      (
+        ui: uiClarificationSnapshot,
+        payload: const VoiceUiClarificationPayload(
+          action: 'attachment.remove',
+          targetType: 'attachment',
+          candidateIds: ['attachment:1', 'attachment:3'],
+        ),
+      ),
+      (
+        ui: uiClarificationSnapshot,
+        payload: const VoiceUiClarificationPayload(
+          action: 'attachment.remove',
+          targetType: 'attachment',
+          candidateIds: ['attachment:1', 'attachment:99'],
+        ),
+      ),
+    ];
+    for (final testCase in cases) {
+      await decide(
+        '删掉那个附件',
+        handsFree: true,
+        ui: testCase.ui,
+        request: (req, _) async => _response(
+          req,
+          action: VoiceDecisionAction.clarify,
+          uiClarification: testCase.payload,
+        ),
+      );
+      expect(
+        (results.last as VoiceDecisionFailed).category,
+        VoiceErrorCategory.invalidOutput,
+        reason: '${testCase.payload.action}/${testCase.payload.targetType}',
       );
       expect(flow.hasUnresolved, isTrue);
       flow.skip();

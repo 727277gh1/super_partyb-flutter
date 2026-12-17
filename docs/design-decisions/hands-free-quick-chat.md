@@ -1620,3 +1620,19 @@ Phase 1 已把确定性强的可见动作放在客户端本地解析；Phase 2a 
 解析校验，`spb_api` 新增按请求快照校验，`spb_domain` 新增快照 wire 映射/裁剪/远程复核与
 `VoiceUiActionRequested` 流程用例，`spb_features` 新增附件选择/迟到目标不误删用例。
 `docs/api-contract.md`、Go `voice-contract-proposal.md` 与 roadmap 同步。
+
+### 11.37 页面可见语音动作 Phase 2b：多候选澄清与危险动作确认
+
+Phase 2a 的 `ui_action` 只能由 LLM 直接绑定唯一目标；当用户指代对应多个候选时，
+服务端返回 `ui_clarification` 候选列表，由客户端在新鲜快照里复核并复用 Phase 1 的
+`VoiceActionPending` 待选状态机。候选 ID 必须是请求快照里对应类别 enabled 实体，
+数量 2–8，`target_type` 由服务端按动作推导；非法候选/动作/无 `ui` 一律 502，日志只记
+动作与候选数量，不打印 ID/label。客户端不直接信任旧候选：按 ID 重新绑定当前快照，
+不足两个或对象已变化时提示重说，避免旧序号误操作。
+
+危险动作增加客户端确认门控：远端推断选中的附件移除（以及远端多候选补全后的附件
+移除）先进入 `VoiceActionConfirmationPending`，下一句必须明确说“确认/确定”才执行，
+“取消/算了”放弃；确认时再次按实体 ID/标签/可用性复核新鲜快照。本地显式口令
+（“移除第二个附件”）语义不变、无需二次确认；确认句在严格发送匹配之前处理，避免
+“确认”被当成发送口令。`ui_clarification` 与确认都在客户端闭环，服务端仍只校验与
+选择动作，不执行、不建 turn、不保存页面状态。

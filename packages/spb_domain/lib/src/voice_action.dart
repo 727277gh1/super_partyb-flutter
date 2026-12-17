@@ -106,6 +106,10 @@ VoiceActionEntityType? voiceUiActionEntityType(VoiceUiAction action) =>
       _ => null,
     };
 
+/// 不可逆/高代价动作在执行前要求用户确认（本地显式口令除外，远端推断动作必须确认）。
+bool voiceUiActionNeedsConfirmation(VoiceUiAction action) =>
+    action == VoiceUiAction.attachmentRemove;
+
 String voiceUiEntityTypeWireName(VoiceActionEntityType type) => switch (type) {
   VoiceActionEntityType.audio => 'audio',
   VoiceActionEntityType.history => 'history',
@@ -224,12 +228,21 @@ String _sanitizeUiLabel(String raw, int ordinal, int maxScalars) {
 
 /// 已绑定参数的本地动作命令。
 class VoiceActionCommand {
-  const VoiceActionCommand(this.action, {this.entity, this.ordinal, this.name});
+  const VoiceActionCommand(
+    this.action, {
+    this.entity,
+    this.ordinal,
+    this.name,
+    this.requiresConfirmation = false,
+  });
 
   final VoiceUiAction action;
   final VoiceActionEntity? entity;
   final int? ordinal;
   final String? name;
+
+  /// 由远端推断出的危险动作需要用户再说一句确认；确认后构造的新命令为 false。
+  final bool requiresConfirmation;
 }
 
 sealed class VoiceActionParseResult {
@@ -276,11 +289,26 @@ class VoiceActionPending {
     required this.entityType,
     required this.candidates,
     required this.message,
+    this.requiresConfirmation = false,
   });
 
   final VoiceUiAction action;
   final VoiceActionEntityType entityType;
   final List<VoiceActionEntity> candidates;
+  final String message;
+
+  /// 远端多候选选中后是否仍需确认（例如附件移除）。
+  final bool requiresConfirmation;
+}
+
+/// 危险动作的待确认上下文；下一句说确认才真正执行，取消或其他话语放弃。
+class VoiceActionConfirmationPending {
+  const VoiceActionConfirmationPending({
+    required this.command,
+    required this.message,
+  });
+
+  final VoiceActionCommand command;
   final String message;
 }
 
@@ -312,6 +340,16 @@ const List<String> _pendingCancelAliases = [
   '不选了',
   '跳过',
   '不要了',
+];
+const List<String> _confirmationAcceptAliases = [
+  '确认',
+  '确定',
+  '确认移除',
+  '确定移除',
+  '确认删除',
+  '确定删除',
+  '确认执行',
+  '确定执行',
 ];
 
 const Map<String, int> _chineseDigits = {
@@ -802,6 +840,7 @@ VoiceActionParseResult resolveVoiceActionClarification(
         pending.action,
         entity: fresh.single,
         ordinal: fresh.single.ordinal,
+        requiresConfirmation: pending.requiresConfirmation,
       ),
     );
   }
@@ -825,6 +864,7 @@ VoiceActionParseResult resolveVoiceActionClarification(
         pending.action,
         entity: fresh.single,
         ordinal: fresh.single.ordinal,
+        requiresConfirmation: pending.requiresConfirmation,
       ),
     );
   }
@@ -877,11 +917,107 @@ VoiceActionParseResult resolveVoiceUiAction(
       );
     }
     return VoiceActionMatched(
-      VoiceActionCommand(action, entity: entity, ordinal: entity.ordinal),
+      VoiceActionCommand(
+        action,
+        entity: entity,
+        ordinal: entity.ordinal,
+        requiresConfirmation: voiceUiActionNeedsConfirmation(action),
+      ),
     );
   }
   if (targetId != null && targetId.isNotEmpty) {
     return VoiceActionUnavailable(action, _unavailableMessage(action));
   }
-  return VoiceActionMatched(VoiceActionCommand(action));
+  return VoiceActionMatched(
+    VoiceActionCommand(
+      action,
+      requiresConfirmation: voiceUiActionNeedsConfirmation(action),
+    ),
+  );
+}
+
+/// 把服务端返回的多候选澄清绑定到当前新鲜快照；候选不足两个视为页面已变化。
+VoiceActionParseResult resolveVoiceUiClarification(
+  VoiceUiClarificationPayload payload,
+  VoiceActionSnapshot snapshot,
+) {
+  final action = parseVoiceUiActionWireName(payload.action);
+  final requiredType = action == null ? null : voiceUiActionEntityType(action);
+  if (action == null || requiredType == null) {
+    return const VoiceActionNotMatched();
+  }
+  if (!snapshot.available.contains(action)) {
+    return VoiceActionUnavailable(action, _unavailableMessage(action));
+  }
+  if (payload.targetType != voiceUiEntityTypeWireName(requiredType)) {
+    return const VoiceActionNotMatched();
+  }
+  final wanted = payload.candidateIds.toSet();
+  final candidates = snapshot
+      .entitiesOf(requiredType)
+      .where((entity) => entity.enabled && wanted.contains(entity.id))
+      .toList(growable: false);
+  if (candidates.length < 2) {
+    return VoiceActionUnavailable(action, '对象已变化，请重新说一次');
+  }
+  return VoiceActionClarification(
+    action: action,
+    entityType: requiredType,
+    candidates: candidates,
+    message: _clarifyMessage(requiredType, candidates),
+  );
+}
+
+/// 解析危险动作的确认回复：只接受明确的确认/取消短句，其他话语交给常规流程。
+VoiceActionParseResult resolveVoiceActionConfirmation(
+  VoiceActionConfirmationPending pending,
+  String raw,
+  VoiceActionSnapshot snapshot,
+) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty || trimmed.length > 60) {
+    return const VoiceActionNotMatched();
+  }
+  if (_wrappedInQuotes(trimmed)) return const VoiceActionNotMatched();
+  final normalized = _normalizeVoiceText(trimmed);
+  if (normalized.isEmpty) return const VoiceActionNotMatched();
+  if (_pendingCancelAliases.contains(normalized)) {
+    return const VoiceActionCancelled();
+  }
+  if (!_confirmationAcceptAliases.contains(normalized)) {
+    return const VoiceActionNotMatched();
+  }
+  final command = pending.command;
+  if (!snapshot.available.contains(command.action)) {
+    return VoiceActionUnavailable(
+      command.action,
+      _unavailableMessage(command.action),
+    );
+  }
+  final entity = command.entity;
+  if (entity == null) {
+    return VoiceActionMatched(VoiceActionCommand(command.action));
+  }
+  final type = voiceUiActionEntityType(command.action);
+  if (type == null) return const VoiceActionNotMatched();
+  final fresh = snapshot
+      .entitiesOf(type)
+      .where((item) => item.id == entity.id)
+      .toList(growable: false);
+  if (fresh.isEmpty || fresh.single.label != entity.label) {
+    return VoiceActionUnavailable(command.action, '对象已变化，请重新说一次');
+  }
+  if (!fresh.single.enabled) {
+    return VoiceActionUnavailable(
+      command.action,
+      '这个${_entityTypeName(type)}当前不可用',
+    );
+  }
+  return VoiceActionMatched(
+    VoiceActionCommand(
+      command.action,
+      entity: fresh.single,
+      ordinal: fresh.single.ordinal,
+    ),
+  );
 }

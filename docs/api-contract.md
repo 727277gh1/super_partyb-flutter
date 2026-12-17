@@ -72,8 +72,14 @@ P2a 页面可见动作快照：请求可带可选 `ui`（仅 `resolve_action: tr
 （目标类型由服务端按动作推导；缺目标、未知/禁用实体、无参动作多给目标或请求无 `ui`
 均为 502 `invalid_output`）。客户端执行前按当前新鲜快照的稳定实体 id 再次复核，
 过期只提示重新说，不按旧序号误删/误播；服务端不执行页面动作、不记录 label。
-本地解析命中的简单口令仍不请求决策；P2a 多候选/不确定返回 `clarify`，暂不回传
-候选列表（`ui_clarification` 留待后续）。
+本地解析命中的简单口令仍不请求决策。P2b 多候选澄清：服务端可返回
+`action=clarify` + `ui_clarification: {action,target_type,candidate_ids}`（`action` 为
+需要目标的动作，`target_type` 由服务端推导，`candidate_ids` 为 2–8 个快照中 enabled
+实体的 ID）；客户端按新鲜快照按 ID 复核后进入待选（下一句按序号/名称补全），候选
+不足或已变化时提示重说。服务端对越界/禁用/重复候选、无 `ui`、非 clarify 夹带等按
+502 `invalid_output` 拒绝，且不执行动作。危险动作（如附件移除）由远端推断选中后，
+客户端还要求下一句明确说“确认”才执行，“取消”或其它话语放弃待确认；本地显式口令
+“移除第二个附件”仍直接执行。
 
 响应回传三个关联字段，并含 `decision_id`、完整七类 `candidates`、`margin`、
 `concentration`、`negated_or_conditional`、`compound_or_ambiguous`、

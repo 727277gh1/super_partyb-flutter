@@ -324,6 +324,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 本地可见动作等待用户从多个候选里选一个（下一句补全）。
   VoiceActionPending? _pendingVoiceAction;
 
+  /// 危险页面动作等待用户明确确认（下一句说确认才执行）。
+  VoiceActionConfirmationPending? _pendingVoiceConfirmation;
+
   /// 是否处于**一次性**语音命令模式。
   ///
   /// ## 为什么必须有这个开关（而不是看文本里有没有「打开设置」）
@@ -1051,6 +1054,16 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (text != null && text.isNotEmpty) {
       final token = session.pendingToken;
       if (token != null) {
+        if (_pendingVoiceConfirmation != null || _pendingVoiceAction != null) {
+          final pendingResult = _resolvePendingVoiceAction(text);
+          if (pendingResult != null) {
+            session.discardUtterance(token);
+            voice.acknowledgeTranscript(voice.transcriptRevision);
+            _handleLocalVoiceAction(pendingResult);
+            setState(() {});
+            return;
+          }
+        }
         if (handsFree && matchStrictVoiceSend(text).matched) {
           if (!_consumeLocalCommand(LocalVoiceCommand.send, sendPhrase: text)) {
             session.discardUtterance(token);
@@ -1748,8 +1761,18 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     return VoiceActionSnapshot(available: available, entities: entities);
   }
 
-  VoiceActionParseResult? _parseLocalVoiceAction(String text) {
+  VoiceActionParseResult? _resolvePendingVoiceAction(String text) {
     final snapshot = _voiceActionSnapshot();
+    final confirmation = _pendingVoiceConfirmation;
+    if (confirmation != null) {
+      final result = resolveVoiceActionConfirmation(
+        confirmation,
+        text,
+        snapshot,
+      );
+      _pendingVoiceConfirmation = null;
+      if (result is! VoiceActionNotMatched) return result;
+    }
     final pending = _pendingVoiceAction;
     if (pending != null) {
       final result = resolveVoiceActionClarification(pending, text, snapshot);
@@ -1759,6 +1782,13 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       }
       return result;
     }
+    return null;
+  }
+
+  VoiceActionParseResult? _parseLocalVoiceAction(String text) {
+    final pendingResult = _resolvePendingVoiceAction(text);
+    if (pendingResult != null) return pendingResult;
+    final snapshot = _voiceActionSnapshot();
     final result = parseVoiceAction(text, snapshot);
     return result is VoiceActionNotMatched ? null : result;
   }
@@ -1767,8 +1797,19 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     switch (result) {
       case VoiceActionMatched():
         _pendingVoiceAction = null;
+        _pendingVoiceConfirmation = null;
+        if (result.command.requiresConfirmation) {
+          final pending = VoiceActionConfirmationPending(
+            command: result.command,
+            message: _voiceActionConfirmationMessage(result.command),
+          );
+          _pendingVoiceConfirmation = pending;
+          _hint = Hint(pending.message, HintKind.warn);
+          return;
+        }
         _executeVoiceAction(result.command);
       case VoiceActionClarification():
+        _pendingVoiceConfirmation = null;
         _pendingVoiceAction = VoiceActionPending(
           action: result.action,
           entityType: result.entityType,
@@ -1778,13 +1819,23 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _hint = Hint(result.message, HintKind.info);
       case VoiceActionUnavailable():
         _pendingVoiceAction = null;
+        _pendingVoiceConfirmation = null;
         _hint = Hint(result.message, HintKind.warn);
       case VoiceActionCancelled():
         _pendingVoiceAction = null;
+        _pendingVoiceConfirmation = null;
         _hint = const Hint('已取消选择', HintKind.info);
       case VoiceActionNotMatched():
         break;
     }
+  }
+
+  String _voiceActionConfirmationMessage(VoiceActionCommand command) {
+    final entity = command.entity;
+    if (command.action == VoiceUiAction.attachmentRemove && entity != null) {
+      return '确认移除附件「${entity.label}」吗？说“确认”或“取消”';
+    }
+    return '确认执行这个操作吗？说“确认”或“取消”';
   }
 
   void _executeVoiceAction(VoiceActionCommand command) {
@@ -1940,6 +1991,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   Future<void> _stopContinuousMode() async {
     if (!_continuousActive) return;
     _pendingVoiceAction = null;
+    _pendingVoiceConfirmation = null;
     final stopping = _capture.stop(
       widget.voiceActivation,
       handsFree: handsFree,
@@ -2010,6 +2062,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _resetVoiceSession(String reason, {bool showHint = true}) {
     _pageActivityEpoch++;
     _pendingVoiceAction = null;
+    _pendingVoiceConfirmation = null;
     _cancelVoiceReply();
     _capture.reset(reason, newSession: true);
     _groupTurns = const [];
@@ -2096,32 +2149,52 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     scope.voice?.acknowledgeTranscript(scope.transcriptRevision!);
-    if (result is VoiceUiActionRequested) {
-      final resolution = resolveVoiceUiAction(
+    if (result is VoiceUiClarificationRequested) {
+      final resolution = resolveVoiceUiClarification(
         result.payload,
         _voiceActionSnapshot(),
       );
       switch (resolution) {
-        case VoiceActionMatched():
-          _pendingVoiceAction = null;
-          _executeVoiceAction(resolution.command);
         case VoiceActionClarification():
+          _pendingVoiceConfirmation = null;
           _pendingVoiceAction = VoiceActionPending(
             action: resolution.action,
             entityType: resolution.entityType,
             candidates: resolution.candidates,
             message: resolution.message,
+            requiresConfirmation: voiceUiActionNeedsConfirmation(
+              resolution.action,
+            ),
           );
           _hint = Hint(resolution.message, HintKind.info);
+        case VoiceActionMatched():
+          _handleLocalVoiceAction(resolution);
         case VoiceActionUnavailable():
           _pendingVoiceAction = null;
+          _pendingVoiceConfirmation = null;
           _hint = Hint(resolution.message, HintKind.warn);
         case VoiceActionCancelled():
           _pendingVoiceAction = null;
+          _pendingVoiceConfirmation = null;
           _hint = const Hint('已取消选择', HintKind.info);
         case VoiceActionNotMatched():
           _pendingVoiceAction = null;
+          _pendingVoiceConfirmation = null;
           _hint = const Hint('页面状态已变化，请重新说一次', HintKind.warn);
+      }
+      return;
+    }
+    if (result is VoiceUiActionRequested) {
+      final resolution = resolveVoiceUiAction(
+        result.payload,
+        _voiceActionSnapshot(),
+      );
+      if (resolution is VoiceActionNotMatched) {
+        _pendingVoiceAction = null;
+        _pendingVoiceConfirmation = null;
+        _hint = const Hint('页面状态已变化，请重新说一次', HintKind.warn);
+      } else {
+        _handleLocalVoiceAction(resolution);
       }
       return;
     }
@@ -2594,6 +2667,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     // 用户手动编辑也算新版本：在途转写的 baseRevision 随即使旧结果失效。
     if (_continuousSession.text != _controller.text) {
       _pendingVoiceAction = null;
+      _pendingVoiceConfirmation = null;
       final staged = _continuousSession.staged;
       final voice = widget.voiceActivation;
       final transcriptRevision = voice?.transcriptRevision;

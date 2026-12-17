@@ -158,6 +158,24 @@ class VoiceDecisionApi {
           }
         }
       }
+      if (response.uiClarification != null) {
+        final payload = response.uiClarification!;
+        final ui = request.ui;
+        if (!request.resolveAction || ui == null) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+        if (!ui.actions.contains(payload.action)) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+        final entities = ui.entities[payload.targetType] ?? const [];
+        final enabled = {
+          for (final entity in entities)
+            if (entity.enabled) entity.id,
+        };
+        if (payload.candidateIds.any((id) => !enabled.contains(id))) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+      }
       return response;
     } on VoiceApiException {
       rethrow;

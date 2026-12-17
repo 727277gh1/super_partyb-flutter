@@ -128,4 +128,5 @@
 - [x] 全程监听第一步（[§11.30](design-decisions/hands-free-quick-chat.md)）：回复轮次不关麦，只跑离线口令（跳过/停止/算了），删掉「播完不再听」与半双工续听状态；第 3 步（开关语义、状态文案、设备自动恢复）待做，真机 TTS 误触发待验
 - [x] 助手页本地可见语音动作 Phase 1（[§11.35](design-decisions/hands-free-quick-chat.md#1135-助手页本地可见语音动作)）：`spb_domain/voice_action.dart` 闭集动作/实体快照与保守解析、多候选待澄清；助手页接入音频跳段、历史回看、附件移除、撤销改写/追加、暂停监听等，本地执行不请求决策。Go API 与群组 agent 未改；真机语音与复杂指代（Phase 2）待验收
 - [x] 页面可见语音动作 Phase 2a（[§11.36](design-decisions/hands-free-quick-chat.md#1136-页面可见语音动作-phase-2a服务端从快照选动作)）：决策请求可选 `ui` 快照，服务端带快照走 LLM `ui_action` 并做动作/实体校验；客户端稳定实体 id、按新鲜快照复核后复用本地执行。Go API 契约扩展已完成，P2b 候选澄清/确认与真机复杂指代验收待做
+- [x] 页面可见语音动作 Phase 2b（[§11.37](design-decisions/hands-free-quick-chat.md#1137-页面可见语音动作-phase-2b多候选澄清与危险动作确认)）：服务端 `ui_clarification` 候选校验与返回、客户端新鲜快照待选、远端附件移除二次确认（本地显式口令不变）。Go API 与 Flutter 客户端闭环已完成；真机复杂指代验收待做
 - [ ] iOS 出包（需 Apple Developer 账号 $99/年 + 签名证书，无法 ad-hoc 凑合）

@@ -54,6 +54,7 @@ class _NoDrop implements DragDropCapability {
 class _FakeDecide {
   VoiceIntent intent = VoiceIntent.append;
   VoiceUiActionPayload? remoteUiAction;
+  VoiceUiClarificationPayload? remoteUiClarification;
   Completer<VoiceDecisionResponse>? hold;
   int calls = 0;
   final requests = <VoiceDecisionRequest>[];
@@ -81,19 +82,25 @@ class _FakeDecide {
     ];
     final sorted = scores.values.toList()..sort((a, b) => b.compareTo(a));
     final uiAction = remoteUiAction;
+    final uiClarification = remoteUiClarification;
     return VoiceDecisionResponse(
       sessionId: request.sessionId,
       utteranceId: request.utteranceId,
       baseRevision: request.baseRevision,
       decisionId: 'vd-test',
       candidates: candidates,
-      action: uiAction == null ? null : VoiceDecisionAction.uiAction,
+      action: uiClarification != null
+          ? VoiceDecisionAction.clarify
+          : uiAction == null
+          ? null
+          : VoiceDecisionAction.uiAction,
       uiAction: uiAction,
+      uiClarification: uiClarification,
       margin: sorted[0] - sorted[1],
       concentration: 0.8,
       negatedOrConditional: VoiceEvidence.no,
       compoundOrAmbiguous: VoiceEvidence.no,
-      requiresClarification: false,
+      requiresClarification: uiClarification != null,
       modelVersion: 'jev-test',
       policyVersion: 'voice-policy-v0',
     );
@@ -236,7 +243,61 @@ void main() {
       'att:1',
     ]);
     expect(find.text('a.txt'), findsOneWidget);
+    expect(find.text('b.txt'), findsOneWidget);
+    expect(find.textContaining('确认移除附件「b.txt」'), findsOneWidget);
+    expect(draftText(tester), '明天下午三点开会。');
+
+    await speak(tester, '确认');
     expect(find.text('b.txt'), findsNothing);
+    expect(find.text('a.txt'), findsOneWidget);
+    expect(find.text('已移除附件：b.txt'), findsOneWidget);
+    expect(decide.calls, 1, reason: '确认在本地处理，不再次请求决策');
+    expect(draftText(tester), '明天下午三点开会。');
+    await stopVoice(tester);
+  });
+
+  testWidgets('服务端多候选澄清按序号补全，确认前不执行，取消不删除', (tester) async {
+    createVoice();
+    await tester.pumpWidget(
+      build(
+        initialFiles: [
+          DroppedFile.fromBytes(name: 'a.txt', bytes: const [1]),
+          DroppedFile.fromBytes(name: 'b.txt', bytes: const [2]),
+          DroppedFile.fromBytes(name: 'c.txt', bytes: const [3]),
+        ],
+      ),
+    );
+    await pumpFrames(tester);
+    await startContinuous(tester);
+
+    decide.remoteUiClarification = const VoiceUiClarificationPayload(
+      action: 'attachment.remove',
+      targetType: 'attachment',
+      candidateIds: ['att:1', 'att:2'],
+    );
+    await speak(tester, '把带报价的那个附件删掉');
+    expect(decide.calls, 1);
+    expect(find.textContaining('找到多个附件'), findsOneWidget);
+    expect(find.text('b.txt'), findsOneWidget);
+    expect(find.text('c.txt'), findsOneWidget);
+    expect(draftText(tester), '明天下午三点开会。');
+
+    await speak(tester, '第二个');
+    expect(find.textContaining('确认移除附件「b.txt」'), findsOneWidget);
+    expect(find.text('b.txt'), findsOneWidget);
+
+    await speak(tester, '取消');
+    expect(find.text('b.txt'), findsOneWidget);
+    expect(find.text('已取消选择'), findsOneWidget);
+    expect(decide.calls, 1);
+
+    await speak(tester, '把报价那个附件删掉');
+    expect(decide.calls, 2);
+    await speak(tester, '第二个');
+    await speak(tester, '确认');
+    expect(find.text('b.txt'), findsNothing);
+    expect(find.text('a.txt'), findsOneWidget);
+    expect(find.text('c.txt'), findsOneWidget);
     expect(find.text('已移除附件：b.txt'), findsOneWidget);
     expect(draftText(tester), '明天下午三点开会。');
     await stopVoice(tester);

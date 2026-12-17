@@ -327,6 +327,74 @@ void main() {
     );
   });
 
+  test('页面动作多候选澄清仅在 clarify 时允许，并校验候选列表', () {
+    final raw = _decisionJson(fixture)
+      ..['action'] = 'clarify'
+      ..['requires_clarification'] = true
+      ..['ui_clarification'] = {
+        'action': 'attachment.remove',
+        'target_type': 'attachment',
+        'candidate_ids': ['attachment:1', 'attachment:2'],
+      };
+    final response = VoiceDecisionResponse.fromJson(raw);
+    expect(response.action, VoiceDecisionAction.clarify);
+    expect(response.uiClarification?.action, 'attachment.remove');
+    expect(response.uiClarification?.targetType, 'attachment');
+    expect(response.uiClarification?.candidateIds, [
+      'attachment:1',
+      'attachment:2',
+    ]);
+
+    final wrongAction = _decisionJson(fixture)
+      ..['action'] = 'append'
+      ..['ui_clarification'] = raw['ui_clarification'];
+    expect(
+      () => VoiceDecisionResponse.fromJson(wrongAction),
+      throwsFormatException,
+      reason: '非 clarify 动作不得携带 ui_clarification',
+    );
+
+    for (final payload in [
+      {
+        'action': 'attachment.remove',
+        'target_type': 'attachment',
+        'candidate_ids': ['attachment:1'],
+      },
+      {
+        'action': 'attachment.remove',
+        'target_type': 'attachment',
+        'candidate_ids': ['attachment:1', 'attachment:1'],
+      },
+      {
+        'action': 'attachment.remove',
+        'target_type': 'attachment',
+        'candidate_ids': ['attachment:1', ''],
+      },
+      {
+        'action': 'attachment.remove',
+        'target_type': 'attachment',
+        'candidate_ids': ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'],
+      },
+    ]) {
+      final broken = _decisionJson(fixture)
+        ..['action'] = 'clarify'
+        ..['ui_clarification'] = payload;
+      expect(
+        () => VoiceDecisionResponse.fromJson(broken),
+        throwsFormatException,
+        reason: '$payload',
+      );
+    }
+
+    final nonObject = _decisionJson(fixture)
+      ..['action'] = 'clarify'
+      ..['ui_clarification'] = 'nope';
+    expect(
+      () => VoiceDecisionResponse.fromJson(nonObject),
+      throwsFormatException,
+    );
+  });
+
   test('改写响应拒绝空结果、超限结果与缺失数组', () {
     final raw = fixture['draft_edit_response'] as Map<String, dynamic>;
     expect(

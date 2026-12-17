@@ -63,6 +63,7 @@ class VoiceClarificationTarget {
 /// 页面快照上限（与服务端 `internal/voice/ui_action.go` 一致）。
 const int maxVoiceUiActions = 24;
 const int maxVoiceUiEntitiesPerType = 8;
+const int maxVoiceUiClarificationCandidates = 8;
 const int maxVoiceUiLabelScalars = 80;
 const int maxVoiceUiRevisionScalars = 128;
 
@@ -210,6 +211,43 @@ class VoiceUiActionPayload {
   }
 }
 
+/// 服务端返回的页面动作多候选澄清；候选 ID 必须在请求快照中复核。
+class VoiceUiClarificationPayload {
+  const VoiceUiClarificationPayload({
+    required this.action,
+    required this.targetType,
+    required this.candidateIds,
+  });
+
+  final String action;
+  final String targetType;
+  final List<String> candidateIds;
+
+  factory VoiceUiClarificationPayload.fromJson(Map<String, dynamic> json) {
+    final action = _requiredString(json, 'action');
+    final targetType = _requiredString(json, 'target_type');
+    if (!const {'audio', 'history', 'attachment'}.contains(targetType)) {
+      throw FormatException('target_type 不合法：$targetType');
+    }
+    final candidateIds = _strings(json, 'candidate_ids');
+    if (candidateIds.length < 2 ||
+        candidateIds.length > maxVoiceUiClarificationCandidates) {
+      throw FormatException('candidate_ids 数量非法：${candidateIds.length}');
+    }
+    final seen = <String>{};
+    for (final id in candidateIds) {
+      if (id.isEmpty || !seen.add(id)) {
+        throw const FormatException('candidate_ids 含空值或重复项');
+      }
+    }
+    return VoiceUiClarificationPayload(
+      action: action,
+      targetType: targetType,
+      candidateIds: candidateIds,
+    );
+  }
+}
+
 /// 决策请求。`allowedIntents` 只限定可执行动作，不裁剪响应分布。
 class VoiceDecisionRequest {
   const VoiceDecisionRequest({
@@ -281,6 +319,7 @@ class VoiceDecisionResponse {
     required this.policyVersion,
     this.edit,
     this.uiAction,
+    this.uiClarification,
   }) {
     _requireNonEmpty('session_id', sessionId);
     _requireNonEmpty('utterance_id', utteranceId);
@@ -342,6 +381,14 @@ class VoiceDecisionResponse {
     } else if (action == VoiceDecisionAction.uiAction) {
       throw const FormatException('action=ui_action 缺少 ui_action');
     }
+    if (uiClarification != null) {
+      if (action != VoiceDecisionAction.clarify) {
+        throw const FormatException('ui_clarification 仅在 action=clarify 时允许');
+      }
+      if (uiAction != null) {
+        throw const FormatException('ui_action 与 ui_clarification 不能共存');
+      }
+    }
   }
 
   factory VoiceDecisionResponse.fromJson(Map<String, dynamic> json) {
@@ -381,10 +428,21 @@ class VoiceDecisionResponse {
       }
       uiAction = VoiceUiActionPayload.fromJson(rawUiAction);
     }
+    VoiceUiClarificationPayload? uiClarification;
+    final rawUiClarification = json['ui_clarification'];
+    if (rawUiClarification != null) {
+      if (rawUiClarification is! Map<String, dynamic>) {
+        throw const FormatException('ui_clarification 应为对象');
+      }
+      uiClarification = VoiceUiClarificationPayload.fromJson(
+        rawUiClarification,
+      );
+    }
     return VoiceDecisionResponse(
       action: action,
       edit: edit,
       uiAction: uiAction,
+      uiClarification: uiClarification,
       sessionId: _requiredString(json, 'session_id'),
       utteranceId: _requiredString(json, 'utterance_id'),
       baseRevision: _requiredVersion(json, 'base_revision'),
@@ -424,6 +482,9 @@ class VoiceDecisionResponse {
 
   /// 两阶段决策中 LLM 从页面快照选出的页面动作；仅 `action=ui_action` 时存在。
   final VoiceUiActionPayload? uiAction;
+
+  /// 页面动作的多候选澄清；仅 `action=clarify` 时可能存在。
+  final VoiceUiClarificationPayload? uiClarification;
 
   /// 最高分意图。并列时按闭集顺序取前者，调用方仍须检查 [margin] 与澄清。
   VoiceIntent get topIntent {

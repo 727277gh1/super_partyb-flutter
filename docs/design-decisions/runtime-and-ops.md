@@ -251,23 +251,23 @@ issue #12 登记了 webapp 有而客户端没有的 10 个面板。逐项核实�
 # 核对本节的数字（只查「标注了复现命令」的这几处，见 §6.19 的守卫清单）。
 
 # 决策时（issue #23 创建于 f446250）的基线：782
-# 当前量：2051（含语音命令闭集、提示文案、连续设置卡、投递事务与免手回复状态提示）
+# 当前量：2054（含语音命令闭集、提示文案、连续设置卡、投递事务与免手回复状态提示）
 cd packages/spb_features && grep -rhoP "'[^']*[\x{4e00}-\x{9fa5}][^']*'" --include=*.dart lib | wc -l
-# <!-- number-check: name=spb_features_hardcoded_zh value=2051 -->
+# <!-- number-check: name=spb_features_hardcoded_zh value=2054 -->
 
 # 全仓（9 个 packages + 2 个 apps 的 lib/）
-# 决策时基线约 1200（未单独记录），当前量 3820
+# 决策时基线约 1200（未单独记录），当前量 3840
 # （2026-12 计入连续语音候选 DTO、设置卡与门控文案；以命令实测为准）
 grep -rhoP "'[^']*[\x{4e00}-\x{9fa5}][^']*'" --include=*.dart packages/*/lib apps/*/lib | wc -l
-# <!-- number-check: name=repo_hardcoded_zh value=3820 -->
+# <!-- number-check: name=repo_hardcoded_zh value=3840 -->
 
 # 是否已接入 i18n（应为空输出）
 grep -rn 'AppLocalizations\|flutter_localizations\|package:intl' --include=*.dart packages/*/lib apps/*/lib
 grep -rn 'localizationsDelegates\|supportedLocales' --include=*.dart apps/*/lib
 ```
 
-量级分布（HEAD，字符串字面量数）：`spb_features` 2051、`spb_domain` 651、
-`spb_desktop` 228、`spb_models` 169、`spb_mobile` 152、`spb_platform` 306、
+量级分布（HEAD，字符串字面量数）：`spb_features` 2054、`spb_domain` 662、
+`spb_desktop` 228、`spb_models` 175、`spb_mobile` 152、`spb_platform` 306、
 `spb_api` 162、`spb_data` 69、`spb_core` 22、`spb_ui` 7、`spb_design` 3。
 （[§6.54](ui.md) 的工具批卡与「动态」面板、[§6.56](chat.md) 的用量读数区贡献了 `spb_features`
 增量的主要部分。）

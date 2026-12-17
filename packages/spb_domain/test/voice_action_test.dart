@@ -215,6 +215,7 @@ void main() {
       );
       expect(matched, isA<VoiceActionMatched>());
       expect((matched as VoiceActionMatched).command.entity?.ordinal, 2);
+      expect(matched.command.requiresConfirmation, isTrue);
 
       final parameterless = resolveVoiceUiAction(
         const VoiceUiActionPayload(action: 'reply.replay'),
@@ -224,6 +225,7 @@ void main() {
         (parameterless as VoiceActionMatched).command.action,
         VoiceUiAction.replyReplay,
       );
+      expect(parameterless.command.requiresConfirmation, isFalse);
 
       for (final payload in [
         const VoiceUiActionPayload(
@@ -335,6 +337,97 @@ void main() {
       expect(
         resolveVoiceActionClarification(pending, '今天天气不错', snapshot),
         isA<VoiceActionNotMatched>(),
+      );
+    });
+  });
+  group('危险动作确认与远端候选澄清', () {
+    test('远端附件移除确认前不执行，确认时按 id 复核新鲜快照', () {
+      final snapshot = _snapshot(
+        available: {VoiceUiAction.attachmentRemove},
+        attachments: [_attachment(1, 'a.txt'), _attachment(2, 'b.txt')],
+      );
+      final remote = resolveVoiceUiAction(
+        const VoiceUiActionPayload(
+          action: 'attachment.remove',
+          targetId: 'att:1',
+          targetType: 'attachment',
+        ),
+        snapshot,
+      ) as VoiceActionMatched;
+      expect(remote.command.requiresConfirmation, isTrue);
+      final pending = VoiceActionConfirmationPending(
+        command: remote.command,
+        message: '确认移除附件「b.txt」吗？',
+      );
+      expect(
+        resolveVoiceActionConfirmation(pending, '取消', snapshot),
+        isA<VoiceActionCancelled>(),
+      );
+      expect(
+        resolveVoiceActionConfirmation(pending, '今天天气不错', snapshot),
+        isA<VoiceActionNotMatched>(),
+      );
+      final confirmed = resolveVoiceActionConfirmation(
+        pending,
+        '确认',
+        snapshot,
+      ) as VoiceActionMatched;
+      expect(confirmed.command.entity?.id, 'att:1');
+      expect(confirmed.command.requiresConfirmation, isFalse);
+
+      final fresh = _snapshot(
+        available: {VoiceUiAction.attachmentRemove},
+        attachments: [_attachment(1, 'a.txt')],
+      );
+      expect(
+        resolveVoiceActionConfirmation(pending, '确认', fresh),
+        isA<VoiceActionUnavailable>(),
+      );
+    });
+
+    test('远端多候选澄清绑定新鲜快照，选中后保留确认要求', () {
+      final snapshot = _snapshot(
+        available: {VoiceUiAction.attachmentRemove},
+        attachments: [
+          _attachment(1, 'a.txt'),
+          _attachment(2, 'b.txt'),
+          _attachment(3, 'c.txt'),
+        ],
+      );
+      const payload = VoiceUiClarificationPayload(
+        action: 'attachment.remove',
+        targetType: 'attachment',
+        candidateIds: ['att:1', 'att:2'],
+      );
+      final clarification = resolveVoiceUiClarification(
+        payload,
+        snapshot,
+      ) as VoiceActionClarification;
+      expect(clarification.candidates.map((e) => e.id), ['att:1', 'att:2']);
+      expect(clarification.message, contains('找到多个附件'));
+
+      final pending = VoiceActionPending(
+        action: clarification.action,
+        entityType: clarification.entityType,
+        candidates: clarification.candidates,
+        message: clarification.message,
+        requiresConfirmation: true,
+      );
+      final chosen = resolveVoiceActionClarification(
+        pending,
+        '第三个',
+        snapshot,
+      ) as VoiceActionMatched;
+      expect(chosen.command.entity?.id, 'att:2');
+      expect(chosen.command.requiresConfirmation, isTrue);
+
+      final stale = _snapshot(
+        available: {VoiceUiAction.attachmentRemove},
+        attachments: [_attachment(1, 'a.txt')],
+      );
+      expect(
+        resolveVoiceUiClarification(payload, stale),
+        isA<VoiceActionUnavailable>(),
       );
     });
   });

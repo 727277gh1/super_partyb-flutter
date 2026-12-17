@@ -40,6 +40,12 @@ final class VoiceUiActionRequested extends VoiceDecisionResult {
   final VoiceUiActionPayload payload;
 }
 
+/// 服务端从页面快照里给出的多候选澄清；页面需在新鲜快照中复核候选后再待选。
+final class VoiceUiClarificationRequested extends VoiceDecisionResult {
+  const VoiceUiClarificationRequested(this.payload);
+  final VoiceUiClarificationPayload payload;
+}
+
 enum VoiceDecisionEffect {
   appended,
   edited,
@@ -267,6 +273,34 @@ class VoiceDecisionFlow {
       }
       _voice.releaseStaged();
       return VoiceUiActionRequested(payload);
+    }
+    if (action == VoiceDecisionAction.clarify &&
+        response.uiClarification != null) {
+      final payload = response.uiClarification!;
+      final ui = request.ui;
+      if (ui == null) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      final parsed = parseVoiceUiActionWireName(payload.action);
+      final requiredType = parsed == null
+          ? null
+          : voiceUiActionEntityType(parsed);
+      if (parsed == null ||
+          requiredType == null ||
+          !ui.actions.contains(payload.action) ||
+          payload.targetType != voiceUiEntityTypeWireName(requiredType)) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      final entities = ui.entities[payload.targetType] ?? const [];
+      final enabled = {
+        for (final entity in entities)
+          if (entity.enabled) entity.id,
+      };
+      if (payload.candidateIds.any((id) => !enabled.contains(id))) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      _voice.releaseStaged();
+      return VoiceUiClarificationRequested(payload);
     }
     if (action == VoiceDecisionAction.clarify) {
       return _repeat(

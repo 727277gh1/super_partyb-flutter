@@ -148,6 +148,89 @@ void main() {
     );
   });
 
+  test('页面动作多候选澄清按请求快照校验候选', () async {
+    const request = VoiceDecisionRequest(
+      sessionId: 'session-1',
+      utteranceId: 'u2',
+      baseRevision: 3,
+      draftText: '明天下午三点开会。',
+      latestText: '删掉那个报价附件',
+      allowedIntents: [
+        VoiceIntent.append,
+        VoiceIntent.edit,
+        VoiceIntent.send,
+        VoiceIntent.rerecord,
+        VoiceIntent.cancel,
+        VoiceIntent.undo,
+      ],
+      resolveAction: true,
+      ui: VoiceUiContext(
+        revision: 'ui_1',
+        actions: ['attachment.remove'],
+        entities: {
+          'attachment': [
+            VoiceUiEntity(id: 'att:1', ordinal: 1, label: '报价.xlsx'),
+            VoiceUiEntity(id: 'att:2', ordinal: 2, label: '报价备份.xlsx'),
+            VoiceUiEntity(
+              id: 'att:3',
+              ordinal: 3,
+              label: '旧文件.pdf',
+              enabled: false,
+            ),
+          ],
+        },
+      ),
+    );
+    final body = {
+      ..._responseJson(),
+      'action': 'clarify',
+      'requires_clarification': true,
+      'ui_clarification': {
+        'action': 'attachment.remove',
+        'target_type': 'attachment',
+        'candidate_ids': ['att:1', 'att:2'],
+      },
+    };
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, body),
+      data: request.toJson(),
+    );
+    final result = await api.decide(request);
+    expect(result.action, VoiceDecisionAction.clarify);
+    expect(result.uiClarification?.action, 'attachment.remove');
+    expect(result.uiClarification?.candidateIds, ['att:1', 'att:2']);
+
+    for (final ids in [
+      ['att:1', 'att:99'],
+      ['att:1', 'att:3'],
+    ]) {
+      final invalid = {
+        ...body,
+        'ui_clarification': {
+          ...body['ui_clarification'] as Map<String, dynamic>,
+          'candidate_ids': ids,
+        },
+      };
+      adapter.onPost(
+        '/api/voice/decisions',
+        (server) => server.reply(200, invalid),
+        data: request.toJson(),
+      );
+      await expectLater(
+        api.decide(request),
+        throwsA(
+          isA<VoiceApiException>().having(
+            (e) => e.category,
+            'category',
+            VoiceErrorCategory.invalidOutput,
+          ),
+        ),
+        reason: '$ids',
+      );
+    }
+  });
+
   test('澄清请求携带候选关联字段', () async {
     const request = VoiceDecisionRequest(
       sessionId: 'session-1',
