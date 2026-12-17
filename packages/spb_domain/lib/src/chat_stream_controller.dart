@@ -7,6 +7,7 @@ import 'package:spb_core/spb_core.dart';
 import 'package:spb_models/spb_models.dart';
 import 'package:uuid/uuid.dart';
 
+import 'chat_stream_connection.dart';
 import 'conversation_item.dart';
 import 'dispatch_stage.dart';
 import 'visualization_recovery.dart';
@@ -54,14 +55,24 @@ class ChatStreamController {
          'userId 不得为空：SSE 路径为 /users/:user_id/chat/stream，'
          '空值会拼出 /users//chat/stream（见 issue #2）',
        ),
-       _sse = sse,
+
        _api = api,
        _timelineCache = timelineCache,
        _outbox = outbox,
        _turnTimeoutOverride = turnTimeoutOverride,
-       _turnTimeout = turnTimeoutOverride;
+       _turnTimeout = turnTimeoutOverride {
+    _connection = ChatStreamConnection(
+      client: sse,
+      userId: userId,
+      onFrame: _onFrame,
+      onError: _onStreamError,
+      onConnected: _onConnected,
+      onHistoryReady: _emit,
+      initialCursor: _initialCursor,
+    );
+  }
 
-  final SseClient _sse;
+  late final ChatStreamConnection _connection;
   final ChatApi _api;
   final String userId;
 
@@ -185,7 +196,6 @@ class ChatStreamController {
   /// B 群跑完也该立刻弹）。故在 group 过滤之前按类型分流，见 [_onFrame]。
   final _noticeSignalsController = StreamController<void>.broadcast();
   final _errorController = StreamController<SpbError>.broadcast();
-  final _stateController = StreamController<SseState>.broadcast();
 
   late final _usage = GroupUsageTracker(_api.groupUsageSummary);
 
@@ -368,7 +378,7 @@ class ChatStreamController {
       oldestLoadedGlobalSeq: _oldestLoadedGlobalSeq,
       newestBufferedGlobalSeq: _maxBufferedGlobalSeq,
       fromCache: _fromCache,
-      sseCursorPresent: (_sse.lastEventId ?? '').isNotEmpty,
+      sseCursorPresent: (_connection.lastEventId ?? '').isNotEmpty,
     ),
   );
 
@@ -377,8 +387,6 @@ class ChatStreamController {
   int _gapProbeAttempts = 0;
   int _gapProbeGeneration = 0;
 
-  StreamSubscription<SseFrame>? _frameSub;
-  StreamSubscription<SseState>? _stateSub;
   bool _disposed = false;
 
   /// 时间线是否来自本地缓存（见 [timelineFromCache]）。
@@ -578,9 +586,9 @@ class ChatStreamController {
   /// 当前值快照（供 UI 首次渲染）。
   bool get timelineFromCacheSnapshot => _fromCache;
 
-  Stream<SseState> get connectionState => _stateController.stream;
+  Stream<SseState> get connectionState => _connection.states;
 
-  SseState get currentState => _sse.state;
+  SseState get currentState => _connection.state;
 
   /// 当前对话项快照（供 UI 首次渲染，避免等待下一次推送）。
   List<ConversationItem> get snapshot => _reduction.items;
@@ -1032,75 +1040,47 @@ class ChatStreamController {
   /// 开始：回填历史 → 建立 SSE 连接。
   ///
   /// [groupId] 为 null 时进入「全局模式」，接收所有 group 的事件（用于通知中心）。
-  Future<void> start({String? groupId}) async {
+  Future<void> start({String? groupId}) => _focus(groupId, connect: true);
+
+  Future<void> _focus(String? groupId, {required bool connect}) {
+    if (_disposed) return Future.value();
     _groupId = groupId;
     _oldestLoadedGlobalSeq = null;
     _resetTimelineTracking();
+    _setFromCache(false);
     _resetStaleWatch();
     _usage.focus(groupId);
-    // 清屏立刻推给页面：回填是一次网络往返，期间不能让上一个 group 的时间线
-    // 继续留在屏幕上（见 [_clearTimelineAndEmit]）。
+    // 分发进度属于**上一个对话**的那次发送：新页面不该显示它。
+    // 同时在飞的 rid 一并作废（它属于旧上下文，晚到的帧不再归因到新页面）。
+    _inFlightRequestIds.clear();
+    _resetDispatchProgress();
     _clearTimelineAndEmit();
-    // 令牌递增要在清缓冲**之后**、发请求之前：上一轮在途回填的结果从此作废
-    // （issue #55）。`_backfill` 内部也会递增，这里不递增会让上一轮在途的
-    // 回填与本次回填拿到相同令牌。
     _backfillToken++;
-
-    if (groupId != null) {
-      await _backfill(groupId);
-    }
-
-    // 冷启动游标（issue #61）：回填与建连之间服务端落库的事件，既不在回填
-    // 快照里、也不会被（无游标连接的）回放带回 → 时间线静默少一条。把缓冲
-    // 里**最后**一条落库事件的 eventId 作为初始游标传给 connect，服务端只
-    // 回放其后的事件，窗口收窄为零。回填事件全部落库（timeline 不含瞬态
-    // 帧，AGENTS.md §5.4），可直接作游标；缓冲按 globalSeq 正序，从尾部
-    // 倒找第一条带 eventId 的即可（o(缓冲)，一次性冷启动成本）。
-    //
-    // 缓冲为空（回填失败/离线/空对话）时不传：旧行为从实时头开始，此窗口
-    // 由缺口探测（[_probeReplayGap]）兜底——它本就覆盖「建连后才发现落后」。
-    String? initialCursor;
-    for (final e in _buffer.reversed) {
-      if (!e.transient && e.eventId.isNotEmpty) {
-        initialCursor = e.eventId;
-        break;
-      }
-    }
-
-    // 回填完立即推送：`_backfill` 只改 `_buffer`，自身不 emit（issue #3）。
-    //
-    // WHY 放在 `connect` **之前**：先把历史渲染出来，再建连接。
-    // 若连接失败（网络不可达 / 认证失败），用户至少能看到已有历史，
-    // 而不是一片空白——否则「连不上」与「没有消息」在界面上无法区分。
-    _emit();
-
-    _frameSub ??= _sse.frames.listen(_onFrame, onError: _onStreamError);
-    _stateSub ??= _sse.states.listen((s) {
-      if (!_stateController.isClosed) _stateController.add(s);
-      // 网络恢复的**最强信号**：SSE 真的连上了。让离线队列立刻重试
-      // （设计文档 §7bis.7）。比轮询准确，也比「有默认路由」更接近
-      // 「服务端可达」这个真正关心的条件。
-      if (s == SseState.connected) {
-        _refreshVisualizations();
-        unawaited(_outbox?.onConnectivityRestored() ?? Future<void>.value());
-        // 断线期间错过的 `token_usage` 事件若不在回放窗口内，本地增量会偏小；
-        // 重连即向服务端对一次账（成功才覆盖，失败保留本地读数）。同取向：
-        // webapp 在 `use-workbench-state` 的重连路径上重拉 `usage-summary`。
-        unawaited(_usage.refresh());
-        // 同一次重连也要对一次**时间线**的账：服务端回放窗口只有 500 条，
-        // 超出时它会静默返回空（与「没有事件」同形），见 [_probeReplayGap]。
-        _scheduleReplayGapProbe();
-      }
-    });
-
-    // 离线队列只在首次 start 时接上（`??=` 的同一取向：重复 start 不应
-    // 产生重复订阅）。
-    if (_outboxDeliveredSub == null) _bindOutbox();
-
-    await _sse.connect(
-      path: '/users/$userId/chat/stream',
-      initialCursor: initialCursor,
+    if (connect && _outboxDeliveredSub == null) _bindOutbox();
+    return _connection.focus(
+      groupId == null ? null : _backfill(groupId),
+      connect: connect,
     );
+  }
+
+  // 冷启动游标从最后一条落库事件取，补上回填与建连之间的窗口（issue #61）。
+  String? _initialCursor() {
+    for (final event in _buffer.reversed) {
+      if (!event.transient && event.eventId.isNotEmpty) return event.eventId;
+    }
+    return null;
+  }
+
+  void _onConnected() {
+    _refreshVisualizations();
+    unawaited(_outbox?.onConnectivityRestored() ?? Future<void>.value());
+    // 断线期间错过的 `token_usage` 事件若不在回放窗口内，本地增量会偏小；
+    // 重连即向服务端对一次账（成功才覆盖，失败保留本地读数）。同取向：
+    // webapp 在 `use-workbench-state` 的重连路径上重拉 `usage-summary`。
+    unawaited(_usage.refresh());
+    // 同一次重连也要对一次**时间线**的账：服务端回放窗口只有 500 条，
+    // 超出时它会静默返回空（与「没有事件」同形），见 [_probeReplayGap]。
+    _scheduleReplayGapProbe();
   }
 
   /// 清空时间线，并（若原本有内容）**立刻**把「空时间线」推给页面。
@@ -1153,7 +1133,7 @@ class ChatStreamController {
   /// 抢走对话页的聚焦目标，也不该清掉对话页刚回填好的时间线。
   ///
   /// [ensureConnected] 依赖本标志判断「连接是否已经有人建好了」。
-  bool get isConnected => _frameSub != null;
+  bool get isConnected => _connection.isConnected;
 
   /// 确保 SSE 连接已建立，**不改变**当前聚焦的 group、不清空缓冲。
   ///
@@ -1171,9 +1151,11 @@ class ChatStreamController {
   /// 注：`group_updated` 在 [_onFrame] 里是**先于 group 过滤**推送的（见那里的
   /// 注释），故即便连接是由对话页以聚焦模式建立的，列表页依然能收到所有
   /// group 的变更——本方法不需要强制切到全局模式。
-  Future<void> ensureConnected() async {
-    if (_frameSub != null) return;
-    await start(groupId: null);
+  Future<void> ensureConnected() {
+    if (_disposed || isConnected) return Future.value();
+    if (_groupId == null) return start();
+    if (_outboxDeliveredSub == null) _bindOutbox();
+    return _connection.ensureConnected();
   }
 
   /// 切换聚焦的 group（如用户点了另一个对话）。
@@ -1187,27 +1169,7 @@ class ChatStreamController {
   /// 游标。[_backfill] 返回后按 eventId 归并去重（不再 clear+addAll），
   /// 故这些事件保留在时间线上；游标也已包含它们，服务端回放不会重复。
   /// 若在途期间再次切组，旧回填的结果会被令牌校验整页丢弃。
-  Future<void> switchGroup(String? groupId) async {
-    _groupId = groupId;
-    _oldestLoadedGlobalSeq = null;
-    _resetTimelineTracking();
-    _setFromCache(false);
-    _resetStaleWatch();
-    _usage.focus(groupId);
-    // 分发进度属于**上一个对话**的那次发送：新页面不该显示它。
-    // 同时在飞的 rid 一并作废（它属于旧上下文，晚到的帧不再归因到新页面）。
-    _inFlightRequestIds.clear();
-    _resetDispatchProgress();
-    // 同 [start]：清屏立刻推给页面，别让上一个 group 的内容留到回填返回
-    // （见 [_clearTimelineAndEmit]）。
-    _clearTimelineAndEmit();
-    // 同 [start]：递增令牌作废在途回填（必须在清缓冲后、新回填前）。
-    _backfillToken++;
-    if (groupId != null) {
-      await _backfill(groupId);
-    }
-    _emit();
-  }
+  Future<void> switchGroup(String? groupId) => _focus(groupId, connect: false);
 
   /// 插入一条本地合成的用户消息（乐观回显）。
   ///
@@ -1432,7 +1394,7 @@ class ChatStreamController {
       // 回填失败不阻断实时流——用户仍能看到新消息。
       //
       // 但若本地有缓存，把它填进缓冲，让断网时至少能看到历史（issue #29）。
-      await _fallbackToCache(groupId);
+      await _fallbackToCache(groupId, token);
     }
   }
 
@@ -1443,7 +1405,7 @@ class ChatStreamController {
   /// 已有内容时填入会**覆盖用户刚看到的内容**——与 `GroupListPage` 的回落
   /// 判据同一取向（那里的注释解释了「加载更多失败」的场景）。回填失败发生在
   /// [start] / [switchGroup]（那时缓冲刚被清空），故实际上总会填。
-  Future<void> _fallbackToCache(String groupId) async {
+  Future<void> _fallbackToCache(String groupId, int token) async {
     final cache = _timelineCache;
     if (cache == null || _buffer.isNotEmpty) return;
     final cached = await cache.load(
@@ -1451,7 +1413,13 @@ class ChatStreamController {
       userId: userId,
       limit: maxBufferEvents,
     );
-    if (_disposed || cached.isEmpty) return;
+    // 等缓存期间可能切走又切回同组，或收到实时帧。两种情况都不能再灌入旧快照。
+    if (_disposed ||
+        token != _backfillToken ||
+        _buffer.isNotEmpty ||
+        cached.isEmpty) {
+      return;
+    }
     // 缓存里的就是落库事件，按 globalSeq 升序（实现层保证）。这里再排一次是
     // 防御性的：归约器假定输入正序，而错序**不会报错**，只会渲染顺序颠倒。
     cached.sort((a, b) => (a.globalSeq ?? 0).compareTo(b.globalSeq ?? 0));
@@ -1874,7 +1842,7 @@ class ChatStreamController {
   /// 没有「回放」可言；全局模式（`_groupId == null`）没有时间线，也无从对账。
   void _scheduleReplayGapProbe() {
     if (_disposed || _groupId == null) return;
-    final cursor = _sse.lastEventId;
+    final cursor = _connection.lastEventId;
     if (cursor == null || cursor.isEmpty) return;
     _gapProbeAttempts = 0;
     _gapProbeTimer?.cancel();
@@ -2271,7 +2239,7 @@ class ChatStreamController {
 
     // cursor 只在落库事件上推进（Transient 事件无有效 ID）。
     if (!event.transient && event.eventId.isNotEmpty) {
-      _sse.recordEventId(event.eventId);
+      _connection.recordEventId(event.eventId);
     }
 
     _emit(touchedTurnId: event.turnId);
@@ -2754,7 +2722,7 @@ class ChatStreamController {
   }
 
   /// 重连（用户手动点「重试」时调用）。
-  Future<void> reconnect() => _sse.resume();
+  Future<void> reconnect() => _connection.reconnect();
 
   /// 「回到前台时判定连接已死」的静默阈值。
   ///
@@ -2784,43 +2752,10 @@ class ChatStreamController {
   /// 两套并存必然漂移。
   ///
   /// 返回是否真的发起了重连（供装配层记日志 / 测试断言）。
-  Future<bool> recoverIfStalled({DateTime? now}) async {
-    if (_disposed) return false;
-    // 从未 start（没有连接、也没有 path）：没有可恢复的东西。`resume()` 本身
-    // 也会在 `_path == null` 时早退，这里显式返回 false 避免「假装重连了」。
-    if (!isConnected) return false;
+  Future<bool> recoverIfStalled({DateTime? now}) =>
+      _connection.recoverIfStalled(resumeSilenceThreshold, now: now);
 
-    final stalled = switch (_sse.state) {
-      // 退避机制还活着，交给它——抢话只会打乱退避节奏。
-      SseState.connecting || SseState.reconnecting => false,
-      // failed：重连次数耗尽后永久停手；idle：连接已关。两者只有外部能救。
-      SseState.failed || SseState.idle => true,
-      // connected：可能是挂起后被系统静默回收的僵尸连接，看心跳。
-      SseState.connected => _sse.isSilentFor(resumeSilenceThreshold, now: now),
-    };
-    if (!stalled) return false;
-    await reconnect();
-    return true;
-  }
-
-  /// 释放本控制器自己的资源。
-  ///
-  /// ## 不释放 [SseClient]（重要）
-  ///
-  /// SSE 是 **user 级订阅**：一个进程内只有一条连接，跨所有对话共享
-  /// （见 [switchGroup] 与 `sseClientProvider`）。它的生命周期属于**持有它的
-  /// provider**，不属于任何一次对话页。
-  ///
-  /// 早期实现里这里曾调用共享连接的 dispose，后果是：离开一次对话页就把共享
-  /// 连接永久关闭（`SseClient.dispose` 置 `_closedByUser = true` 并关闭两个
-  /// StreamController），之后所有对话的 `connect()` 虽然仍会发 HTTP 请求，
-  /// 但**所有帧都被静默丢弃**（`_pushFrame`/`_setState` 在关闭后直接 return）
-  /// ——表现为「看起来连上了，其实一条事件都没有」。
-  ///
-  /// 故这里只取消**自己的**订阅（`_frameSub` / `_stateSub`）并关闭**自己的**
-  /// 十个 StreamController（`_items` / `_gateDecisions` / `_activities` /
-  /// `_contextUsage` / `_executionStatus` / `_ttsStatus` / `_staleTurnIds` /
-  /// `_groupUpdates` / `_goalUpdates` / `_error` / `_state`）。
+  /// 只释放当前控制器的订阅和流。共享的用户级 SSE 由 provider 释放。
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -2839,8 +2774,7 @@ class ChatStreamController {
       t.cancel();
     }
     _staleTimers.clear();
-    await _frameSub?.cancel();
-    await _stateSub?.cancel();
+    await _connection.dispose();
     await _outboxDeliveredSub?.cancel();
     await _outboxFailureSub?.cancel();
     await _itemsController.close();
@@ -2858,7 +2792,7 @@ class ChatStreamController {
     await _todoChangesController.close();
     await _noticeSignalsController.close();
     await _errorController.close();
-    await _stateController.close();
+
     await _dispatchProgressController.close();
   }
 
