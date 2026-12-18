@@ -273,6 +273,38 @@ class VoiceDraftEditSession {
     return VoiceEditOutcome.applied;
   }
 
+  /// 应用服务端整合后的问题文本：按当前草稿版本整段替换并保留撤销与提示。
+  ///
+  /// 只做草稿替换与差异计算，不提交；`autoSubmit` 由调用方决定。返回
+  /// [VoiceEditOutcome.noPending] 表示已有在途改写，[VoiceEditOutcome.stale]
+  /// 表示版本已变（草稿不动）。
+  VoiceEditOutcome applyQuestion({
+    required int baseRevision,
+    required VoiceQuestionResolution question,
+  }) {
+    if (_pending != null) return VoiceEditOutcome.noPending;
+    final before = voice.text;
+    if (baseRevision != voice.revision) return VoiceEditOutcome.stale;
+    final operationId = 'q${++_seq}';
+    voice.applyReplacement(
+      utteranceId: operationId,
+      before: before,
+      after: question.text,
+    );
+    if (voice.text != question.text) return VoiceEditOutcome.stale;
+    final changed = question.text != before;
+    _lastOperationId = changed ? operationId : null;
+    _lastChanges = resolveVoiceDraftChanges(
+      before: before,
+      after: question.text,
+      reported: question.changes,
+    );
+    _lastWarnings = question.warnings;
+    _failed = null;
+    _invalidatedReason = null;
+    return VoiceEditOutcome.applied;
+  }
+
   /// 记录一次改写失败：草稿不动，修改要求保留可重试。
   void fail(String category) {
     final pending = _pending;

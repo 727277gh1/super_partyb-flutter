@@ -102,8 +102,14 @@ P2a 页面可见动作快照：请求可带可选 `ui`（仅 `resolve_action: tr
   `text` 是结合草稿与 `text_issues` 整合后的正确问题，`auto_submit=true` 表示改动不大、
   客户端可直接提交对话并回显（无需二次请求发送），`false` 表示回显为草稿并提示。
   服务端仍不建 turn、不 enqueue、不发送。
-- 客户端同步（待做）：`VoiceDecisionAction` 需新增 `question` 分支与 `question` 模型，
-  并可选解析 `text_issues`/`ui_judgment`；未发送 `allow_question` 时不会收到 `question`。
+- 客户端同步（已实现）：`VoiceDecisionAction` 已新增 `question`；`spb_models`/`spb_api`
+  解析并校验 `text_issues`/`ui_judgment`/`question`，`allow_question` 只能与 `resolve_action`
+  同时开启，`ui_judgment.matched=true` 时动作必须仍在请求 `ui.actions` 快照内，未开启
+  `allow_question` 却收到 `question` 按 502 `invalid_output` 处理。免手助手页随请求发送
+  `allow_question: true`（普通听写/悬浮窗不发送）；收到 `question` 时领域层按 `question.text`
+  整段替换草稿并保留撤销与 changes/warnings，页面同步回显；`auto_submit=true` 直接走既有
+  提交事务并回显（不要求再说发送口令），`auto_submit=false` 保留草稿并提示警告。旧客户端
+  不传 `allow_question` 时不会收到 `question`，其余字段可忽略。
 
 错误体固定为 `{"code": "..."}`：400 `invalid_request`、401 `not_authenticated`、
 403 `forbidden`、413 `too_large`、429 `rate_limited`/`busy`（send 档限流 +

@@ -46,6 +46,13 @@ final class VoiceUiClarificationRequested extends VoiceDecisionResult {
   final VoiceUiClarificationPayload payload;
 }
 
+/// 服务端把口述整合成的问题；草稿已替换为 `question.text`，页面按
+/// `autoSubmit` 决定直接提交或回显为草稿。
+final class VoiceQuestionRequested extends VoiceDecisionResult {
+  const VoiceQuestionRequested(this.question);
+  final VoiceQuestionResolution question;
+}
+
 enum VoiceDecisionEffect {
   appended,
   edited,
@@ -181,6 +188,7 @@ class VoiceDecisionFlow {
       draftText: _voice.text,
       latestText: staged.text,
       resolveAction: handsFree,
+      allowQuestion: handsFree,
       ui: ui,
       allowedIntents: [
         for (final intent in VoiceIntent.values)
@@ -273,6 +281,30 @@ class VoiceDecisionFlow {
       }
       _voice.releaseStaged();
       return VoiceUiActionRequested(payload);
+    }
+    if (action == VoiceDecisionAction.question) {
+      if (!request.resolveAction || !request.allowQuestion) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      final question = response.question;
+      if (question == null) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      final outcome = edits.applyQuestion(
+        baseRevision: request.baseRevision,
+        question: question,
+      );
+      _voice.releaseStaged();
+      clearReentry();
+      if (outcome != VoiceEditOutcome.applied) {
+        return VoiceDecisionApplied(
+          VoiceDecisionEffect.stale,
+          detail: outcome == VoiceEditOutcome.stale
+              ? '整合结果已过期，草稿未变；可重新说一次'
+              : '有未完成的改写，草稿未变；可重新说一次',
+        );
+      }
+      return VoiceQuestionRequested(question);
     }
     if (action == VoiceDecisionAction.clarify &&
         response.uiClarification != null) {

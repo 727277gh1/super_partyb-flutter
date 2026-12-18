@@ -176,6 +176,24 @@ class VoiceDecisionApi {
           throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
         }
       }
+      if (response.action == VoiceDecisionAction.question) {
+        if (!request.resolveAction ||
+            !request.allowQuestion ||
+            response.question == null) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+      } else if (response.question != null) {
+        throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+      }
+      final judgment = response.uiJudgment;
+      if (judgment != null && judgment.matched) {
+        final ui = request.ui;
+        if (ui == null ||
+            judgment.action == null ||
+            !ui.actions.contains(judgment.action)) {
+          throw const VoiceApiException(VoiceErrorCategory.invalidOutput);
+        }
+      }
       return response;
     } on VoiceApiException {
       rethrow;

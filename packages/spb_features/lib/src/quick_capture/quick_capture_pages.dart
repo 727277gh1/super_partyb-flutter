@@ -2264,6 +2264,32 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       }
       return;
     }
+    if (result is VoiceQuestionRequested) {
+      final question = result.question;
+      _logHandsFree('问题整合', {
+        'auto_submit': question.autoSubmit,
+        'changes': question.changes.length,
+        'warnings': question.warnings.length,
+      });
+      _syncDraftFromSession();
+      if (question.autoSubmit) {
+        setState(() => _hint = null);
+        await _claimAndSubmit(automatic: true);
+        return;
+      }
+      final warnings = question.warnings;
+      final showWarnings =
+          _editSession.lastChanges.isEmpty && warnings.isNotEmpty;
+      setState(() {
+        _hint = Hint(
+          showWarnings
+              ? '已整合为问题并填入草稿：${warnings.join('；')}'
+              : '已整合为问题并填入草稿，请确认后发送',
+          showWarnings ? HintKind.warn : HintKind.info,
+        );
+      });
+      return;
+    }
     if (result is VoiceDecisionFailed) {
       final category = result.category;
       _logHandsFree('决策失败', {'category': category?.name ?? 'unknown'});

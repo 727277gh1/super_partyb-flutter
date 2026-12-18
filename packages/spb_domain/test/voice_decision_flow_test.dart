@@ -13,6 +13,7 @@ VoiceDecisionResponse _response(
   VoiceDraftEditResponse? edit,
   VoiceUiActionPayload? uiAction,
   VoiceUiClarificationPayload? uiClarification,
+  VoiceQuestionResolution? question,
   bool ambiguous = false,
 }) => VoiceDecisionResponse(
   sessionId: request.sessionId,
@@ -27,6 +28,7 @@ VoiceDecisionResponse _response(
   edit: edit,
   uiAction: uiAction,
   uiClarification: uiClarification,
+  question: question,
   margin: 1,
   concentration: 1,
   negatedOrConditional: VoiceEvidence.no,
@@ -550,5 +552,96 @@ void main() {
       flow.skip();
     }
     expect(voice.text, '原稿');
+  });
+
+  test('免手页 question 替换草稿并保留变更与撤销，请求开启 allow_question', () async {
+    voice.setText('明天下午三点开会');
+    VoiceDecisionRequest? seen;
+    final question = VoiceQuestionResolution(
+      text: '明天下午三点开会吗？',
+      changes: const [VoiceDraftChange(from: '开会', to: '开会吗？')],
+      warnings: const ['已补全问号'],
+      autoSubmit: true,
+      modelVersion: 'llm',
+      policyVersion: 'policy',
+    );
+    await decide(
+      '三点开会吗',
+      handsFree: true,
+      request: (req, _) async {
+        seen = req;
+        return _response(
+          req,
+          action: VoiceDecisionAction.question,
+          question: question,
+        );
+      },
+    );
+    expect(seen?.resolveAction, isTrue);
+    expect(seen?.allowQuestion, isTrue);
+    expect(voice.staged, isNull);
+    expect(voice.text, '明天下午三点开会吗？');
+    expect(voice.revision, greaterThan(1));
+    expect(results.single, isA<VoiceQuestionRequested>());
+    final requested = results.single as VoiceQuestionRequested;
+    expect(requested.question.autoSubmit, isTrue);
+    expect(edits.lastChanges.single.to, '开会吗？');
+    expect(edits.lastWarnings, ['已补全问号']);
+    expect(flow.hasUnresolved, isFalse);
+    expect(edits.undoLastEdit(), isTrue);
+    expect(voice.text, '明天下午三点开会');
+  });
+
+  test('普通听写拒绝 question 动作，已有在途改写时不改草稿', () async {
+    await decide(
+      '三点开会吗',
+      request: (req, _) async => _response(
+        req,
+        action: VoiceDecisionAction.question,
+        question: VoiceQuestionResolution(
+          text: '明天下午三点开会吗？',
+          changes: const [],
+          warnings: const [],
+          autoSubmit: false,
+          modelVersion: 'llm',
+          policyVersion: 'policy',
+        ),
+      ),
+    );
+    expect(
+      (results.single as VoiceDecisionFailed).category,
+      VoiceErrorCategory.invalidOutput,
+    );
+    expect(voice.text, isEmpty);
+    flow.skip();
+
+    voice.setText('原稿');
+    expect(
+      edits.begin(sessionId: 'session', utteranceId: 'u0', instruction: '改一下'),
+      isNotNull,
+    );
+    results.clear();
+    await decide(
+      '原稿有问题吗',
+      handsFree: true,
+      request: (req, _) async => _response(
+        req,
+        action: VoiceDecisionAction.question,
+        question: VoiceQuestionResolution(
+          text: '原稿有问题吗？',
+          changes: const [],
+          warnings: const [],
+          autoSubmit: false,
+          modelVersion: 'llm',
+          policyVersion: 'policy',
+        ),
+      ),
+    );
+    expect(voice.text, '原稿');
+    expect(results.single, isA<VoiceDecisionApplied>());
+    expect(
+      (results.single as VoiceDecisionApplied).effect,
+      VoiceDecisionEffect.stale,
+    );
   });
 }

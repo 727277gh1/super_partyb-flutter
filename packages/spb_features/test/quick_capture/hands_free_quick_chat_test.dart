@@ -209,10 +209,15 @@ class _FakeDecide {
   VoiceIntent intent = VoiceIntent.append;
   VoiceEvidence negated = VoiceEvidence.no;
   bool clarify = false;
+  VoiceQuestionResolution? question;
+  List<VoiceTextIssue> textIssues = const [];
+  VoiceUiJudgment? uiJudgment;
+  final requests = <VoiceDecisionRequest>[];
   int calls = 0;
 
   Future<VoiceDecisionResponse> call(VoiceDecisionRequest request) async {
     calls++;
+    requests.add(request);
     final others = VoiceIntent.values.where((i) => i != intent);
     final scores = <VoiceIntent, double>{
       for (final i in others) i: 0.2 / others.length,
@@ -227,6 +232,9 @@ class _FakeDecide {
       utteranceId: request.utteranceId,
       baseRevision: request.baseRevision,
       action: action,
+      question: question,
+      textIssues: textIssues,
+      uiJudgment: uiJudgment,
       decisionId: 'vd-hands-free',
       candidates: candidates,
       margin: 0.8 - (0.2 / others.length),
@@ -2421,6 +2429,75 @@ void main() {
     await speak(tester, '为什么发送失败？');
     expect(draftText(tester), '草稿\n为什么发送失败？');
     expect(submit.calls, isEmpty);
+  });
+
+  testWidgets('免手页 question 小改动自动提交并回显，不要求发送口令', (tester) async {
+    createVoice();
+    decide
+      ..action = VoiceDecisionAction.question
+      ..question = VoiceQuestionResolution(
+        text: '明天下午三点开会吗？',
+        changes: const [VoiceDraftChange(from: '开会', to: '开会吗？')],
+        warnings: const [],
+        autoSubmit: true,
+        modelVersion: 'llm-test',
+        policyVersion: 'voice-policy-v0',
+      );
+    await tester.pumpWidget(
+      build(initialText: '明天下午三点开会', store: SubmissionAttemptStore()),
+    );
+    await pumpFrames(tester);
+    await speak(tester, '三点开会吗');
+    expect(decide.calls, 1);
+    expect(decide.requests.single.resolveAction, isTrue);
+    expect(decide.requests.single.allowQuestion, isTrue);
+    expect(submit.calls, ['明天下午三点开会吗？']);
+    expect(draftText(tester), isEmpty, reason: '自动提交成功后清空草稿');
+  });
+
+  testWidgets('免手页 question 大改动回显为草稿并展示提示，不自动提交', (tester) async {
+    createVoice();
+    decide
+      ..action = VoiceDecisionAction.question
+      ..question = VoiceQuestionResolution(
+        text: '请问明天下午三点开会吗？',
+        changes: const [VoiceDraftChange(from: '明天下午三点开会', to: '请问明天下午三点开会吗？')],
+        warnings: const ['已补全问句'],
+        autoSubmit: false,
+        modelVersion: 'llm-test',
+        policyVersion: 'voice-policy-v0',
+      );
+    await tester.pumpWidget(
+      build(initialText: '明天下午三点开会', store: SubmissionAttemptStore()),
+    );
+    await pumpFrames(tester);
+    await speak(tester, '三点开会');
+    expect(decide.calls, 1);
+    expect(submit.calls, isEmpty);
+    expect(draftText(tester), '请问明天下午三点开会吗？');
+    expect(find.text('已整合为问题并填入草稿，请确认后发送'), findsOneWidget);
+    expect(find.text('提示：已补全问句'), findsOneWidget);
+    expect(find.text('改写差异：明天下午三点开会 → 请问明天下午三点开会吗？'), findsOneWidget);
+  });
+
+  testWidgets('免手页 question 无变更时把警告显示在提示里', (tester) async {
+    createVoice();
+    decide
+      ..action = VoiceDecisionAction.question
+      ..question = VoiceQuestionResolution(
+        text: '明天下午三点开会',
+        changes: const [],
+        warnings: const ['没有可补充的上下文'],
+        autoSubmit: false,
+        modelVersion: 'llm-test',
+        policyVersion: 'voice-policy-v0',
+      );
+    await tester.pumpWidget(build(initialText: '明天下午三点开会'));
+    await pumpFrames(tester);
+    await speak(tester, '三点开会');
+    expect(submit.calls, isEmpty);
+    expect(draftText(tester), '明天下午三点开会');
+    expect(find.text('已整合为问题并填入草稿：没有可补充的上下文'), findsOneWidget);
   });
 
   testWidgets('回看历史先停止当前音频，明确重播播放所选条目', (tester) async {

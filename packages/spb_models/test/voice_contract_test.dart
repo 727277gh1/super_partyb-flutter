@@ -421,6 +421,166 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('决策请求可开启 allow_question，且必须与 resolve_action 同时使用', () {
+    const request = VoiceDecisionRequest(
+      sessionId: 's1',
+      utteranceId: 'u1',
+      baseRevision: 1,
+      draftText: '明天下午三点开会',
+      latestText: '三点开会吗',
+      allowedIntents: [VoiceIntent.append, VoiceIntent.edit],
+      resolveAction: true,
+      allowQuestion: true,
+    );
+    final json = request.toJson();
+    expect(json['resolve_action'], isTrue);
+    expect(json['allow_question'], isTrue);
+
+    const disabled = VoiceDecisionRequest(
+      sessionId: 's1',
+      utteranceId: 'u1',
+      baseRevision: 1,
+      draftText: '草稿',
+      latestText: '三点开会吗',
+      allowedIntents: [VoiceIntent.append],
+    );
+    expect(disabled.toJson().containsKey('resolve_action'), isFalse);
+    expect(disabled.toJson().containsKey('allow_question'), isFalse);
+
+    expect(
+      () => VoiceDecisionRequest(
+        sessionId: 's1',
+        utteranceId: 'u1',
+        baseRevision: 1,
+        draftText: '草稿',
+        latestText: '三点开会吗',
+        allowedIntents: const [VoiceIntent.append],
+        allowQuestion: true,
+      ),
+      throwsA(isA<AssertionError>()),
+      reason: 'allow_question 不能脱离 resolve_action 单独开启',
+    );
+  });
+
+  test('响应解析阶段 1 文本问题与阶段 2 分组判断', () {
+    final raw = _decisionJson(fixture)
+      ..['text_issues'] = [
+        {'code': 'repetition', 'detail': '重复 2-gram'},
+        {'code': 'fragment'},
+      ]
+      ..['ui_judgment'] = {
+        'matched': true,
+        'domain': 'reply',
+        'action': 'reply.replay',
+        'domain_score': 0.91,
+        'action_score': 0.88,
+        'margin': 0.42,
+      };
+    final response = VoiceDecisionResponse.fromJson(raw);
+    expect(response.textIssues.map((e) => e.code), ['repetition', 'fragment']);
+    expect(response.textIssues.first.detail, '重复 2-gram');
+    expect(response.textIssues.last.detail, '');
+    expect(response.uiJudgment?.matched, isTrue);
+    expect(response.uiJudgment?.domain, 'reply');
+    expect(response.uiJudgment?.action, 'reply.replay');
+    expect(response.uiJudgment?.domainScore, closeTo(0.91, 1e-9));
+    expect(response.uiJudgment?.margin, closeTo(0.42, 1e-9));
+
+    final unmatched = _decisionJson(fixture)
+      ..['ui_judgment'] = {
+        'matched': false,
+        'domain_score': 0.0,
+        'action_score': 0.0,
+        'margin': 0.0,
+      };
+    final none = VoiceDecisionResponse.fromJson(unmatched);
+    expect(none.uiJudgment?.matched, isFalse);
+    expect(none.uiJudgment?.domain, isNull);
+    expect(none.uiJudgment?.action, isNull);
+
+    final missingAction = _decisionJson(fixture)
+      ..['ui_judgment'] = {
+        'matched': true,
+        'domain': 'reply',
+        'domain_score': 0.9,
+        'action_score': 0.9,
+        'margin': 0.4,
+      };
+    expect(
+      () => VoiceDecisionResponse.fromJson(missingAction),
+      throwsFormatException,
+    );
+
+    final badScore = _decisionJson(fixture)
+      ..['ui_judgment'] = {
+        'matched': false,
+        'domain_score': 1.2,
+        'action_score': 0.0,
+        'margin': 0.0,
+      };
+    expect(
+      () => VoiceDecisionResponse.fromJson(badScore),
+      throwsFormatException,
+    );
+  });
+
+  test('question 动作仅在带 question 时允许，并校验限额与自动提交标记', () {
+    final raw = _decisionJson(fixture)
+      ..['action'] = 'question'
+      ..['question'] = {
+        'text': '明天下午三点开会吗？',
+        'changes': [
+          {'from': '开会', 'to': '开会吗？'},
+        ],
+        'warnings': ['已补全问号'],
+        'auto_submit': true,
+        'model_version': 'mock-llm',
+        'policy_version': 'voice-question-v0',
+      };
+    final response = VoiceDecisionResponse.fromJson(raw);
+    expect(response.action, VoiceDecisionAction.question);
+    expect(response.question?.text, '明天下午三点开会吗？');
+    expect(response.question?.changes.single.to, '开会吗？');
+    expect(response.question?.warnings, ['已补全问号']);
+    expect(response.question?.autoSubmit, isTrue);
+    expect(response.question?.modelVersion, 'mock-llm');
+    expect(response.question?.policyVersion, 'voice-question-v0');
+
+    final wrongAction = _decisionJson(fixture)
+      ..['action'] = 'append'
+      ..['question'] = raw['question'];
+    expect(
+      () => VoiceDecisionResponse.fromJson(wrongAction),
+      throwsFormatException,
+      reason: '非 question 动作不得携带 question',
+    );
+
+    final missingQuestion = _decisionJson(fixture)..['action'] = 'question';
+    expect(
+      () => VoiceDecisionResponse.fromJson(missingQuestion),
+      throwsFormatException,
+      reason: 'question 动作必须带负载',
+    );
+
+    final payload = raw['question'] as Map<String, dynamic>;
+    for (final broken in [
+      {...payload, 'text': '  '},
+      {...payload, 'auto_submit': 'yes'},
+      {...payload, 'changes': 'nope'},
+      {...payload, 'warnings': List.filled(21, 'a')},
+      {...payload, 'model_version': ''},
+    ]) {
+      final candidate = _decisionJson(fixture)
+        ..['action'] = 'question'
+        ..['question'] = broken;
+      expect(
+        () => VoiceDecisionResponse.fromJson(candidate),
+        throwsFormatException,
+        reason: '$broken',
+      );
+    }
+  });
 }
 
 Map<String, dynamic> _decisionJson(Map<String, dynamic> fixture) =>

@@ -17,7 +17,8 @@ library;
 /// 语音意图闭集（服务端候选契约的镜像，顺序固定为分布校验顺序）。
 enum VoiceIntent { append, edit, send, rerecord, cancel, undo, unknown }
 
-/// 服务端两阶段决策的最终动作。clarify 交给客户端的重说流程。
+/// 服务端决策的最终动作。clarify 交给客户端的重说流程；question 是 LLM
+/// 兜底把口述整合成的问题（需请求开启 `allow_question`）。
 enum VoiceDecisionAction {
   append,
   edit,
@@ -27,6 +28,7 @@ enum VoiceDecisionAction {
   undo,
   clarify,
   uiAction,
+  question,
 }
 
 /// 辅助证据三值。`unknown` 与 `no` 不等价。
@@ -248,6 +250,150 @@ class VoiceUiClarificationPayload {
   }
 }
 
+/// 阶段 1 程序规则发现的文本问题（只报问题，不判断意图、不改写）。
+class VoiceTextIssue {
+  const VoiceTextIssue({required this.code, this.detail = ''});
+
+  /// 闭集：`empty` / `fragment` / `repetition` / `abnormal_chars`。
+  final String code;
+
+  /// 面向展示的说明，不含转写原文。
+  final String detail;
+
+  factory VoiceTextIssue.fromJson(Map<String, dynamic> json) {
+    final code = _requiredString(json, 'code');
+    if (code.runes.length > maxVoiceTextIssueCodeScalars) {
+      throw const FormatException('text_issues.code 超过上限');
+    }
+    final detail = _optionalString(json, 'detail') ?? '';
+    if (detail.runes.length > maxVoiceTextIssueDetailScalars) {
+      throw const FormatException('text_issues.detail 超过上限');
+    }
+    return VoiceTextIssue(code: code, detail: detail);
+  }
+}
+
+/// 阶段 2 Jev 对当前页面可见操作的分组 Choice 判断结果（只判断、不执行）。
+class VoiceUiJudgment {
+  const VoiceUiJudgment({
+    required this.matched,
+    required this.domainScore,
+    required this.actionScore,
+    required this.margin,
+    this.domain,
+    this.action,
+  });
+
+  final bool matched;
+  final String? domain;
+  final String? action;
+  final double domainScore;
+  final double actionScore;
+  final double margin;
+
+  factory VoiceUiJudgment.fromJson(Map<String, dynamic> json) {
+    final matched = json['matched'];
+    if (matched is! bool) {
+      throw FormatException('ui_judgment.matched 应为布尔：${matched.runtimeType}');
+    }
+    final domain = _optionalString(json, 'domain');
+    final action = _optionalString(json, 'action');
+    if (matched && (domain == null || action == null)) {
+      throw const FormatException(
+        'ui_judgment.matched=true 时必须提供 domain 与 action',
+      );
+    }
+    return VoiceUiJudgment(
+      matched: matched,
+      domain: domain,
+      action: action,
+      domainScore: _requiredUnit(json, 'domain_score'),
+      actionScore: _requiredUnit(json, 'action_score'),
+      margin: _requiredUnit(json, 'margin'),
+    );
+  }
+}
+
+/// 阶段 3 LLM 兜底把口述整合成的问题结果。
+///
+/// 服务端不建 turn、不发送：`autoSubmit=true` 表示改动不大，由客户端直接
+/// 提交对话并回显；`false` 表示回显为草稿并提示。限额与草稿改写一致。
+class VoiceQuestionResolution {
+  VoiceQuestionResolution({
+    required this.text,
+    required this.changes,
+    required this.warnings,
+    required this.autoSubmit,
+    required this.modelVersion,
+    required this.policyVersion,
+  }) {
+    if (text.trim().isEmpty) {
+      throw const FormatException('question.text 不能为空');
+    }
+    if (text.runes.length > maxVoiceDraftScalars) {
+      throw const FormatException(
+        'question.text 超过 $maxVoiceDraftScalars 个 scalar',
+      );
+    }
+    if (changes.length > 100) {
+      throw FormatException('question.changes 超过 100 项：${changes.length}');
+    }
+    for (final change in changes) {
+      if (change.from.runes.length > maxVoiceDraftScalars ||
+          change.to.runes.length > maxVoiceDraftScalars) {
+        throw const FormatException('question.changes 单项文本超过草稿上限');
+      }
+    }
+    if (warnings.length > 20) {
+      throw FormatException('question.warnings 超过 20 项：${warnings.length}');
+    }
+    for (final warning in warnings) {
+      if (warning.runes.length > 256) {
+        throw const FormatException('question.warnings 单项超过 256 个 scalar');
+      }
+    }
+    _requireNonEmpty('question.model_version', modelVersion);
+    _requireNonEmpty('question.policy_version', policyVersion);
+  }
+
+  factory VoiceQuestionResolution.fromJson(Map<String, dynamic> json) {
+    final autoSubmit = json['auto_submit'];
+    if (autoSubmit is! bool) {
+      throw FormatException(
+        'question.auto_submit 应为布尔：${autoSubmit.runtimeType}',
+      );
+    }
+    final changes = _objects(json, 'changes')
+        .map(
+          (raw) => VoiceDraftChange(
+            from: _stringValue(raw, 'from'),
+            to: _stringValue(raw, 'to'),
+          ),
+        )
+        .toList(growable: false);
+    return VoiceQuestionResolution(
+      text: _requiredString(json, 'text'),
+      changes: changes,
+      warnings: _strings(json, 'warnings'),
+      autoSubmit: autoSubmit,
+      modelVersion: _requiredString(json, 'model_version'),
+      policyVersion: _requiredString(json, 'policy_version'),
+    );
+  }
+
+  final String text;
+  final List<VoiceDraftChange> changes;
+  final List<String> warnings;
+  final bool autoSubmit;
+  final String modelVersion;
+  final String policyVersion;
+}
+
+/// 阶段 1/2 响应辅助字段上限（与服务端闭集检查一致，留有余量）。
+const int maxVoiceTextIssues = 16;
+const int maxVoiceTextIssueCodeScalars = 64;
+const int maxVoiceTextIssueDetailScalars = 256;
+
 /// 决策请求。`allowedIntents` 只限定可执行动作，不裁剪响应分布。
 class VoiceDecisionRequest {
   const VoiceDecisionRequest({
@@ -259,8 +405,12 @@ class VoiceDecisionRequest {
     required this.allowedIntents,
     this.clarification,
     this.resolveAction = false,
+    this.allowQuestion = false,
     this.ui,
-  });
+  }) : assert(
+         !allowQuestion || resolveAction,
+         'allow_question 仅能与 resolve_action 同时开启',
+       );
 
   final String sessionId;
   final String utteranceId;
@@ -270,6 +420,11 @@ class VoiceDecisionRequest {
   final List<VoiceIntent> allowedIntents;
   final VoiceClarificationTarget? clarification;
   final bool resolveAction;
+
+  /// 是否允许 LLM 兜底返回 `action=question`（把口述整合成问题）。
+  ///
+  /// 仅 [resolveAction] 为 true 时可用；未开启时服务端不会返回 question。
+  final bool allowQuestion;
 
   /// 当前页面可见动作与实体快照；仅 `resolveAction` 为 true 时使用。
   final VoiceUiContext? ui;
@@ -281,6 +436,7 @@ class VoiceDecisionRequest {
     'draft_text': draftText,
     'latest_text': latestText,
     if (resolveAction) 'resolve_action': true,
+    if (allowQuestion) 'allow_question': true,
     if (ui != null) 'ui': ui!.toJson(),
     'allowed_intents': [
       for (final intent in allowedIntents) voiceIntentWireName(intent),
@@ -320,6 +476,9 @@ class VoiceDecisionResponse {
     this.edit,
     this.uiAction,
     this.uiClarification,
+    this.textIssues = const [],
+    this.uiJudgment,
+    this.question,
   }) {
     _requireNonEmpty('session_id', sessionId);
     _requireNonEmpty('utterance_id', utteranceId);
@@ -389,6 +548,16 @@ class VoiceDecisionResponse {
         throw const FormatException('ui_action 与 ui_clarification 不能共存');
       }
     }
+    if (question != null) {
+      if (action != VoiceDecisionAction.question) {
+        throw const FormatException('question 仅在 action=question 时允许');
+      }
+      if (edit != null || uiAction != null || uiClarification != null) {
+        throw const FormatException('question 不能与其他动作负载共存');
+      }
+    } else if (action == VoiceDecisionAction.question) {
+      throw const FormatException('action=question 缺少 question');
+    }
   }
 
   factory VoiceDecisionResponse.fromJson(Map<String, dynamic> json) {
@@ -438,11 +607,46 @@ class VoiceDecisionResponse {
         rawUiClarification,
       );
     }
+    final textIssues = <VoiceTextIssue>[];
+    final rawIssues = json['text_issues'];
+    if (rawIssues != null) {
+      if (rawIssues is! List) {
+        throw FormatException('text_issues 应为数组：${rawIssues.runtimeType}');
+      }
+      if (rawIssues.length > maxVoiceTextIssues) {
+        throw FormatException('text_issues 超过上限：${rawIssues.length}');
+      }
+      for (final item in rawIssues) {
+        if (item is! Map<String, dynamic>) {
+          throw const FormatException('text_issues 元素应为对象');
+        }
+        textIssues.add(VoiceTextIssue.fromJson(item));
+      }
+    }
+    VoiceUiJudgment? uiJudgment;
+    final rawUiJudgment = json['ui_judgment'];
+    if (rawUiJudgment != null) {
+      if (rawUiJudgment is! Map<String, dynamic>) {
+        throw const FormatException('ui_judgment 应为对象');
+      }
+      uiJudgment = VoiceUiJudgment.fromJson(rawUiJudgment);
+    }
+    VoiceQuestionResolution? question;
+    final rawQuestion = json['question'];
+    if (rawQuestion != null) {
+      if (rawQuestion is! Map<String, dynamic>) {
+        throw const FormatException('question 应为对象');
+      }
+      question = VoiceQuestionResolution.fromJson(rawQuestion);
+    }
     return VoiceDecisionResponse(
       action: action,
       edit: edit,
       uiAction: uiAction,
       uiClarification: uiClarification,
+      textIssues: textIssues,
+      uiJudgment: uiJudgment,
+      question: question,
       sessionId: _requiredString(json, 'session_id'),
       utteranceId: _requiredString(json, 'utterance_id'),
       baseRevision: _requiredVersion(json, 'base_revision'),
@@ -485,6 +689,15 @@ class VoiceDecisionResponse {
 
   /// 页面动作的多候选澄清；仅 `action=clarify` 时可能存在。
   final VoiceUiClarificationPayload? uiClarification;
+
+  /// 阶段 1 程序规则发现的文本问题；文本正常时为空。
+  final List<VoiceTextIssue> textIssues;
+
+  /// 阶段 2 Jev 对页面可见操作的分组判断（只判断、不执行）。
+  final VoiceUiJudgment? uiJudgment;
+
+  /// 阶段 3 LLM 兜底整合出的问题；仅 `action=question` 时存在。
+  final VoiceQuestionResolution? question;
 
   /// 最高分意图。并列时按闭集顺序取前者，调用方仍须检查 [margin] 与澄清。
   VoiceIntent get topIntent {
@@ -689,6 +902,23 @@ double _requiredDouble(Map<String, dynamic> json, String key) {
     throw FormatException('$key 应为有限数值：${value.runtimeType}');
   }
   return value.toDouble();
+}
+
+double _requiredUnit(Map<String, dynamic> json, String key) {
+  final value = _requiredDouble(json, key);
+  if (value < 0 || value > 1) {
+    throw FormatException('$key 应在 [0,1]：$value');
+  }
+  return value;
+}
+
+String? _optionalString(Map<String, dynamic> json, String key) {
+  final value = json[key];
+  if (value == null) return null;
+  if (value is! String || value.isEmpty) {
+    throw FormatException('$key 应为非空字符串：${value.runtimeType}');
+  }
+  return value;
 }
 
 List<Map<String, dynamic>> _objects(Map<String, dynamic> json, String key) {

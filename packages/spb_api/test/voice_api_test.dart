@@ -231,6 +231,108 @@ void main() {
     }
   });
 
+  test('question 响应要求请求开启 allow_question，且 ui_judgment 需匹配快照', () async {
+    const questionRequest = VoiceDecisionRequest(
+      sessionId: 'session-1',
+      utteranceId: 'u2',
+      baseRevision: 3,
+      draftText: '明天下午三点开会。',
+      latestText: '三点开会吗',
+      allowedIntents: [VoiceIntent.append, VoiceIntent.edit],
+      resolveAction: true,
+      allowQuestion: true,
+      ui: VoiceUiContext(revision: 'ui_1', actions: ['reply.replay']),
+    );
+    final body = {
+      ..._responseJson(),
+      'action': 'question',
+      'text_issues': [
+        {'code': 'fragment', 'detail': '没有可识别的文字或数字'},
+      ],
+      'ui_judgment': {
+        'matched': true,
+        'domain': 'reply',
+        'action': 'reply.replay',
+        'domain_score': 0.9,
+        'action_score': 0.85,
+        'margin': 0.5,
+      },
+      'question': {
+        'text': '明天下午三点开会吗？',
+        'changes': [
+          {'from': '开会。', 'to': '开会吗？'},
+        ],
+        'warnings': <String>[],
+        'auto_submit': true,
+        'model_version': 'llm-1',
+        'policy_version': 'voice-policy-v0',
+      },
+    };
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, body),
+      data: questionRequest.toJson(),
+    );
+    final result = await api.decide(questionRequest);
+    expect(result.action, VoiceDecisionAction.question);
+    expect(result.question?.text, '明天下午三点开会吗？');
+    expect(result.question?.autoSubmit, isTrue);
+    expect(result.textIssues.single.code, 'fragment');
+    expect(result.uiJudgment?.action, 'reply.replay');
+
+    const noQuestionFlag = VoiceDecisionRequest(
+      sessionId: 'session-1',
+      utteranceId: 'u2',
+      baseRevision: 3,
+      draftText: '明天下午三点开会。',
+      latestText: '三点开会吗',
+      allowedIntents: [VoiceIntent.append, VoiceIntent.edit],
+      resolveAction: true,
+    );
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, body),
+      data: noQuestionFlag.toJson(),
+    );
+    await expectLater(
+      api.decide(noQuestionFlag),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+
+    final staleJudgment = {
+      ...body,
+      'ui_judgment': {
+        'matched': true,
+        'domain': 'history',
+        'action': 'history.select',
+        'domain_score': 0.9,
+        'action_score': 0.85,
+        'margin': 0.5,
+      },
+    };
+    adapter.onPost(
+      '/api/voice/decisions',
+      (server) => server.reply(200, staleJudgment),
+      data: questionRequest.toJson(),
+    );
+    await expectLater(
+      api.decide(questionRequest),
+      throwsA(
+        isA<VoiceApiException>().having(
+          (e) => e.category,
+          'category',
+          VoiceErrorCategory.invalidOutput,
+        ),
+      ),
+    );
+  });
+
   test('澄清请求携带候选关联字段', () async {
     const request = VoiceDecisionRequest(
       sessionId: 'session-1',
