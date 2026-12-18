@@ -88,6 +88,23 @@ P2a 页面可见动作快照：请求可带可选 `ui`（仅 `resolve_action: tr
 `requires_clarification`、`model_version`、`policy_version`。`send` 只是候选，
 没有 `send_allowed`；未知辅助枚举映射 `unknown` 并强制澄清。
 
+三阶段语音判定（服务端已实现，真源见 `super_partyb/apps/go-api/internal/voice/`）：
+
+- 阶段 1 程序规则：响应新增可选 `text_issues[]`（闭集 `empty/fragment/repetition/abnormal_chars`），
+  只描述确定性检查结果，不含原文。
+- 阶段 2 Jev 分组 Choice：带 `ui` 时服务端把 `ui.actions` 按分组生成 `ui_domain` +
+  `ui_action.<group>` Choice，与原有问题在同一次 Ask 并行评估；响应新增可选 `ui_judgment`
+  （`matched/domain/action/domain_score/action_score/margin`）。命中无需目标且无风险证据的
+  动作时直接返回 `ui_action`（不再调 LLM）；需要目标的动作仍交给 LLM 解析实体。
+- 阶段 3 LLM 兜底：请求新增可选 `allow_question: true`（必须同时 `resolve_action: true`，
+  旧客户端不传时行为不变）。开启后 LLM 可返回 `action=question`，响应带
+  `question: {text,changes,warnings,auto_submit,model_version,policy_version}`；
+  `text` 是结合草稿与 `text_issues` 整合后的正确问题，`auto_submit=true` 表示改动不大、
+  客户端可直接提交对话并回显（无需二次请求发送），`false` 表示回显为草稿并提示。
+  服务端仍不建 turn、不 enqueue、不发送。
+- 客户端同步（待做）：`VoiceDecisionAction` 需新增 `question` 分支与 `question` 模型，
+  并可选解析 `text_issues`/`ui_judgment`；未发送 `allow_question` 时不会收到 `question`。
+
 错误体固定为 `{"code": "..."}`：400 `invalid_request`、401 `not_authenticated`、
 403 `forbidden`、413 `too_large`、429 `rate_limited`/`busy`（send 档限流 +
 每用户 1 个在途）、503 `not_configured`（Jev 未配置或 `TYPESAFE_DISABLED`）、
