@@ -185,6 +185,7 @@ void main() {
 
     expect(voice.continuousIdle, isTrue);
     expect(decide.calls, 0, reason: '本地动作不请求决策');
+    expect(find.text('本地识别：暂停听写'), findsOneWidget);
     expect(draftText(tester), '明天下午三点开会。');
     await stopVoice(tester);
   });
@@ -209,6 +210,7 @@ void main() {
     expect(find.text('b.txt'), findsNothing);
     expect(find.text('a.txt'), findsOneWidget);
     expect(find.text('c.txt'), findsOneWidget);
+    expect(find.text('本地识别：移除附件：第 2 个「b.txt」'), findsOneWidget);
     expect(find.text('已移除附件：b.txt'), findsOneWidget);
     expect(decide.calls, 0, reason: '本地动作不请求决策');
     expect(draftText(tester), '明天下午三点开会。');
@@ -244,10 +246,12 @@ void main() {
     ]);
     expect(find.text('a.txt'), findsOneWidget);
     expect(find.text('b.txt'), findsOneWidget);
+    expect(find.text('远端识别：移除附件：第 2 个「b.txt」'), findsOneWidget);
     expect(find.textContaining('确认移除附件「b.txt」'), findsOneWidget);
     expect(draftText(tester), '明天下午三点开会。');
 
     await speak(tester, '确认');
+    expect(find.text('本地识别：移除附件：第 2 个「b.txt」'), findsOneWidget);
     expect(find.text('b.txt'), findsNothing);
     expect(find.text('a.txt'), findsOneWidget);
     expect(find.text('已移除附件：b.txt'), findsOneWidget);
@@ -352,6 +356,10 @@ void main() {
 
     await speak(tester, '记得带电脑');
     expect(decide.calls, 1);
+    expect(
+      find.byKey(const ValueKey('hands-free-local-voice-parse')),
+      findsNothing,
+    );
     expect(draftText(tester), '明天下午三点开会。\n记得带电脑');
 
     await speak(tester, '撤销上一句');

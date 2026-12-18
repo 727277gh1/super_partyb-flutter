@@ -126,7 +126,7 @@
 - [x] 助手页从快速输入窗拆出（[§11.28](design-decisions/hands-free-quick-chat.md)）：`AssistantPage` 独立成页，`handsFree` 从构造参数降级为状态 getter，共用状态机收进 `_QuickCaptureCore`；附件/填充/贴合高度仍留在 core，留作下一步
 - [x] 助手页历史改读 group 的 turn（[§11.29](design-decisions/hands-free-quick-chat.md)）：删掉页面自攒的 6 条回复环，内容源换成 `groupTimeline` + `EventReducer`；入口改叫「更早的对话（N）」，历史轮无语音待补
 - [x] 全程监听第一步（[§11.30](design-decisions/hands-free-quick-chat.md)）：回复轮次不关麦，只跑离线口令（跳过/停止/算了），删掉「播完不再听」与半双工续听状态；第 3 步（开关语义、状态文案、设备自动恢复）待做，真机 TTS 误触发待验
-- [x] 助手页本地可见语音动作 Phase 1（[§11.35](design-decisions/hands-free-quick-chat.md#1135-助手页本地可见语音动作)）：`spb_domain/voice_action.dart` 闭集动作/实体快照与保守解析、多候选待澄清；助手页接入音频跳段、历史回看、附件移除、撤销改写/追加、暂停监听等，本地执行不请求决策。Go API 与群组 agent 未改；真机语音与复杂指代（Phase 2）待验收
+- [x] 助手页本地可见语音动作 Phase 1（[§11.35](design-decisions/hands-free-quick-chat.md#1135-助手页本地可见语音动作)）：`spb_domain/voice_action.dart` 闭集动作/实体快照与保守解析、多候选待澄清；助手页接入音频跳段、历史回看、附件移除、撤销改写/追加、暂停监听等，本地执行不请求决策，并用「本地识别/远端识别」提示动作与目标。Go API 与群组 agent 未改；真机语音与复杂指代（Phase 2）待验收
 - [x] 页面可见语音动作 Phase 2a（[§11.36](design-decisions/hands-free-quick-chat.md#1136-页面可见语音动作-phase-2a服务端从快照选动作)）：决策请求可选 `ui` 快照，服务端带快照走 LLM `ui_action` 并做动作/实体校验；客户端稳定实体 id、按新鲜快照复核后复用本地执行。Go API 契约扩展已完成，P2b 候选澄清/确认与真机复杂指代验收待做
 - [x] 页面可见语音动作 Phase 2b（[§11.37](design-decisions/hands-free-quick-chat.md#1137-页面可见语音动作-phase-2b多候选澄清与危险动作确认)）：服务端 `ui_clarification` 候选校验与返回、客户端新鲜快照待选、远端附件移除二次确认（本地显式口令不变）。Go API 与 Flutter 客户端闭环已完成；真机复杂指代验收待做
 - [x] 页面可见语音动作 Phase 2c（[§11.38](design-decisions/hands-free-quick-chat.md#1138-页面可见语音动作灰度与指标)）：Go 服务端新增 `/api/metrics` 页面动作/澄清/拒绝有界计数器并明确「先 Go 后 Flutter」灰度顺序；本地与无头验证通过，真机复杂指代验收待做

@@ -393,26 +393,43 @@ class _OverlayQuickCapturePageState
   /// 不封顶的错误文本会把窗口撑得很高；两行以外的内容走「详情」。
   Widget _buildHintRow() {
     final hint = _hint;
-    if (hint == null) return const SizedBox.shrink();
+    final notice = _localVoiceParseNotice;
+    if (hint == null && notice == null) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: HintLine(
-              key: const ValueKey('overlay-hint'),
-              hint: hint,
+          if (notice != null)
+            Text(
+              notice,
+              key: const ValueKey('overlay-local-voice-parse'),
               maxLines: 2,
-              textStyle: Theme.of(context).textTheme.bodyMedium,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodyMedium
+                  ?.copyWith(color: Theme.of(context).colorScheme.primary),
             ),
-          ),
-          // 与免手页同一条阈值（40 字）：短错误不占位，长错误才给展开入口。
-          if (hint.text.characters.length > 40)
-            TextButton(
-              key: const ValueKey('overlay-hint-detail'),
-              onPressed: () => _showHintDetail(hint.text),
-              child: const Text('详情'),
+          if (hint != null)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: HintLine(
+                    key: const ValueKey('overlay-hint'),
+                    hint: hint,
+                    maxLines: 2,
+                    textStyle: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+                // 与免手页同一条阈值（40 字）：短错误不占位，长错误才给展开入口。
+                if (hint.text.characters.length > 40)
+                  TextButton(
+                    key: const ValueKey('overlay-hint-detail'),
+                    onPressed: () => _showHintDetail(hint.text),
+                    child: const Text('详情'),
+                  ),
+              ],
             ),
         ],
       ),

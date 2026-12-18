@@ -327,6 +327,9 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 危险页面动作等待用户明确确认（下一句说确认才执行）。
   VoiceActionConfirmationPending? _pendingVoiceConfirmation;
 
+  /// 最近一次语音动作的解析来源与结果，供界面区分「本地命中/远端命中」。
+  String? _localVoiceParseNotice;
+
   /// 是否处于**一次性**语音命令模式。
   ///
   /// ## 为什么必须有这个开关（而不是看文本里有没有「打开设置」）
@@ -1050,6 +1053,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     final text = voice.transcript;
     if (voice.phase == VoiceActivationPhase.transcribing && session.canListen) {
       session.beginUtterance();
+      _localVoiceParseNotice = null;
     }
     if (text != null && text.isNotEmpty) {
       final token = session.pendingToken;
@@ -1793,11 +1797,17 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     return result is VoiceActionNotMatched ? null : result;
   }
 
-  void _handleLocalVoiceAction(VoiceActionParseResult result) {
+  void _handleLocalVoiceAction(
+    VoiceActionParseResult result, {
+    bool remote = false,
+  }) {
+    final source = remote ? '远端' : '本地';
     switch (result) {
       case VoiceActionMatched():
         _pendingVoiceAction = null;
         _pendingVoiceConfirmation = null;
+        _localVoiceParseNotice =
+            '$source识别：${_describeVoiceActionCommand(result.command)}';
         if (result.command.requiresConfirmation) {
           final pending = VoiceActionConfirmationPending(
             command: result.command,
@@ -1816,18 +1826,64 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           candidates: result.candidates,
           message: result.message,
         );
+        _localVoiceParseNotice =
+            '$source识别：${_voiceActionLabel(result.action)}（等待选择对象）';
         _hint = Hint(result.message, HintKind.info);
       case VoiceActionUnavailable():
         _pendingVoiceAction = null;
         _pendingVoiceConfirmation = null;
+        _localVoiceParseNotice =
+            '$source识别：${_voiceActionLabel(result.action)}（当前不可用）';
         _hint = Hint(result.message, HintKind.warn);
       case VoiceActionCancelled():
         _pendingVoiceAction = null;
         _pendingVoiceConfirmation = null;
+        _localVoiceParseNotice = '$source识别：取消选择';
         _hint = const Hint('已取消选择', HintKind.info);
       case VoiceActionNotMatched():
         break;
     }
+  }
+
+  String _voiceActionLabel(VoiceUiAction action) => switch (action) {
+    VoiceUiAction.captureStart => '开始听写',
+    VoiceUiAction.capturePause => '暂停听写',
+    VoiceUiAction.captureResume => '继续听写',
+    VoiceUiAction.captureStop => '结束听写',
+    VoiceUiAction.replyReplay => '重播回复',
+    VoiceUiAction.replyPlaySegment => '播放指定语音',
+    VoiceUiAction.replyStop => '停止播放',
+    VoiceUiAction.replySkip => '跳过剩余播放',
+    VoiceUiAction.replyMuteOnce => '本轮不播报',
+    VoiceUiAction.historyReturnLatest => '回到最新',
+    VoiceUiAction.historyExpand => '展开更早的对话',
+    VoiceUiAction.historyCollapse => '收起更早的对话',
+    VoiceUiAction.historySelect => '查看历史对话',
+    VoiceUiAction.editUndo => '撤销改写',
+    VoiceUiAction.editRetry => '重试改写',
+    VoiceUiAction.transcriptionRetry => '重试转写',
+    VoiceUiAction.utteranceRerecord => '重说这一句',
+    VoiceUiAction.draftUndo => '撤销上一句语音追加',
+    VoiceUiAction.attachmentRemove => '移除附件',
+    VoiceUiAction.attachmentExpand => '展开附件',
+    VoiceUiAction.attachmentCollapse => '收起附件',
+  };
+
+  String _describeVoiceActionCommand(VoiceActionCommand command) {
+    final action = _voiceActionLabel(command.action);
+    final entity = command.entity;
+    if (entity == null) return action;
+    final cleaned = entity.label.replaceAll(RegExp(r'[\r\n\t]+'), ' ').trim();
+    final short = cleaned.length <= 16
+        ? cleaned
+        : '${cleaned.substring(0, 16)}…';
+    final ordinal = command.ordinal ?? entity.ordinal;
+    final unit = switch (entity.type) {
+      VoiceActionEntityType.audio => '段',
+      VoiceActionEntityType.history => '条',
+      VoiceActionEntityType.attachment => '个',
+    };
+    return '$action：第 $ordinal $unit${short.isEmpty ? '' : '「$short」'}';
   }
 
   String _voiceActionConfirmationMessage(VoiceActionCommand command) {
@@ -1961,6 +2017,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (_commandMode) _exitCommandMode();
     _focusNode.unfocus();
     _hint = null;
+    _localVoiceParseNotice = null;
     await _capture.start(
       voice,
       stopPlayback: handsFree && _voiceReplyPlayerControl.attached
@@ -1992,6 +2049,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (!_continuousActive) return;
     _pendingVoiceAction = null;
     _pendingVoiceConfirmation = null;
+    _localVoiceParseNotice = null;
     final stopping = _capture.stop(
       widget.voiceActivation,
       handsFree: handsFree,
@@ -2063,6 +2121,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _pageActivityEpoch++;
     _pendingVoiceAction = null;
     _pendingVoiceConfirmation = null;
+    _localVoiceParseNotice = null;
     _cancelVoiceReply();
     _capture.reset(reason, newSession: true);
     _groupTurns = const [];
@@ -2166,20 +2225,26 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
               resolution.action,
             ),
           );
+          _localVoiceParseNotice =
+              '远端识别：${_voiceActionLabel(resolution.action)}（等待选择对象）';
           _hint = Hint(resolution.message, HintKind.info);
         case VoiceActionMatched():
-          _handleLocalVoiceAction(resolution);
+          _handleLocalVoiceAction(resolution, remote: true);
         case VoiceActionUnavailable():
           _pendingVoiceAction = null;
           _pendingVoiceConfirmation = null;
+          _localVoiceParseNotice =
+              '远端识别：${_voiceActionLabel(resolution.action)}（当前不可用）';
           _hint = Hint(resolution.message, HintKind.warn);
         case VoiceActionCancelled():
           _pendingVoiceAction = null;
           _pendingVoiceConfirmation = null;
+          _localVoiceParseNotice = '远端识别：取消选择';
           _hint = const Hint('已取消选择', HintKind.info);
         case VoiceActionNotMatched():
           _pendingVoiceAction = null;
           _pendingVoiceConfirmation = null;
+          _localVoiceParseNotice = '远端识别：页面状态已变化';
           _hint = const Hint('页面状态已变化，请重新说一次', HintKind.warn);
       }
       return;
@@ -2192,9 +2257,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       if (resolution is VoiceActionNotMatched) {
         _pendingVoiceAction = null;
         _pendingVoiceConfirmation = null;
+        _localVoiceParseNotice = '远端识别：页面状态已变化';
         _hint = const Hint('页面状态已变化，请重新说一次', HintKind.warn);
       } else {
-        _handleLocalVoiceAction(resolution);
+        _handleLocalVoiceAction(resolution, remote: true);
       }
       return;
     }
@@ -2668,6 +2734,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (_continuousSession.text != _controller.text) {
       _pendingVoiceAction = null;
       _pendingVoiceConfirmation = null;
+      _localVoiceParseNotice = null;
       final staged = _continuousSession.staged;
       final voice = widget.voiceActivation;
       final transcriptRevision = voice?.transcriptRevision;

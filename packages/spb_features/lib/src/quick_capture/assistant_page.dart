@@ -378,6 +378,18 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
           style: Theme.of(context).textTheme.titleMedium
               ?.copyWith(color: Theme.of(context).colorScheme.primary),
         ),
+      if (_localVoiceParseNotice case final notice?)
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            notice,
+            key: const ValueKey('hands-free-local-voice-parse'),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodyMedium
+                ?.copyWith(color: Theme.of(context).colorScheme.primary),
+          ),
+        ),
       if (waiting)
         _TranscriptionWait(
           key: ObjectKey(pending),
