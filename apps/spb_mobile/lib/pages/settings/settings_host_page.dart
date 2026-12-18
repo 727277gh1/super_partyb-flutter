@@ -72,6 +72,9 @@ class SettingsHostPage extends ConsumerWidget {
       onHandsFreeTtsChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeTtsEnabled(enabled),
+      onHandsFreeStatusTtsChanged: (enabled) => ref
+          .read(voiceSendPreferencesProvider.notifier)
+          .setHandsFreeStatusTtsEnabled(enabled),
       loadNotifications: ref.watch(loadNotificationSubscriptionsProvider),
       saveNotifications: ref.watch(saveNotificationSubscriptionsProvider),
       // 外观：选中即保存（不走 draft，见 SaveThemeMode 的说明）。

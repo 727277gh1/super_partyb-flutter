@@ -179,6 +179,7 @@ class SettingsPage extends StatefulWidget {
     this.onVoiceSendModeChanged,
     this.onHandsFreeWakeChanged,
     this.onHandsFreeTtsChanged,
+    this.onHandsFreeStatusTtsChanged,
     this.runSync,
     this.scanDirtyFiles,
     this.uploadChanges,
@@ -231,6 +232,9 @@ class SettingsPage extends StatefulWidget {
 
   /// 免手页发送后自动播报回复；与其它语音偏好成对出现才渲染卡片。
   final ValueChanged<bool>? onHandsFreeTtsChanged;
+
+  /// 助手页状态提示的系统语音播报（§6.125 §11.41）；与其它语音偏好成对出现。
+  final ValueChanged<bool>? onHandsFreeStatusTtsChanged;
 
   final LoadSyncSettings loadSettings;
   final SaveSyncSettings saveSettings;
@@ -1128,7 +1132,8 @@ class _SettingsPageState extends State<SettingsPage>
                 const SectionTitle('语音输入', highlight: true),
                 if (widget.onVoiceSendModeChanged != null &&
                     widget.onHandsFreeWakeChanged != null &&
-                    widget.onHandsFreeTtsChanged != null) ...[
+                    widget.onHandsFreeTtsChanged != null &&
+                    widget.onHandsFreeStatusTtsChanged != null) ...[
                   ContinuousVoiceSettingsCard(
                     preferences: widget.voiceSendPreferences,
                     onModeChanged: widget.onVoiceSendModeChanged!,
@@ -1136,6 +1141,8 @@ class _SettingsPageState extends State<SettingsPage>
                     onHandsFreeWakeEnabledChanged:
                         widget.onHandsFreeWakeChanged!,
                     onHandsFreeTtsEnabledChanged: widget.onHandsFreeTtsChanged!,
+                    onHandsFreeStatusTtsEnabledChanged:
+                        widget.onHandsFreeStatusTtsChanged!,
                   ),
                   const SizedBox(height: SpbSpacing.md),
                 ],

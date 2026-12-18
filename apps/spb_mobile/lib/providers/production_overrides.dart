@@ -24,6 +24,8 @@ List<Override> buildProductionOverrides() {
     }),
     // 免手页会临时保持亮屏；漏挂这一行会静默变成「页面亮屏但不阻止系统熄屏」。
     screenAwakeProvider.overrideWithValue(const WakelockScreenAwake()),
+    // 助手页状态提示的系统语音；漏挂这一行会静默变成「开关打开但不出声」。
+    systemTtsProvider.overrideWithValue(const ChannelSystemTts()),
     voiceRecorderProvider.overrideWith((ref) {
       final recorder = PlaybackAwareVoiceRecorder(
         WakeAwareVoiceRecorder(

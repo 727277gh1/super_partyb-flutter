@@ -56,6 +56,18 @@ void main() {
       expect(plain.read(screenAwakeProvider), isA<NoopScreenAwake>());
     });
 
+    test('助手页状态提示语音生产装配为平台通道实现', () {
+      final container = buildProductionContainer();
+      expect(
+        container.read(systemTtsProvider),
+        isA<ChannelSystemTts>(),
+        reason: '漏挂 override 时开关打开也不出声，且零报错',
+      );
+      final plain = ProviderContainer();
+      addTearDown(plain.dispose);
+      expect(plain.read(systemTtsProvider), isA<NoopSystemTts>());
+    });
+
     test('语音采集生产装配为惰性 PCM 设备工厂', () {
       final container = buildProductionContainer();
       final source = container.read(pcmAudioSourceProvider)!();

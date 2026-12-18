@@ -483,6 +483,7 @@ class VoiceSendPreferences {
     this.voiceprintFilterEnabled = false,
     this.handsFreeWakeEnabled = false,
     this.handsFreeTtsEnabled = false,
+    this.handsFreeStatusTtsEnabled = false,
   });
 
   final VoiceSendMode mode;
@@ -497,6 +498,12 @@ class VoiceSendPreferences {
   ///
   /// 只影响「是否自动播放」，不改变群级 TTS 合成配置。
   final bool handsFreeTtsEnabled;
+
+  /// 助手页状态提示（已发送 / 回复到达 / 没听清）用**系统 TTS**念出来；默认关闭。
+  ///
+  /// 与 [handsFreeTtsEnabled] 分开：后者是服务端合成的回复语音（音色一致、
+  /// 占媒体租约），这里只是固定短句的提示音，不朗读任何回复正文或用户文本。
+  final bool handsFreeStatusTtsEnabled;
 
   /// 只有严格确认模式才产生自动发送资格；模式选择本身不授权任何一次发送。
   VoiceSendSettings toSettings({
@@ -513,12 +520,15 @@ class VoiceSendPreferences {
     bool? voiceprintFilterEnabled,
     bool? handsFreeWakeEnabled,
     bool? handsFreeTtsEnabled,
+    bool? handsFreeStatusTtsEnabled,
   }) => VoiceSendPreferences(
     mode: mode ?? this.mode,
     voiceprintFilterEnabled:
         voiceprintFilterEnabled ?? this.voiceprintFilterEnabled,
     handsFreeWakeEnabled: handsFreeWakeEnabled ?? this.handsFreeWakeEnabled,
     handsFreeTtsEnabled: handsFreeTtsEnabled ?? this.handsFreeTtsEnabled,
+    handsFreeStatusTtsEnabled:
+        handsFreeStatusTtsEnabled ?? this.handsFreeStatusTtsEnabled,
   );
 
   factory VoiceSendPreferences.fromStored({
@@ -527,6 +537,7 @@ class VoiceSendPreferences {
     bool voiceprintFilterEnabled = false,
     bool handsFreeWakeEnabled = false,
     bool handsFreeTtsEnabled = false,
+    bool handsFreeStatusTtsEnabled = false,
   }) => VoiceSendPreferences(
     // 旧版只有未启用声纹过滤的严格模式可沿用。被过滤的账号必须在新版
     // 明确重新选择；不修改旧键，避免降级时意外解除旧版的发送限制。
@@ -539,6 +550,7 @@ class VoiceSendPreferences {
         : VoiceSendMode.off,
     handsFreeWakeEnabled: handsFreeWakeEnabled,
     handsFreeTtsEnabled: handsFreeTtsEnabled,
+    handsFreeStatusTtsEnabled: handsFreeStatusTtsEnabled,
   );
 }
 
@@ -560,6 +572,10 @@ String voiceHandsFreeWakePreferenceKey(String accountId) =>
 /// 免手页自动播报偏好同样按账号隔离。
 String voiceHandsFreeTtsPreferenceKey(String accountId) =>
     'voice.hands_free_tts.v1.$accountId';
+
+/// 助手页状态提示语音（系统 TTS）偏好同样按账号隔离。
+String voiceHandsFreeStatusTtsPreferenceKey(String accountId) =>
+    'voice.hands_free_status_tts.v1.$accountId';
 
 VoiceSendMode parseVoiceSendMode(String? raw) {
   for (final mode in VoiceSendMode.values) {

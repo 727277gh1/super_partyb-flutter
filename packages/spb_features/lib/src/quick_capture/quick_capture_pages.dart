@@ -100,6 +100,9 @@ abstract class QuickCaptureHost extends StatefulWidget {
     this.voiceprintEvidence,
     this.handsFreeTtsEnabled = false,
     this.onHandsFreeTtsChanged,
+    this.handsFreeStatusTtsEnabled = false,
+    this.onHandsFreeStatusTtsChanged,
+    this.systemTts,
     this.createVoiceReply,
     this.loadTurns,
     this.loadVoiceReplyMedia,
@@ -189,6 +192,19 @@ abstract class QuickCaptureHost extends StatefulWidget {
 
   /// 切换自动播报偏好；null 表示宿主不提供持久化入口。
   final ValueChanged<bool>? onHandsFreeTtsChanged;
+
+  /// 助手页状态提示是否用**系统 TTS**念出来（默认关闭）。
+  ///
+  /// 只播报「已发送 / 回复到达 / 没听清」三句固定文案，不朗读回复正文、
+  /// 草稿、错误详情或任何服务端文本；与 [handsFreeTtsEnabled]（服务端合成
+  /// 的回复语音，占媒体租约）是两条独立通道（§6.125 §11.41）。
+  final bool handsFreeStatusTtsEnabled;
+
+  /// 切换状态提示语音偏好；null 表示宿主不提供持久化入口。
+  final ValueChanged<bool>? onHandsFreeStatusTtsChanged;
+
+  /// 系统 TTS 能力；null 表示宿主未接入，提示只走触觉/提示音/读屏。
+  final SystemTts? systemTts;
 
   /// 每次自动播报创建一个等待器；null 表示宿主没有接入回复语音。
   final QuickCaptureVoiceReply Function()? createVoiceReply;
@@ -397,6 +413,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     int activity,
   ) async {
     if (!_replyRoundCurrent(round, account, activity)) return false;
+    // 回复音频要出声了：先把状态提示语音停掉，不让两个通道抢音频焦点。
+    _stopStatusTts();
     if (!_roundMonitoring) {
       // 本轮没有命令监听（用户提前暂停过，或监听没开起来）：不替用户开麦。
       setState(() {
@@ -441,6 +459,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   void _pauseReplyLoop(String message) {
     _invalidateHandsFree();
+    _stopStatusTts();
     _currentReply.stopPlayback();
     _capture.detach();
     unawaited(widget.voiceActivation?.stopReplyMonitoring());
@@ -461,6 +480,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _skipReplyPlayback() {
     if (!_handsFreeManaged) return;
     _logHandsFree('跳过播放');
+    _stopStatusTts();
     _onHandsFreeAvatarReaction(AssistantAvatarReactionType.skip);
     setState(() => _setPlaybackHint('已跳过剩余播放'));
     unawaited(
@@ -480,6 +500,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _stopReplyPlaybackAndListen() {
     if (!_handsFreeManaged) return;
     _logHandsFree('停止播报并暂停监听');
+    _stopStatusTts();
     _onHandsFreeAvatarReaction(AssistantAvatarReactionType.stop);
     _capture.suppressListening();
     _pauseReplyLoop('已停止播报，暂停监听');
@@ -683,6 +704,17 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   bool _screenAwakeApplied = false;
   Future<void> _screenAwakeTail = Future.value();
 
+  /// 状态提示语音的外放窗口（§6.125 §11.41）。
+  ///
+  /// 窗口内采到的句子大概率是我们自己念的提示：既不能追加草稿，也不能弹
+  /// 「这句没有收」。按字数估时长，到点自动失效，不依赖平台回调。
+  Timer? _statusTtsWindow;
+  bool get _statusTtsSpeaking => _statusTtsWindow?.isActive ?? false;
+
+  /// 是否真的起播过提示语音：没播过就不必向平台发停止（保持默认关闭时零调用）。
+  bool _statusTtsStarted = false;
+  bool get _statusTtsEnabled => handsFree && widget.handsFreeStatusTtsEnabled;
+
   String get _voiceSessionId => _capture.sessionId;
 
   bool get _decideBusy => _decisions.busy;
@@ -823,6 +855,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     _cancelVoiceReply();
     _requestScreenAwake(false);
+    _stopStatusTts();
     if (mounted) setState(() {});
   }
 
@@ -870,6 +903,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _revokeAutoplayThisRound();
         _currentReply.refreshTtsHint();
       }
+    }
+    if (oldWidget.handsFreeStatusTtsEnabled !=
+        widget.handsFreeStatusTtsEnabled) {
+      if (!_statusTtsEnabled) _stopStatusTts();
     }
     super.didUpdateWidget(oldWidget);
     _syncAccountScope();
@@ -982,6 +1019,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         return;
       }
       if (!_busy && !_fillBusy && text != null && text.isNotEmpty) {
+        if (_statusTtsSpeaking) {
+          // 提示语音外放窗口：不把喇叭自己的话追加进草稿。
+          voice!.acknowledgeTranscript(voice.transcriptRevision);
+          setState(() {});
+          return;
+        }
         if (handsFree && matchHandsFreePlaybackCommand(text)) {
           voice!.acknowledgeTranscript(voice.transcriptRevision);
           _replayVoiceReply();
@@ -1040,6 +1083,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     final session = _continuousSession;
     if (voice == null) return;
     if (_handsFreeManaged) return;
+    if (_statusTtsSpeaking && (voice.transcript ?? '').isNotEmpty) {
+      // 提示语音外放窗口：这段多半是我们自己念的提示，不能写进草稿。
+      final token = session.pendingToken;
+      if (token != null) session.discardUtterance(token);
+      voice.acknowledgeTranscript(voice.transcriptRevision);
+      setState(() {});
+      return;
+    }
     if (!_continuousStarting &&
         !voice.continuousMode &&
         (voice.phase == VoiceActivationPhase.off ||
@@ -1990,6 +2041,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 否则用户会以为这句话进去了。
   void _onReplyUtteranceIgnored() {
     if (!mounted || !_pageActive) return;
+    // 状态提示语音的外放：这是喇叭自己，不是用户说的，不弹提示。
+    if (_statusTtsSpeaking) return;
     if (_handsFreeStage != ReplyPlaybackStage.waiting) return;
     // 用状态行而不是回复区的小字：免手页的回复区在等回复时可能整块隐藏，
     // 而“这句话没被收”必须被看到（否则用户会以为在排队）。
@@ -2735,6 +2788,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     // 先排队关闭常亮，再走原有清理；异步平台调用不阻塞 dispose。
     _pageActivityEpoch++;
     _requestScreenAwake(false);
+    _stopStatusTts();
     // 页面临走时停掉连续会话：否则麦克风会在页面已不存在时继续采集。
     final ownsCapture = _continuousActive || _capture.starting || _commandMode;
     _capture.reset('输入页已关闭');
@@ -3155,6 +3209,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     final activity = _pageActivityEpoch;
     _continuousSession.pause();
     _handsFreeNotice = null;
+    _stopStatusTts();
     try {
       await _voiceReplyPlayerControl.stop();
     } catch (_) {
@@ -3512,8 +3567,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 无障碍播报：只在平台支持时发声（Android 的 announcement 已被官方标记
   /// 为干扰性行为，靠 `liveRegion` 承担；iOS/web 用这条通道）。
   ///
-  /// 这是**读屏用户**的通道，不是「自己会说话」：真正不带读屏的语音播报需要
-  /// 合成能力（服务端 TTS 或系统 TTS 插件），属新契约，见 §6.125 §11.19。
+  /// 这是**读屏用户**的通道，不是「自己会说话」：不带读屏的固定状态提示走
+  /// `SystemTts`（[SystemTts]，§6.125 §11.41），与这条通道并存、互不替代。
   void _announceStatus(String message) {
     final view = View.maybeOf(context);
     if (view == null || !MediaQuery.supportsAnnounceOf(context)) return;
@@ -3758,11 +3813,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     setState(() => _hint = const Hint('已跳过没听清的那句，草稿未变；可以重新说一次', HintKind.info));
   }
 
-  /// 免手页的非视觉提示：不同事件给不同的触觉强度与系统提示音。
+  /// 免手页的非视觉提示：不同事件给不同的触觉强度、系统提示音与（开启偏好后）
+  /// 一句固定状态提示语音。
   ///
-  /// 只区分「提交成功 / 需要重说 / 回复到达」三件事，不朗读内容；真正的状态
-  /// 播报需要合成能力，仍是未实现能力（§6.125 §11.16）。桌面和不支持触觉的
-  /// 平台自动退化为空操作，不能拿它替代状态文字。
+  /// 只区分「提交成功 / 需要重说 / 回复到达」三件事，不朗读内容：状态语音只念
+  /// 固定短句（§6.125 §11.41），回复正文仍走服务端 TTS 产物。桌面和不支持触觉
+  /// 的平台自动退化为空操作，不能拿它替代状态文字。
   void _handsFreeCue(_HandsFreeCue cue) {
     if (!handsFree || !_pageActive) return;
     switch (cue) {
@@ -3770,15 +3826,64 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         unawaited(HapticFeedback.mediumImpact());
         unawaited(_playCueSound(urgent: false));
         _announceStatus('已发送，正在等待回复');
+        _speakCue('已发送，正在等待回复');
       case _HandsFreeCue.replyArrived:
         unawaited(HapticFeedback.mediumImpact());
         unawaited(_playCueSound(urgent: true));
         _announceStatus('回复已到达');
+        // 自动播报马上就会出声：回复语音本身就是「到了」的信号，
+        // 不再叠一句提示，也避免两个通道抢音频焦点。
+        if (!_ttsEnabled) _speakCue('回复已到达');
       case _HandsFreeCue.needsRepeat:
         unawaited(HapticFeedback.heavyImpact());
         unawaited(_playCueSound(urgent: true));
         _announceStatus('没听清，请再说一次');
+        _speakCue('没听清，请再说一次');
     }
+  }
+
+  /// 固定状态提示的系统语音播报（§6.125 §11.41）。
+  ///
+  /// 只念三句固定文案：回复正文、草稿、错误详情与任何服务端文本都不进
+  /// 这条通道（音色不可控、长文本断句差，且外放会被自己的麦克风采到）。
+  /// 偏好关闭、宿主未注入 [SystemTts] 或正在播回复语音时什么都不做。
+  void _speakCue(String text) {
+    if (!_statusTtsEnabled) return;
+    final tts = widget.systemTts;
+    if (tts == null) return;
+    if (_handsFreeStage == ReplyPlaybackStage.playing) return;
+    _statusTtsWindow?.cancel();
+    _statusTtsStarted = true;
+    // 窗口按字数估：这段里采到的句子是我们自己的外放，不当用户输入。
+    _statusTtsWindow = Timer(
+      Duration(milliseconds: 900 + 110 * text.length),
+      () {},
+    );
+    unawaited(() async {
+      try {
+        await tts.speak(text);
+      } on Object catch (error) {
+        // 平台层已记失败；提示语音是冗余通道，不能影响页面状态。
+        SpbLog.debug('状态提示语音失败', {'error': '$error'});
+      }
+    }());
+  }
+
+  /// 停掉提示语音并关掉外放窗口（页面离开、回复音频开始、用户暂停/跳过）。
+  void _stopStatusTts() {
+    final wasStarted = _statusTtsStarted;
+    _statusTtsStarted = false;
+    _statusTtsWindow?.cancel();
+    _statusTtsWindow = null;
+    final tts = widget.systemTts;
+    if (!wasStarted || tts == null) return;
+    unawaited(() async {
+      try {
+        await tts.stop();
+      } on Object catch (error) {
+        SpbLog.debug('状态提示语音停止失败', {'error': '$error'});
+      }
+    }());
   }
 
   /// 系统提示音：`alert` 只在桌面平台有实现，Android/iOS 会**静默忽略**

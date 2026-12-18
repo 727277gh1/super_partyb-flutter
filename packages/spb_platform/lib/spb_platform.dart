@@ -58,6 +58,11 @@ export 'src/app_foreground.dart';
 ///   ScreenAwake / WakelockScreenAwake / NoopScreenAwake
 ///                               —— 免手页活跃期间的屏幕常亮（不申请麦克风/音频
 ///                                  后台权限，也不持有 CPU wake lock）
+///   SystemTts / ChannelSystemTts / ProcessSystemTts / NoopSystemTts
+///                               —— 助手页固定状态提示的系统语音播报（Android/iOS
+///                                  走 `com.atjog.spb/system_tts` 通道，桌面走
+///                                  spd-say / say / PowerShell SAPI；不朗读回复
+///                                  正文，全部失败静默）
 ///   MemoryProbe / MemorySample / installMemoryProbe
 ///                               —— 进程内存采样（RSS / 峰值 / imageCache 占用
 ///                                  → 有界环形缓冲 → 导出诊断日志）
@@ -98,6 +103,7 @@ export 'src/qr_scanner.dart';
 export 'src/screen_awake.dart';
 export 'src/session_end.dart';
 export 'src/local_url_opener.dart';
+export 'src/system_tts.dart';
 export 'src/system_open.dart';
 export 'src/voice_activation.dart';
 

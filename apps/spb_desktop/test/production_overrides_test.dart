@@ -78,6 +78,18 @@ void main() {
       expect(plain.read(screenAwakeProvider), isA<NoopScreenAwake>());
     });
 
+    test('助手页状态提示语音生产装配为桌面进程实现', () {
+      final container = buildProductionContainer();
+      expect(
+        container.read(systemTtsProvider),
+        isA<ProcessSystemTts>(),
+        reason: '漏挂 override 时开关打开也不出声，且零报错',
+      );
+      final plain = ProviderContainer();
+      addTearDown(plain.dispose);
+      expect(plain.read(systemTtsProvider), isA<NoopSystemTts>());
+    });
+
     test('拖拽能力也在同一份清单里（防止只挂一半）', () {
       final container = buildProductionContainer();
       final dragDrop = container.read(dragDropCapabilityProvider);

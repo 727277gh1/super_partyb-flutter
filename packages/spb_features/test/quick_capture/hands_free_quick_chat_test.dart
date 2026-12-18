@@ -81,6 +81,17 @@ class _FakeScreenAwake implements ScreenAwake {
   }
 }
 
+class _FakeSystemTts implements SystemTts {
+  final spoken = <String>[];
+  int stops = 0;
+
+  @override
+  Future<void> speak(String text) async => spoken.add(text);
+
+  @override
+  Future<void> stop() async => stops++;
+}
+
 class _FakeVoiceReply extends QuickCaptureVoiceReply {
   _FakeVoiceReply(this.result)
     : super(
@@ -323,6 +334,8 @@ void main() {
     QuickCaptureVoiceReply Function()? replyFactory,
     VoidCallback? onClose,
     ScreenAwake? screenAwake,
+    bool statusTtsEnabled = false,
+    SystemTts? systemTts,
     LoadAgentMedia? loadMedia,
     MediaPlaybackFactory? createPlayer,
     String Function()? account,
@@ -343,6 +356,8 @@ void main() {
             submissionStore: store,
             submissionAccountId: account ?? () => 'u',
             handsFreeTtsEnabled: ttsEnabled,
+            handsFreeStatusTtsEnabled: statusTtsEnabled,
+            systemTts: systemTts,
             voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
             onHandsFreeTtsChanged: onTtsChanged,
             createVoiceReply: replyFactory,
@@ -364,6 +379,8 @@ void main() {
             submissionStore: store,
             submissionAccountId: account ?? () => 'u',
             handsFreeTtsEnabled: ttsEnabled,
+            handsFreeStatusTtsEnabled: statusTtsEnabled,
+            systemTts: systemTts,
             voiceSendSettings: VoiceSendSettings(enabled: voiceSendEnabled),
             onHandsFreeTtsChanged: onTtsChanged,
             createVoiceReply: replyFactory,
@@ -2462,6 +2479,156 @@ void main() {
     await flush();
     expect(calls, contains('HapticFeedback.vibrate'), reason: '回复到达要有触觉');
     expect(calls, contains('SystemSound.play'), reason: '回复到达要有提示音');
+  });
+
+  testWidgets('状态提示语音默认关闭：同样的事件一句都不播', (tester) async {
+    createVoice();
+    final tts = _FakeSystemTts();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'status-off'),
+        replyFactory: () => reply,
+        systemTts: tts,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    reply.pending!.complete(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+    expect(tts.spoken, isEmpty, reason: '默认关闭时不能自己出声');
+    expect(tts.stops, 0);
+  });
+
+  testWidgets('开启状态提示语音后只念三句固定文案，不朗读回复正文', (tester) async {
+    createVoice();
+    final tts = _FakeSystemTts();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '这是回复正文，不能被念出来',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        statusTtsEnabled: true,
+        systemTts: tts,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'status-on'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(tts.spoken, ['已发送，正在等待回复']);
+    reply.pending!.complete(
+      const QuickCaptureVoiceReplyResult(
+        text: '这是回复正文，不能被念出来',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    await pumpFrames(tester);
+    expect(tts.spoken, ['已发送，正在等待回复', '回复已到达']);
+    expect(
+      tts.spoken.any((line) => line.contains('回复正文')),
+      isFalse,
+      reason: '回复正文走服务端 TTS 产物，系统 TTS 只念固定提示',
+    );
+    // 页面关闭立刻停掉还在播的提示。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+    expect(tts.stops, greaterThan(0));
+  });
+
+  testWidgets('重输时念「没听清，请再说一次」；外放窗口内的转写不写进草稿', (tester) async {
+    createVoice();
+    final tts = _FakeSystemTts();
+    decide.intent = VoiceIntent.unknown;
+    await tester.pumpWidget(
+      build(initialText: '明天开会', statusTtsEnabled: true, systemTts: tts),
+    );
+    await pumpFrames(tester);
+    await speak(tester, '刚才那个');
+    expect(tts.spoken, ['没听清，请再说一次']);
+    expect(draftText(tester), '明天开会');
+    // 提示语音外放窗口里采到的句子是我们自己念的提示，不能写进草稿。
+    _deliverTranscript(voice, '没听清，请再说一次');
+    await pumpFrames(tester);
+    expect(draftText(tester), '明天开会');
+  });
+
+  testWidgets('自动播报回复时到达提示不叠一句；关闭偏好后立即停掉在播的提示', (tester) async {
+    createVoice();
+    final tts = _FakeSystemTts();
+    final reply = _FakeVoiceReply(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    )..pending = Completer();
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        ttsEnabled: true,
+        statusTtsEnabled: true,
+        systemTts: tts,
+        store: SubmissionAttemptStore(requestIdFactory: () => 'status-mixed'),
+        replyFactory: () => reply,
+      ),
+    );
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(tts.spoken, ['已发送，正在等待回复']);
+    reply.pending!.complete(
+      const QuickCaptureVoiceReplyResult(
+        text: '回复正文',
+        audio: [],
+        ttsStatus: QuickCaptureTtsStatus.disabled,
+      ),
+    );
+    await pumpFrames(tester);
+    expect(
+      tts.spoken,
+      isNot(contains('回复已到达')),
+      reason: '自动播报的回复语音本身就是到达信号，不再叠一句提示',
+    );
+    // 偏好关掉后，还在播的提示语音立刻停止。
+    final stops = tts.stops;
+    await tester.pumpWidget(
+      build(
+        initialText: '问题',
+        autoStartVoice: false,
+        ttsEnabled: true,
+        statusTtsEnabled: false,
+        systemTts: tts,
+      ),
+    );
+    await pumpFrames(tester);
+    expect(tts.stops, greaterThan(stops));
   });
 
   for (final phrase in ['发送。', '确认！', '确认发送']) {

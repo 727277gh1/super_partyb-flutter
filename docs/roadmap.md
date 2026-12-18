@@ -33,7 +33,8 @@
 - [x] 助手头像短反应与只读配置：顶栏字母头像（48 dp 目标、极矮屏隐藏）在跳过/算了/停止/发送/出错生效后播有限反应，监听时状态环消费真实 `inputLevel`；点击只读弹层仅展示安全字段，不渲染 `provider_config`/`env`/`content_md`，未绑定助手显示自动路由；桌面与移动宿主注入 `AgentsApi.getAgent`。widget 测试通过，**真机触感/动效观感与读屏待验收**，见 [§6.125 §11.40](design-decisions/hands-free-quick-chat.md#1140-助手头像短反应与只读配置弹层)。
 - [x] 改写失败与重说/跳过解卡：`discardFailed()` 放弃失败改写要求，重说/跳过/放弃改写都一并解除门控；失败无 diff 时也给可见的「放弃改写」按钮；domain 与 quick_capture 自动化通过，见 [§6.125 §11.33](design-decisions/hands-free-quick-chat.md#1133-改写失败与重说跳过不再互相卡住)。
 - [x] 改写合并为一次 LLM 调用并抑制噪声累加：`resolve_action` 在 `edit` 时内联返回完整改写草稿，客户端整段替换；提示词与 Jev 证据阻止噪声/指令被 `append`；客户端校验/现算 diff，过滤纯语气词与重复句；两端自动化通过，见 [§6.125 §11.34](design-decisions/hands-free-quick-chat.md#1134-改写合并为一次-llm-调用并抑制噪声累加)。
-- [ ] 免手语音真机验收：真实音频意图准确率/否定词漏识别、后台/锁屏/耳机/来电/麦克风抢占、免手完成率与操作次数；简短听觉播报未实现，不把无头测试或调试构建当作通过。
+- [x] 助手页固定状态提示的系统语音播报：`spb_platform` 新增 `SystemTts`（移动端通道 / 桌面进程），偏好 `handsFreeStatusTtsEnabled` 默认关闭，只念三句固定提示并抑制外放窗口内的转写；平台、features、两端装配测试通过，**真机引擎/中文语音包/音频焦点与窗口时长待验收**，见 [§6.125 §11.41](design-decisions/hands-free-quick-chat.md#1141-助手页固定状态提示的系统语音播报)。
+- [ ] 免手语音真机验收：真实音频意图准确率/否定词漏识别、后台/锁屏/耳机/来电/麦克风抢占、免手完成率与操作次数；状态提示系统语音的真机可用性随本项验收，不把无头测试或调试构建当作通过。
 
 - [x] 工作概览首页：桌面和移动端按[低保真交互原型](prototypes/work-overview/README.md)接入待确认、任务与交付物的实际接口，见 [§6.120](design-decisions/architecture.md)。
 - [ ] 工作概览真人验收：在桌面和手机各计时查找待确认事项、异常任务和交付物预览。

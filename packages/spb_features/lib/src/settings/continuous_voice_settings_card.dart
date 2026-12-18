@@ -10,6 +10,7 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
     required this.onModeChanged,
     required this.onHandsFreeWakeEnabledChanged,
     required this.onHandsFreeTtsEnabledChanged,
+    required this.onHandsFreeStatusTtsEnabledChanged,
     this.desktop = false,
   });
 
@@ -17,6 +18,7 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
   final ValueChanged<VoiceSendMode> onModeChanged;
   final ValueChanged<bool> onHandsFreeWakeEnabledChanged;
   final ValueChanged<bool> onHandsFreeTtsEnabledChanged;
+  final ValueChanged<bool> onHandsFreeStatusTtsEnabledChanged;
   final bool desktop;
 
   @override
@@ -85,6 +87,13 @@ class ContinuousVoiceSettingsCard extends StatelessWidget {
           onChanged: onHandsFreeTtsEnabledChanged,
           title: const Text('免手对话中自动朗读回复'),
           subtitle: const Text('开启后，发送时会为目标群开启语音回复，并自动朗读。'),
+        ),
+        SwitchListTile(
+          key: const ValueKey('hands-free-status-tts'),
+          value: preferences.handsFreeStatusTtsEnabled,
+          onChanged: onHandsFreeStatusTtsEnabledChanged,
+          title: const Text('用系统语音播报状态提示'),
+          subtitle: const Text('只念「已发送 / 回复到达 / 没听清」三句固定提示，不朗读回复正文。'),
         ),
         const SizedBox(height: SpbSpacing.sm),
       ],

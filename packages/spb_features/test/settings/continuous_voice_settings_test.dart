@@ -8,6 +8,7 @@ void main() {
     VoiceSendMode? mode;
     bool? handsFreeWake;
     bool? handsFreeTts;
+    bool? handsFreeStatusTts;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -17,6 +18,8 @@ void main() {
               onModeChanged: (value) => mode = value,
               onHandsFreeWakeEnabledChanged: (value) => handsFreeWake = value,
               onHandsFreeTtsEnabledChanged: (value) => handsFreeTts = value,
+              onHandsFreeStatusTtsEnabledChanged: (value) =>
+                  handsFreeStatusTts = value,
               desktop: true,
             ),
           ),
@@ -38,6 +41,15 @@ void main() {
     await tester.ensureVisible(find.byKey(const ValueKey('hands-free-tts')));
     await tester.tap(find.byKey(const ValueKey('hands-free-tts')));
     expect(handsFreeTts, isTrue);
+    final statusSwitch = find.byKey(const ValueKey('hands-free-status-tts'));
+    await tester.ensureVisible(statusSwitch);
+    expect(
+      tester.widget<SwitchListTile>(statusSwitch).value,
+      isFalse,
+      reason: '状态提示语音默认关闭',
+    );
+    await tester.tap(statusSwitch);
+    expect(handsFreeStatusTts, isTrue);
   });
 
   test('默认关闭；shadow 模式不产生自动发送资格', () {
@@ -125,5 +137,14 @@ void main() {
       isNot(voiceHandsFreeTtsPreferenceKey('user-b')),
     );
     expect(const VoiceSendPreferences().handsFreeTtsEnabled, isFalse);
+    expect(
+      voiceHandsFreeStatusTtsPreferenceKey('user-a'),
+      isNot(voiceHandsFreeStatusTtsPreferenceKey('user-b')),
+    );
+    expect(
+      const VoiceSendPreferences().handsFreeStatusTtsEnabled,
+      isFalse,
+      reason: '系统提示语音默认关闭：默认不得自己出声',
+    );
   });
 }

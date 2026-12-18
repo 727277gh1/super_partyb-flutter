@@ -70,6 +70,14 @@ final screenAwakeProvider = Provider<ScreenAwake>(
   (ref) => const NoopScreenAwake(),
 );
 
+/// 助手页状态提示语音（系统 TTS）。
+///
+/// 默认 [NoopSystemTts]：widget test 没有原生通道，真实实现会留下
+/// `MissingPluginException`；生产由 [buildProductionOverrides] 注入平台实现
+/// （移动端 `ChannelSystemTts`，桌面 `ProcessSystemTts`）。默认空实现也保证
+/// 测试不会真的让机器念出声音。
+final systemTtsProvider = Provider<SystemTts>((ref) => const NoopSystemTts());
+
 /// 登录态变化释放旧播放租约，防止退出后继续出声或使用旧账号资源。
 final mediaPlaybackCoordinatorProvider = Provider<MediaPlaybackCoordinator>((
   ref,
@@ -191,6 +199,10 @@ class VoiceSendPreferencesNotifier extends AsyncNotifier<VoiceSendPreferences> {
         voiceHandsFreeTtsPreferenceKey(userId),
         defaultValue: false,
       ),
+      handsFreeStatusTtsEnabled: await store.getBool(
+        voiceHandsFreeStatusTtsPreferenceKey(userId),
+        defaultValue: false,
+      ),
     );
   }
 
@@ -223,6 +235,15 @@ class VoiceSendPreferencesNotifier extends AsyncNotifier<VoiceSendPreferences> {
     final current = state.value ?? const VoiceSendPreferences();
     state = AsyncData(current.copyWith(handsFreeTtsEnabled: enabled));
     await _persist(userIdKey: voiceHandsFreeTtsPreferenceKey, value: enabled);
+  }
+
+  Future<void> setHandsFreeStatusTtsEnabled(bool enabled) async {
+    final current = state.value ?? const VoiceSendPreferences();
+    state = AsyncData(current.copyWith(handsFreeStatusTtsEnabled: enabled));
+    await _persist(
+      userIdKey: voiceHandsFreeStatusTtsPreferenceKey,
+      value: enabled,
+    );
   }
 
   Future<void> _persist({

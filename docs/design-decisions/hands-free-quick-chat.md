@@ -437,8 +437,9 @@ data: {"actionId":"act_…","deviceId":"dev_…","inputSessionId":"…"}
 
 - 不新增第二套聊天发送路径，不绕过 enqueue 事务；
 - 不让 Agent 直接操作任意 UI、文件、账号或权限；
-- 不在本文引入流式 ASR、端侧完整 ASR、声纹模型，也不新增 TTS 合成引擎；自动播报
-  只复用群级 TTS 已生成的产物；
+- 不在本文引入流式 ASR、端侧完整 ASR、声纹模型，也不新增**服务端** TTS 合成引擎；
+  回复自动播报只复用群级 TTS 已生成的产物。固定状态提示用**系统 TTS**念三句
+  固定短句（§11.41），不朗读回复正文、草稿或任何服务端文本；
 - 不把本文的动作协议写成已部署能力；所有端点、事件与工具名在 Go API 登记前均属拟议。
 
 ## 11. 客户端缺陷修复与使用优化方案
@@ -1703,3 +1704,34 @@ Phase 2a 的 `ui_action` 只能由 LLM 直接绑定唯一目标；当用户指�
 不渲染、未绑定助手的自动路由说明、发送成功短反应；`hands_free_quick_chat_test.dart` 覆盖
 停止等待的取消反应；`hands_free_voice_reply_journey_test.dart` 覆盖跳过播放的跳过反应；
 五尺寸布局与现有旅程测试继续通过。
+
+### 11.41 助手页固定状态提示的系统语音播报
+
+免手场景里用户不看屏，但状态提示此前只有触觉、系统提示音与**读屏**通道
+（`SemanticsService.sendAnnouncement` 只在 `supportsAnnounceOf` 为真时发）。
+不带读屏的人听不到「已发送 / 回复到达 / 没听清，请再说一次」，而 §11.19 把
+这条记成「需合成能力，属新契约」。本步补上该契约：**只做三句固定提示的系统
+TTS**，回复正文仍走服务端合成的音频产物。
+
+| 决定 | 为什么 |
+|---|---|
+| 新契约 `SystemTts`（`spb_platform`）：`speak`/`stop`，移动端 `ChannelSystemTts`（`com.atjog.spb/system_tts` → Android `TextToSpeech` / iOS `AVSpeechSynthesizer`），桌面 `ProcessSystemTts`（Linux `spd-say --wait` + `spd-say -S`、macOS `say`、Windows PowerShell SAPI，正文走 stdin 不进命令行） | 平台差异必须收敛在 `spb_platform`（§6.4）；不新增 pub 依赖（本机无外网、且回复合成已有服务端通道）；Windows 正文拼进 `-Command` 会被当代码执行 |
+| 新偏好 `handsFreeStatusTtsEnabled`（按账号持久化，**默认关闭**），开关在设置页「语音输入」卡片 | 默认出声是打扰：会议室、深夜、耳机场景都由用户显式开启；与 `handsFreeTtsEnabled`（服务端回复语音）分开，避免「打开提示音就自动播报回复」 |
+| 只念三句固定文案：`已发送，正在等待回复` / `回复已到达` / `没听清，请再说一次`；不念回复正文、草稿、错误详情或任何服务端文本 | 系统 TTS 音色不可控、长文本断句差；内容外泄面为零，也不需要为动态文案做净化 |
+| 自动播报回复（`handsFreeTtsEnabled`）开启时，到达提示不再念一句 | 回复语音本身就是「到了」的信号，两个通道同时出声只会互相抢音频焦点 |
+| 播报窗口（`900 + 110×字数` ms）内的转写与「这句没有收」提示一律静默丢弃；回复音频开播、跳过、停止、暂停、离页、关闭偏好都先 `stop()` | 全程监听（§11.30）下麦克风不关，系统 TTS 外放会被自己采到：不抑制就会把提示念进草稿、或自己跟自己对话 |
+| 平台层全部失败静默（`MissingPluginException`/`PlatformException`/引擎缺失只记 `SpbLog`），`NoopSystemTts` 是默认注入 | 提示语音是冗余通道：缺引擎、缺中文语音包都不能影响状态文字、触觉与提示音 |
+| 读屏通道保持原样（`sendAnnouncement` 仍在） | 读屏用户有自己的节奏；系统 TTS 与读屏抢通道时只念固定短句也会打断队列 |
+
+自动化：`spb_platform` 新增三平台命令分派、Windows 正文走 stdin、新一句顶掉旧
+一句、Linux 停止命令、引擎缺失降级与通道降级用例；`spb_features` 新增「默认关闭
+一句都不播」「开启后只念固定文案且不念回复正文、离页即停」「重输念提示且外放窗口
+内的转写不写进草稿」「自动播报时到达提示不叠一句、关闭偏好即停」与设置页开关
+用例；两端 `production_overrides_test` 断言 `systemTtsProvider` 是平台实现
+（移动端 `ChannelSystemTts` / 桌面 `ProcessSystemTts`，未装配时为 `NoopSystemTts`）。
+`spb_platform` 481 项、`spb_features` 2141 项、mobile 283 项、desktop 317 项通过，
+`dart analyze` 0 issue，`tools/check_*.sh` 全部通过。
+
+未验证：真机系统 TTS 引擎/中文语音包可用性、静音与耳机下的行为、桌面 Linux 是否
+装了 `speech-dispatcher`、Windows PowerShell 起播延迟、提示语音与回复语音的音频
+焦点切换，以及外放窗口（按字数估算）在慢速引擎上是否偏短——都需要真机验收。

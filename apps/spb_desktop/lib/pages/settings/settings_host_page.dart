@@ -73,6 +73,9 @@ class SettingsHostPage extends ConsumerWidget {
       onHandsFreeTtsChanged: (enabled) => ref
           .read(voiceSendPreferencesProvider.notifier)
           .setHandsFreeTtsEnabled(enabled),
+      onHandsFreeStatusTtsChanged: (enabled) => ref
+          .read(voiceSendPreferencesProvider.notifier)
+          .setHandsFreeStatusTtsEnabled(enabled),
       desktopInfo: DesktopIntegrationInfo(
         visible: ref.watch(desktopCapabilitiesProvider).isSupported,
         hotkeyLabel: HotkeyBinding.quickCapture.label,
