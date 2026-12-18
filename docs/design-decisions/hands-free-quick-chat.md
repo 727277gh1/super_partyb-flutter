@@ -1636,3 +1636,15 @@ Phase 2a 的 `ui_action` 只能由 LLM 直接绑定唯一目标；当用户指�
 （“移除第二个附件”）语义不变、无需二次确认；确认句在严格发送匹配之前处理，避免
 “确认”被当成发送口令。`ui_clarification` 与确认都在客户端闭环，服务端仍只校验与
 选择动作，不执行、不建 turn、不保存页面状态。
+
+### 11.38 页面可见语音动作灰度与指标
+
+远端页面动作按「先 Go 后 Flutter」发布：旧客户端不发 `ui`，新服务端行为不变；旧服务端
+会忽略 `ui`，可能把页面口令退化成草稿改写，所以不能先发客户端。回滚客户端即停止
+远端页面动作，服务端不保存快照、无迁移或清理成本；本地可见动作仍独立可用。
+
+服务端 `/api/metrics` 追加 `internal/voicestats` 的有界计数器：
+`partyb_voice_ui_action_total{action}`、`partyb_voice_ui_clarification_total{action}`、
+`partyb_voice_ui_rejected_total{reason}`；动作与原因均为闭集，未知值归 `other`，不记录
+用户、label、候选 ID 或页面内容。与日志中的 `ui_action` / `ui_clarification_action` /
+`ui_target_type` / `ui_candidate_count` 一起用于观察灰度中的命中、澄清与拒绝分布。

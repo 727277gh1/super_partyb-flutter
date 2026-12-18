@@ -79,7 +79,9 @@ P2a 页面可见动作快照：请求可带可选 `ui`（仅 `resolve_action: tr
 不足或已变化时提示重说。服务端对越界/禁用/重复候选、无 `ui`、非 clarify 夹带等按
 502 `invalid_output` 拒绝，且不执行动作。危险动作（如附件移除）由远端推断选中后，
 客户端还要求下一句明确说“确认”才执行，“取消”或其它话语放弃待确认；本地显式口令
-“移除第二个附件”仍直接执行。
+“移除第二个附件”仍直接执行。灰度顺序为先部署 Go 再发 Flutter（旧服务端会忽略 `ui`，
+可能把页面口令退化成草稿改写）；服务端 `/api/metrics` 暴露 `partyb_voice_ui_action_total`、
+`partyb_voice_ui_clarification_total`、`partyb_voice_ui_rejected_total` 有界计数器。
 
 响应回传三个关联字段，并含 `decision_id`、完整七类 `candidates`、`margin`、
 `concentration`、`negated_or_conditional`、`compound_or_ambiguous`、
