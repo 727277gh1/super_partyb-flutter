@@ -1707,6 +1707,8 @@ Phase 2a 的 `ui_action` 只能由 LLM 直接绑定唯一目标；当用户指�
 
 ### 11.41 助手页固定状态提示的系统语音播报
 
+后续新增/修改提示的操作步骤见[扩展指南](../assistant-status-tts.md)。
+
 免手场景里用户不看屏，但状态提示此前只有触觉、系统提示音与**读屏**通道
 （`SemanticsService.sendAnnouncement` 只在 `supportsAnnounceOf` 为真时发）。
 不带读屏的人听不到「已发送 / 回复到达 / 没听清，请再说一次」，而 §11.19 把
