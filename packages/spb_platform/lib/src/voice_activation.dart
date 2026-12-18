@@ -570,6 +570,13 @@ class VoiceActivationController extends ChangeNotifier {
   final ValueNotifier<VoiceActivationDiagnostics> diagnostics = ValueNotifier(
     const VoiceActivationDiagnostics(),
   );
+
+  /// 麦克风输入电平（0..1，按 RMS 归一化并平滑）。
+  ///
+  /// 与 [diagnostics] 的 2 Hz 刷新分开：波形需要 ~20 Hz 的实时反馈，但不应
+  /// 触发整页 `notifyListeners()`。页面只订阅这个 notifier，不接触原始音频。
+  final ValueNotifier<double> inputLevel = ValueNotifier(0);
+
   Timer? _diagnosticsTimer;
   AecStatus? _lastAecStatus;
   final _diagnosticEvents = Queue<String>();
@@ -579,6 +586,7 @@ class VoiceActivationController extends ChangeNotifier {
   int _zeroFrames = 0;
   int _wakes = 0;
   double _rms = 0;
+  double _inputLevel = 0;
   bool _speech = false;
   double? _distance;
   double? _bestDistance;
@@ -980,6 +988,8 @@ class VoiceActivationController extends ChangeNotifier {
     _lastAudio = null;
     _rms = 0;
     _speech = false;
+    _inputLevel = 0;
+    if (!_disposed) inputLevel.value = 0;
     _silentRun = 0;
     _bestDistance = null;
     _decision = '等待有效音频帧';
@@ -1184,6 +1194,13 @@ class VoiceActivationController extends ChangeNotifier {
         aboveNoise && ((!_continuous && !_monitoringReply) || voiced);
     _rms = rms;
     _speech = speech;
+    // 0.25 约等于大声说话；开方后低音量也能看出波形，静音则接近 0。
+    final target = math.sqrt((rms / 0.25).clamp(0.0, 1.0));
+    final smoothed = math.max(target, _inputLevel * 0.72);
+    if ((smoothed - _inputLevel).abs() > 0.004) {
+      _inputLevel = smoothed;
+      if (!_disposed) inputLevel.value = smoothed;
+    }
     if (energy == 0) _zeroFrames++;
     // 非对称跟踪：低于底噪时快速下降；高于底噪时仅用无周期性（非语音）帧
     // 缓慢上浮，让持续环境噪声能抬高底噪而不被语音拉高。
@@ -1561,6 +1578,8 @@ class VoiceActivationController extends ChangeNotifier {
     _captureTick = _now();
     _captureElapsed = Duration.zero;
     phase = VoiceActivationPhase.listening;
+    _inputLevel = 0;
+    if (!_disposed) inputLevel.value = 0;
     error = null;
     _diagnosticEvent(_monitoringReply ? '继续播报监听' : '回到连续听写');
     _notify();
@@ -1759,6 +1778,8 @@ class VoiceActivationController extends ChangeNotifier {
     }
     final epoch = _epoch;
     phase = VoiceActivationPhase.transcribing;
+    _inputLevel = 0;
+    if (!_disposed) inputLevel.value = 0;
     error = null;
     // 新的一次请求：先把上一次（若还挂着）的取消信号收掉，避免两个信号并存。
     _transcribeSignal?.cancel('开始新的转写');
@@ -1897,6 +1918,8 @@ class VoiceActivationController extends ChangeNotifier {
       if (phase != VoiceActivationPhase.paused) {
         phase = VoiceActivationPhase.listening;
       }
+      _inputLevel = 0;
+      if (!_disposed) inputLevel.value = 0;
       error = message;
       _notify();
       return;
@@ -2027,6 +2050,8 @@ class VoiceActivationController extends ChangeNotifier {
     transcript = null;
     _retryAudio = null;
     phase = VoiceActivationPhase.off;
+    _inputLevel = 0;
+    if (!_disposed) inputLevel.value = 0;
     _resetAudio();
     _diagnosticEvent('监听与录音已停止');
     _notify();
@@ -2069,6 +2094,7 @@ class VoiceActivationController extends ChangeNotifier {
     _watchdog = null;
     _diagnosticsTimer?.cancel();
     diagnostics.dispose();
+    inputLevel.dispose();
     unawaited(stop().then((_) => _device(source.dispose)));
     super.dispose();
   }

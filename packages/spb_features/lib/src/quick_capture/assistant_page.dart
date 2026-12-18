@@ -57,10 +57,60 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
 
   final _scroll = ScrollController();
 
+  /// 底部大输入框默认折叠为语音坞；只有需要核对/编辑草稿时才展开。
+  bool _composerExpanded = false;
+
   @override
   void dispose() {
     _scroll.dispose();
     super.dispose();
+  }
+
+  @override
+  void _onDraftChangedForPage() {
+    // 发送成功清空草稿后自动收回；用户正在输入（有焦点）时不打断。
+    if (_composerExpanded &&
+        _controller.text.trim().isEmpty &&
+        !_focusNode.hasFocus &&
+        !_busy) {
+      _composerExpanded = false;
+    }
+  }
+
+  @override
+  void _onHandsFreeDraftReview() {
+    if (!mounted || _composerExpanded) return;
+    setState(() => _composerExpanded = true);
+  }
+
+  @override
+  void _onHandsFreeSubmitted() {
+    _focusNode.unfocus();
+    if (mounted && _composerExpanded) {
+      setState(() => _composerExpanded = false);
+    }
+  }
+
+  void _expandComposer() {
+    if (_composerExpanded) return;
+    setState(() => _composerExpanded = true);
+  }
+
+  void _collapseComposer() {
+    _focusNode.unfocus();
+    if (!_composerExpanded) return;
+    setState(() => _composerExpanded = false);
+  }
+
+  bool get _waveformActive {
+    final voice = widget.voiceActivation;
+    if (voice == null || _handsFreeManaged) return false;
+    return switch (voice.phase) {
+      VoiceActivationPhase.listening ||
+      VoiceActivationPhase.recording ||
+      VoiceActivationPhase.enrolling => true,
+      _ => false,
+    };
   }
 
   @override
@@ -282,74 +332,155 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     // 桌面端有物理键盘：进入助手页就聚焦输入框（可直接打字 + Enter 提交）。
     // 移动端自动开麦时不抢焦点，否则软键盘会盖住语音界面（§6.125 §11.32）。
     final desktop = SpbTheme.isDesktopTheme(theme);
-    return Padding(
-      padding: EdgeInsets.only(top: compact ? SpbSpacing.xs : SpbSpacing.md),
-      child: Row(
-        key: _draftAnchorKey,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: Focus(
-              onKeyEvent: _onKey,
-              child: TextField(
-                key: const ValueKey('overlay-input'),
-                controller: _controller,
-                focusNode: _focusNode,
-                autofocus:
-                    widget.autofocus && (!widget.autoStartVoice || desktop),
-                enabled: !_busy && !_fillBusy,
-                minLines: 1,
-                maxLines: lines,
-                keyboardType: TextInputType.multiline,
-                style: theme.textTheme.headlineSmall?.copyWith(height: 1.35),
-                decoration: InputDecoration(
-                  hintText: widget.dragDrop.isSupported
-                      ? '输入消息…（可拖入文件）'
-                      : '输入消息…',
-                  hintMaxLines: 1,
-                  isDense: true,
-                  filled: true,
-                  fillColor: scheme.surfaceContainerLow,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: SpbSpacing.md,
-                    vertical: SpbSpacing.sm,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: SpbRadius.inputAll,
-                    borderSide: BorderSide(color: scheme.outlineVariant),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: SpbRadius.inputAll,
-                    borderSide: BorderSide(color: scheme.primary, width: 2),
-                  ),
-                  suffixIcon: IconButton(
-                    key: const ValueKey('overlay-attach'),
-                    tooltip: widget.dragDrop.isSupported
-                        ? '添加文件（也可直接拖入）'
-                        : '添加文件',
-                    onPressed:
-                        _fillMode || _attachments.loading || _busy || _fillBusy
-                        ? null
-                        : _pickFiles,
-                    icon: const Icon(Icons.attach_file),
-                  ),
+    final expanded = _composerExpanded;
+    final canAttach =
+        !_fillMode && !_attachments.loading && !_busy && !_fillBusy;
+    final canSubmit = _canSubmit && !_hasOversizedAttachment;
+    final waveform = AssistantWaveform(
+      key: const ValueKey('hands-free-waveform'),
+      level: widget.voiceActivation?.inputLevel,
+      active: _waveformActive,
+      color: scheme.primary,
+    );
+    final attach = IconButton(
+      key: const ValueKey('overlay-attach'),
+      tooltip: widget.dragDrop.isSupported ? '添加文件（也可直接拖入）' : '添加文件',
+      onPressed: canAttach ? _pickFiles : null,
+      icon: const Icon(Icons.attach_file),
+    );
+    final submit = FilledButton(
+      key: const ValueKey('overlay-submit'),
+      onPressed: canSubmit ? _handleSubmit : null,
+      style: FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.md),
+      ),
+      child: Text(_busy ? '发送中' : '发送'),
+    );
+    final field = Focus(
+      onKeyEvent: _onKey,
+      child: TextField(
+        key: const ValueKey('overlay-input'),
+        controller: _controller,
+        focusNode: _focusNode,
+        autofocus: widget.autofocus && (!widget.autoStartVoice || desktop),
+        enabled: !_busy && !_fillBusy,
+        minLines: 1,
+        maxLines: expanded ? lines : 1,
+        keyboardType: TextInputType.multiline,
+        textInputAction: expanded
+            ? TextInputAction.newline
+            : TextInputAction.done,
+        onTap: expanded ? null : _expandComposer,
+        onChanged: expanded ? null : (_) => _expandComposer(),
+        style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
+        decoration: expanded
+            ? InputDecoration(
+                hintText: widget.dragDrop.isSupported
+                    ? '输入消息…（可拖入文件）'
+                    : '输入消息…',
+                hintMaxLines: 1,
+                isDense: true,
+                filled: true,
+                fillColor: scheme.surface,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: SpbSpacing.md,
+                  vertical: SpbSpacing.sm,
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: SpbRadius.inputAll,
+                  borderSide: BorderSide(color: scheme.outlineVariant),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: SpbRadius.inputAll,
+                  borderSide: BorderSide(color: scheme.primary, width: 2),
+                ),
+              )
+            : InputDecoration(
+                hintText: _hasDraft ? null : '轻点输入',
+                hintMaxLines: 1,
+                isDense: true,
+                filled: false,
+                border: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: SpbSpacing.sm,
+                  vertical: SpbSpacing.sm,
                 ),
               ),
+      ),
+    );
+    final composer = Container(
+      key: ValueKey(
+        expanded ? 'hands-free-composer-expanded' : 'hands-free-composer',
+      ),
+      decoration: BoxDecoration(
+        color: expanded ? scheme.surfaceContainerLow : scheme.surface,
+        borderRadius: SpbRadius.inputAll,
+        border: Border.all(
+          color: expanded ? scheme.outlineVariant : Colors.transparent,
+        ),
+        boxShadow: expanded
+            ? [
+                BoxShadow(
+                  color: scheme.shadow.withValues(alpha: .12),
+                  blurRadius: 16,
+                  offset: const Offset(0, -4),
+                ),
+              ]
+            : null,
+      ),
+      padding: EdgeInsets.all(expanded ? SpbSpacing.sm : 0),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Visibility(
+            visible: expanded,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '编辑草稿',
+                    key: const ValueKey('hands-free-composer-title'),
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('hands-free-composer-collapse'),
+                  onPressed: _collapseComposer,
+                  icon: const Icon(Icons.expand_more),
+                  label: const Text('收起'),
+                ),
+              ],
             ),
           ),
-          const SizedBox(width: SpbSpacing.sm),
-          FilledButton(
-            key: const ValueKey('overlay-submit'),
-            onPressed: _canSubmit && !_hasOversizedAttachment
-                ? _handleSubmit
-                : null,
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(horizontal: SpbSpacing.md),
+          Row(
+            key: const ValueKey('hands-free-composer-row'),
+            crossAxisAlignment: expanded
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.center,
+            children: [
+              waveform,
+              const SizedBox(width: SpbSpacing.sm),
+              Expanded(child: field),
+              const SizedBox(width: SpbSpacing.xs),
+              expanded ? const SizedBox.shrink() : attach,
+              expanded ? const SizedBox.shrink() : submit,
+            ],
+          ),
+          Visibility(
+            visible: expanded,
+            child: Padding(
+              padding: const EdgeInsets.only(top: SpbSpacing.sm),
+              child: Row(children: [attach, const Spacer(), submit]),
             ),
-            child: Text(_busy ? '发送中' : '发送'),
           ),
         ],
       ),
+    );
+    return Padding(
+      key: _draftAnchorKey,
+      padding: EdgeInsets.only(top: compact ? SpbSpacing.xs : SpbSpacing.sm),
+      child: composer,
     );
   }
 
@@ -758,7 +889,7 @@ class _HandsFreeNotice extends StatelessWidget {
               key: const ValueKey('hands-free-feedback'),
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(color: color),
+              style: theme.textTheme.bodyMedium?.copyWith(color: color),
             ),
           ),
         ),
@@ -797,7 +928,7 @@ class _TranscriptionWaitState extends State<_TranscriptionWait> {
       Text(
         _timer.tick == 0 ? '正在转写…' : '转写已等 ${_timer.tick} 秒',
         semanticsLabel: '正在转写',
-        style: Theme.of(context).textTheme.titleMedium,
+        style: Theme.of(context).textTheme.bodyMedium,
       ),
       TextButton(
         key: const ValueKey('hands-free-cancel-transcription'),

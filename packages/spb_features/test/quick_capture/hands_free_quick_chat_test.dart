@@ -286,6 +286,12 @@ void main() {
   late _FakeSubmit submit;
   late _FakeDecide decide;
 
+  Future<void> pumpFrames(WidgetTester tester) async {
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+  }
+
   /// 必须在 testWidgets 内创建：setUp 属于真实异步 zone，widget 测试的 fake
   /// async 等待那里的 Future 会永远挂起（采集启动不了）。
   void createVoice({
@@ -755,6 +761,123 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('免手页默认折叠为语音坞，点输入才展开，发送后收回', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(initialText: '', autoStartVoice: true));
+    await pumpFrames(tester);
+
+    expect(
+      find.byKey(const ValueKey('hands-free-composer-expanded')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey('hands-free-composer-title')),
+      findsNothing,
+    );
+    final input = find.byKey(const ValueKey('overlay-input'));
+    expect(tester.widget<TextField>(input).maxLines, 1);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('hands-free-composer'))).height,
+      lessThan(120),
+      reason: '正常语音流程里底部只占一条紧凑语音坞，不应回到大输入框',
+    );
+
+    await tester.tap(input);
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-composer-title')),
+      findsOneWidget,
+    );
+    expect(tester.widget<TextField>(input).maxLines, greaterThan(1));
+    expect(
+      tester.widget<TextField>(input).focusNode!.hasFocus,
+      isTrue,
+      reason: '点开编辑后焦点不能丢，否则软键盘会闪退',
+    );
+
+    await tester.tap(
+      find.byKey(const ValueKey('hands-free-composer-collapse')),
+    );
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-composer-title')),
+      findsNothing,
+    );
+    expect(tester.widget<TextField>(input).maxLines, 1);
+
+    await tester.enterText(input, '直接打字');
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-composer-title')),
+      findsOneWidget,
+      reason: '直接打字也应展开编辑器，不能让光标困在单行条里',
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('hands-free-composer-collapse')),
+    );
+    await pumpFrames(tester);
+    await tester.tap(input);
+    await pumpFrames(tester);
+    await tester.enterText(input, '发送后收回');
+    await pumpFrames(tester);
+    await tester.tap(find.byKey(const ValueKey('overlay-submit')));
+    await pumpFrames(tester);
+    expect(
+      find.byKey(const ValueKey('hands-free-composer-title')),
+      findsNothing,
+    );
+    expect(submit.calls, ['发送后收回']);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+  });
+
+  testWidgets('波形只在接收语音时激活，转写/关麦时静止', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(initialText: '', autoStartVoice: true));
+    await pumpFrames(tester);
+
+    AssistantWaveform waveform() => tester.widget<AssistantWaveform>(
+      find.byKey(const ValueKey('hands-free-waveform')),
+    );
+    expect(waveform().active, isTrue);
+    expect(voice.inputLevel.value, 0);
+
+    // 投喂真实 PCM 帧，控制器应把电平推给波形而不触发整页重建。
+    for (var frame = 0; frame < 8; frame++) {
+      final bytes = Uint8List(640);
+      final pcm = ByteData.sublistView(bytes);
+      for (var i = 0; i < 320; i++) {
+        final t = (i + frame * 320) / 16000;
+        pcm.setInt16(
+          i * 2,
+          (6000 * math.sin(2 * math.pi * 440 * t)).round(),
+          Endian.little,
+        );
+      }
+      source.stream!.add(bytes);
+    }
+    await pumpFrames(tester);
+    expect(voice.inputLevel.value, greaterThan(0));
+    expect(waveform().active, isTrue);
+
+    voice
+      ..phase = VoiceActivationPhase.transcribing
+      ..notifyListeners();
+    await pumpFrames(tester);
+    expect(waveform().active, isFalse);
+    expect(find.byKey(const ValueKey('hands-free-waveform')), findsOneWidget);
+
+    voice
+      ..phase = VoiceActivationPhase.off
+      ..notifyListeners();
+    await pumpFrames(tester);
+    expect(waveform().active, isFalse);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await pumpFrames(tester);
+  });
+
   testWidgets('唤醒录音已在采集中时进入免手页：并入本句而不是报无法开始', (tester) async {
     createVoice();
     // 模拟唤醒路径：控制器已在 recorder 相位录音，页面随后才挂载。
@@ -1037,12 +1160,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(screen.enabled, isFalse, reason: '页面关闭后不能把常亮留给其他页面');
   });
-
-  Future<void> pumpFrames(WidgetTester tester) async {
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 10));
-    }
-  }
 
   testWidgets('助手页展示当前操作，正文完成时折叠，等待语音时仍可查看失败项', (tester) async {
     createVoice();
@@ -2096,7 +2213,7 @@ void main() {
     }
   });
 
-  testWidgets('回复正文用大字号，状态变化有 liveRegion 播报', (tester) async {
+  testWidgets('回复正文用可读正文字号，状态变化有 liveRegion 播报', (tester) async {
     createVoice();
     final reply = _FakeVoiceReply(
       const QuickCaptureVoiceReplyResult(
@@ -2121,8 +2238,8 @@ void main() {
     );
     expect(
       body.textStyle?.fontSize,
-      greaterThanOrEqualTo(18),
-      reason: '免手场景下回复正文不能是页面上最小的字',
+      greaterThanOrEqualTo(16),
+      reason: '免手场景下回复正文保持可读正文字号，不靠字号层级压过状态',
     );
     expect(
       tester.getTopLeft(find.byKey(const ValueKey('hands-free-reply-text'))).dy,
@@ -2478,6 +2595,11 @@ void main() {
     expect(find.text('已整合为问题并填入草稿，请确认后发送'), findsOneWidget);
     expect(find.text('提示：已补全问句'), findsOneWidget);
     expect(find.text('改写差异：明天下午三点开会 → 请问明天下午三点开会吗？'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('hands-free-composer-title')),
+      findsOneWidget,
+      reason: '需要用户确认的整合结果应展开浮动编辑器',
+    );
   });
 
   testWidgets('免手页 question 无变更时把警告显示在提示里', (tester) async {

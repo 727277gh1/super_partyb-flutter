@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:spb_design/spb_design.dart';
 import 'package:spb_domain/spb_domain.dart';
@@ -120,7 +121,7 @@ class AssistantHeader extends StatelessWidget {
         key: const ValueKey('hands-free-status'),
         maxLines: compact ? 1 : 2,
         overflow: TextOverflow.ellipsis,
-        style: theme.textTheme.bodyLarge?.copyWith(color: statusColor),
+        style: theme.textTheme.bodyMedium?.copyWith(color: statusColor),
       ),
     );
     return LayoutBuilder(
@@ -199,6 +200,101 @@ class AssistantHeader extends StatelessWidget {
       },
     );
   }
+}
+
+/// 麦克风输入波形：只消费平台归一化后的音量，不接触原始音频。
+///
+/// 波形是装饰性反馈，状态仍由顶栏/语音坞文字播报；因此这里排除语义树，
+/// 避免每 20 ms 的电平变化打断读屏。没有无限动画，减少动效时也保持静态。
+class AssistantWaveform extends StatelessWidget {
+  const AssistantWaveform({
+    super.key,
+    required this.level,
+    required this.active,
+    this.color,
+    this.width = 48,
+    this.height = 28,
+  });
+
+  final ValueListenable<double>? level;
+  final bool active;
+  final Color? color;
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveColor = color ?? Theme.of(context).colorScheme.primary;
+    Widget paint(double value) => RepaintBoundary(
+      child: ExcludeSemantics(
+        child: CustomPaint(
+          size: Size(width, height),
+          painter: _WaveformPainter(
+            level: active ? value.clamp(0.0, 1.0) : 0,
+            active: active,
+            color: effectiveColor,
+          ),
+        ),
+      ),
+    );
+    final notifier = level;
+    return SizedBox(
+      width: width,
+      height: height,
+      child: notifier == null
+          ? paint(0)
+          : ValueListenableBuilder<double>(
+              valueListenable: notifier,
+              builder: (_, value, _) => paint(value),
+            ),
+    );
+  }
+}
+
+class _WaveformPainter extends CustomPainter {
+  const _WaveformPainter({
+    required this.level,
+    required this.active,
+    required this.color,
+  });
+
+  final double level;
+  final bool active;
+  final Color color;
+
+  // 固定权重让同一电平也呈现波浪轮廓；电平变化时各柱按比例起伏。
+  static const _weights = [0.34, 0.62, 0.86, 1.0, 0.78, 0.52, 0.3];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const gap = 2.0;
+    final barWidth =
+        (size.width - gap * (_weights.length - 1)) / _weights.length;
+    final centerY = size.height / 2;
+    final paint = Paint()
+      ..color = active ? color : color.withValues(alpha: 0.32);
+    for (var i = 0; i < _weights.length; i++) {
+      final height = active
+          ? 2.0 + (size.height - 2.0) * _weights[i] * (0.12 + 0.88 * level)
+          : 1.5;
+      final left = i * (barWidth + gap);
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(left + barWidth / 2, centerY),
+          width: barWidth,
+          height: height.clamp(1.5, size.height),
+        ),
+        Radius.circular(barWidth / 2),
+      );
+      canvas.drawRRect(rect, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WaveformPainter oldDelegate) =>
+      oldDelegate.level != level ||
+      oldDelegate.active != active ||
+      oldDelegate.color != color;
 }
 
 enum AssistantTtsState {
@@ -304,7 +400,7 @@ class AssistantThinking extends StatelessWidget {
                   ? 1
                   : 3,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(
+              style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
@@ -380,8 +476,9 @@ class AssistantExchange extends StatelessWidget {
                 utterance.trim(),
                 maxLines: preview ? 2 : 8,
                 overflow: TextOverflow.ellipsis,
-                style: (preview ? textTheme.bodyLarge : textTheme.titleLarge)
-                    ?.copyWith(color: scheme.onSecondaryContainer),
+                style: textTheme.bodyLarge?.copyWith(
+                  color: scheme.onSecondaryContainer,
+                ),
               ),
             ),
           ),
@@ -398,7 +495,7 @@ class AssistantExchange extends StatelessWidget {
             reply,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
-            style: textTheme.titleMedium,
+            style: textTheme.bodyMedium,
           )
         else if (reply.trim().isNotEmpty)
           KeyedSubtree(
@@ -408,7 +505,7 @@ class AssistantExchange extends StatelessWidget {
               text: reply,
               isStreaming: streaming,
               showBubble: false,
-              textStyle: textTheme.titleLarge,
+              textStyle: textTheme.bodyLarge,
               onLinkTap: null,
             ),
           ),

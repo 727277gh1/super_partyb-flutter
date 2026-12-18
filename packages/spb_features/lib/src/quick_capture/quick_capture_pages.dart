@@ -2288,6 +2288,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           showWarnings ? HintKind.warn : HintKind.info,
         );
       });
+      _onHandsFreeDraftReview();
       return;
     }
     if (result is VoiceDecisionFailed) {
@@ -2313,6 +2314,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           _editSession.lastChanges.isEmpty ? '未产生改动，草稿不变' : '已改写草稿；可撤销或继续编辑',
           HintKind.info,
         );
+        if (_editSession.lastChanges.isNotEmpty) _onHandsFreeDraftReview();
       case VoiceDecisionEffect.duplicate:
         _hint = const Hint('与上一句重复，未重复追加', HintKind.info);
       case VoiceDecisionEffect.stale:
@@ -2508,6 +2510,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
             HintKind.info,
           ),
         );
+        if (_editSession.lastChanges.isNotEmpty) _onHandsFreeDraftReview();
         return true;
       }
       // 版本已变化（用户手改/另一次改写先落地）：旧上下文立即失效，不再阻塞提交。
@@ -2779,6 +2782,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _hint = const Hint('已手动修改草稿，未完成的那句语音已作废', HintKind.info);
       }
     }
+    _onDraftChangedForPage();
     setState(() {});
   }
 
@@ -2999,6 +3003,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     _controller.clear();
     _attachments.clear();
+    _onHandsFreeSubmitted();
     _hint = result.hasFailedUploads
         ? Hint(
             '已发送，但 ${result.failedUploads.length} 个附件失败：'
@@ -3025,6 +3030,15 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _onSessionChanged() {
     if (mounted) setState(() {});
   }
+
+  /// 草稿文本变化后的页面钩子（免手页用它收起/展开浮动编辑器）。
+  void _onDraftChangedForPage() {}
+
+  /// 需要用户核对草稿时调用（go-api 问题整合、改写 diff 等）。
+  void _onHandsFreeDraftReview() {}
+
+  /// 提交成功并清空草稿后调用；免手页据此收起浮动编辑器。
+  void _onHandsFreeSubmitted() {}
 
   void _startVoiceReply({required String input, required String requestId}) {
     _handsFreeNotice = null;

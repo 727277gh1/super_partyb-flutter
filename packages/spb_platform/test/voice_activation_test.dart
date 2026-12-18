@@ -389,6 +389,33 @@ void main() {
     expect(diagnosticUpdates, stopped);
   });
 
+  test('输入电平随真实语音帧更新，停止与转写时归零', () async {
+    await controller.initialize();
+    await controller.startContinuousListening();
+    expect(controller.phase, VoiceActivationPhase.listening);
+    expect(controller.inputLevel.value, 0);
+    source.feed(phrase());
+    expect(
+      controller.inputLevel.value,
+      greaterThan(0),
+      reason: '连续听写收到语音帧后应产生真实波形电平',
+    );
+    expect(controller.phase, VoiceActivationPhase.recording);
+    await controller.stopContinuous();
+    expect(controller.inputLevel.value, 0);
+
+    // 转写开始时也要把电平归零，避免波形停在上一帧被误读为仍在录音。
+    final pending = transcription = Completer<String>();
+    await controller.startContinuousListening();
+    source.feed(phrase());
+    source.feed(silence(65));
+    await flush();
+    expect(controller.phase, VoiceActivationPhase.transcribing);
+    expect(controller.inputLevel.value, 0);
+    pending.complete('');
+    await flush();
+  });
+
   test('重置噪声只在监听时生效，不清除模板或影响指令录音', () async {
     await controller.setEnabled(true);
     final random = math.Random(29);
