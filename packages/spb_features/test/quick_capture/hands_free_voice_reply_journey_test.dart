@@ -872,6 +872,16 @@ void main() {
         .onPlaybackEnded!;
     await tester.tap(find.byKey(const ValueKey('hands-free-skip-playback')));
     await j.pump();
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.skip,
+      reason: '跳过剩余播放后头像应给一次短反应',
+    );
     expect(j.source.active, isTrue, reason: '跳过剩余播放后按原授权续听');
     final starts = j.source.starts;
     ended(AgentMediaPlaybackEnd.completed);

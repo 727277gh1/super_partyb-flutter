@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:spb_api/spb_api.dart';
 import 'package:spb_domain/spb_domain.dart';
 import 'package:spb_features/spb_features.dart';
+import 'package:spb_models/spb_models.dart';
 import 'package:spb_platform/spb_platform.dart';
 
 /// 免手页作为**助手页**的形态用例（§6.125 §11.21）。
@@ -228,6 +229,7 @@ void main() {
     List<AgentFileItem> narration = const [],
     Completer<QuickCaptureVoiceReplyResult>? hold,
     HandsFreeTurnsLoader? loadTurns,
+    HandsFreeAgentLoader? loadAgent,
     DragDropCapability? dragDrop,
     List<DroppedFile> initialFiles = const [],
     TargetPlatform? platform,
@@ -253,6 +255,7 @@ void main() {
             _Reply(result, narration: narration, hold: hold),
         loadTurns: loadTurns,
         agentNameOf: agentNameOf,
+        loadAgent: loadAgent,
         loadVoiceReplyMedia: loadMedia,
         createVoiceReplyPlayer: createPlayer,
       ),
@@ -333,6 +336,113 @@ void main() {
 
     expect(find.text('a1'), findsNothing);
     expect(find.text('季度复盘'), findsWidgets);
+  });
+
+  testWidgets('点击头像展示当前助手只读配置，不渲染凭据或提示词', (tester) async {
+    createVoice();
+    Agent? requested;
+    await tester.pumpWidget(
+      build(
+        result: knownResult,
+        agentNameOf: (id) => id == 'a1' ? '小 P' : null,
+        loadAgent: (id) async {
+          requested = Agent(
+            id: id,
+            name: '小 P',
+            groupName: '复盘组',
+            description: '负责整理会议纪要',
+            contentMd: 'SECRET_PROMPT_SHOULD_NOT_RENDER',
+            skills: const ['会议纪要', '检索'],
+            tags: const ['复盘'],
+            status: 'active',
+            providerType: 'pigo',
+            providerConfig: const {
+              'api_key_ref': 'SECRET_REF_SHOULD_NOT_RENDER',
+            },
+            env: const {'API_KEY': 'SECRET_ENV_SHOULD_NOT_RENDER'},
+            defaultModelId: 'deepseek-v4.1-flash',
+            modelTier: 'large',
+            ttsProfileId: 'calm',
+          );
+          return requested;
+        },
+      ),
+    );
+    await pumpFrames(tester);
+    await send(tester);
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.send,
+      reason: '发送成功后头像应给一次短反应',
+    );
+
+    await tester.tap(find.byKey(const ValueKey('hands-free-agent-avatar')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('hands-free-agent-sheet')),
+      findsOneWidget,
+    );
+    expect(requested?.id, 'a1');
+    expect(find.text('小 P'), findsWidgets);
+    expect(find.text('负责整理会议纪要'), findsOneWidget);
+    expect(find.text('pigo'), findsOneWidget);
+    expect(find.text('large · deepseek-v4.1-flash'), findsOneWidget);
+    expect(find.text('会议纪要'), findsOneWidget);
+    expect(find.text('复盘'), findsOneWidget);
+    expect(find.textContaining('SECRET_'), findsNothing);
+    expect(find.textContaining('只读信息'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const ValueKey('hands-free-agent-sheet-close')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('hands-free-agent-sheet')), findsNothing);
+  });
+
+  testWidgets('头像触控目标不小于 48dp', (tester) async {
+    createVoice();
+    await tester.pumpWidget(build(result: knownResult));
+    await pumpFrames(tester);
+    final size = tester.getSize(
+      find.byKey(const ValueKey('hands-free-agent-avatar')),
+    );
+    expect(size.width, greaterThanOrEqualTo(48));
+    expect(size.height, greaterThanOrEqualTo(48));
+  });
+
+  testWidgets('提交前没有绑定助手时，头像弹层说明自动路由而不伪造配置', (tester) async {
+    createVoice();
+    var loads = 0;
+    await tester.pumpWidget(
+      build(
+        result: knownResult,
+        loadAgent: (id) async {
+          loads++;
+          return null;
+        },
+      ),
+    );
+    await pumpFrames(tester);
+
+    await tester.tap(find.byKey(const ValueKey('hands-free-agent-avatar')));
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('hands-free-agent-sheet-auto')),
+      findsOneWidget,
+    );
+    expect(find.text('自动路由'), findsOneWidget);
+    expect(find.textContaining('尚未确定执行助手'), findsOneWidget);
+    expect(loads, 0, reason: '提交前没有 agent_id，不能拿上次落点冒充当前助手');
+
+    await tester.tap(
+      find.byKey(const ValueKey('hands-free-agent-sheet-close')),
+    );
+    await tester.pumpAndSettle();
   });
 
   testWidgets('同一助手的正文块不重复顶栏身份，播报图标仍在', (tester) async {

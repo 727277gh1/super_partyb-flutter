@@ -63,6 +63,9 @@ typedef HandsFreeTurnsLoader = Future<List<HandsFreeTurn>> Function(
   String groupId,
 );
 
+/// 读取当前助手的安全配置（只读；不展示 provider_config / env / 提示词）。
+typedef HandsFreeAgentLoader = Future<Agent?> Function(String agentId);
+
 abstract class QuickCaptureHost extends StatefulWidget {
   const QuickCaptureHost({
     super.key,
@@ -458,6 +461,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _skipReplyPlayback() {
     if (!_handsFreeManaged) return;
     _logHandsFree('跳过播放');
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.skip);
     setState(() => _setPlaybackHint('已跳过剩余播放'));
     unawaited(
       _settleReplyRound(
@@ -476,6 +480,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _stopReplyPlaybackAndListen() {
     if (!_handsFreeManaged) return;
     _logHandsFree('停止播报并暂停监听');
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.stop);
     _capture.suppressListening();
     _pauseReplyLoop('已停止播报，暂停监听');
   }
@@ -1531,6 +1536,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         return false;
       case ReplyPlaybackStage.waiting:
         if (command != LocalVoiceCommand.cancelWait) return false;
+        _onHandsFreeAvatarReaction(AssistantAvatarReactionType.cancel);
         _stopVoiceReplyWaiting();
         return true;
       case ReplyPlaybackStage.playing:
@@ -2432,6 +2438,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       await (voice?.stopContinuous() ?? Future<void>.value());
     }
     if (!mounted || epoch != _voiceActionEpoch || _syncAccountScope()) return;
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.cancel);
     setState(() => _hint = const Hint('已取消本次语音输入，草稿已保留', HintKind.info));
   }
 
@@ -2976,7 +2983,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _invalidateHandsFree();
         _capture.detach();
       }
-      _hint = switch ((result.status, outcome.thrownError)) {
+      final failure = switch ((result.status, outcome.thrownError)) {
         (SubmissionAcceptance.acceptanceUnknown, _) => const Hint(
           '受理结果未知，草稿已保留；重试会复用同一请求键',
           HintKind.warn,
@@ -2984,6 +2991,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         (_, final error?) => Hint('提交失败：${error.message}', HintKind.error),
         _ => Hint(result.error?.message ?? '提交失败', HintKind.error),
       };
+      _hint = failure;
+      if (handsFree && failure.kind == HintKind.error) {
+        _onHandsFreeAvatarReaction(AssistantAvatarReactionType.error);
+      }
       return;
     }
     _logHandsFree('已投递', {
@@ -3039,6 +3050,15 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
 
   /// 提交成功并清空草稿后调用；免手页据此收起浮动编辑器。
   void _onHandsFreeSubmitted() {}
+
+  /// 语音/页面动作真正生效后的短反应（免手页头像用；不做业务决策）。
+  void _onHandsFreeAvatarReaction(AssistantAvatarReactionType type) {}
+
+  /// 「停止等待」按钮与语音「算了」共用：先给反应，再撤本地资格。
+  void _stopWaitingFromUi() {
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.cancel);
+    _stopVoiceReplyWaiting();
+  }
 
   void _startVoiceReply({required String input, required String requestId}) {
     _handsFreeNotice = null;
@@ -3517,6 +3537,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (pending != null) _continuousSession.discardUtterance(pending);
     final keepListening = voice.continuousMode;
     _logHandsFree('丢掉录音重说');
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.cancel);
     voice.cancelRecording();
     setState(
       () => _hint = Hint(
@@ -3732,6 +3753,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   void _skipUnresolvedUtterance() {
     if (!_decisions.hasUnresolved) return;
     _logHandsFree('跳过没听清的一句');
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.skip);
     _decisions.skip();
     setState(() => _hint = const Hint('已跳过没听清的那句，草稿未变；可以重新说一次', HintKind.info));
   }

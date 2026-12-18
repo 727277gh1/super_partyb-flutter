@@ -1852,6 +1852,16 @@ void main() {
     );
     await tester.tap(find.byKey(const ValueKey('hands-free-stop-waiting')));
     await pumpFrames(tester);
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.cancel,
+      reason: '停止等待/说“算了”后头像应给一次短反应',
+    );
     expect(reply.disposed, isTrue);
     expect(find.text('已取得正文'), findsOneWidget);
     expect(find.textContaining('已停止本地等待'), findsOneWidget);

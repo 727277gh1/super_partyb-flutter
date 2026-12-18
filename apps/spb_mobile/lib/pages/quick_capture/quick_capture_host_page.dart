@@ -182,6 +182,7 @@ class QuickCaptureHostPage extends ConsumerWidget {
         // 助手页标题里的 agent 名：服务端 group 列表不带名字，名称表在装配层。
         // 只在轮次绑定后才有 agent_id，未知名时页面显示中性的「助手」。
         agentNameOf: agentNames == null ? null : (id) => agentNames[id],
+        loadAgent: (agentId) => ref.read(agentsApiProvider).getAgent(agentId),
         autoStartVoice: handsFree,
         dragDrop: ref.watch(dragDropCapabilityProvider),
         onClose: close,

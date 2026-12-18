@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -69,6 +70,10 @@ class AssistantHeader extends StatelessWidget {
     required this.onClose,
     this.onEndCapture,
     this.onExpand,
+    this.avatarMood = AssistantAvatarMood.idle,
+    this.avatarReaction,
+    this.avatarLevel,
+    this.onAvatarTap,
     this.compact = false,
   });
 
@@ -81,6 +86,10 @@ class AssistantHeader extends StatelessWidget {
   final VoidCallback? onEndCapture;
   final VoidCallback? onExpand;
   final VoidCallback onClose;
+  final AssistantAvatarMood avatarMood;
+  final AssistantAvatarReaction? avatarReaction;
+  final ValueListenable<double>? avatarLevel;
+  final VoidCallback? onAvatarTap;
   final bool compact;
 
   @override
@@ -88,6 +97,16 @@ class AssistantHeader extends StatelessWidget {
     final theme = Theme.of(context);
     final title = Row(
       children: [
+        AssistantAvatar(
+          key: const ValueKey('hands-free-agent-avatar'),
+          initial: identity.initial,
+          mood: avatarMood,
+          reaction: avatarReaction,
+          level: avatarLevel,
+          onTap: onAvatarTap,
+          semanticLabel: '查看当前助手：${identity.label}',
+        ),
+        const SizedBox(width: SpbSpacing.xs),
         Flexible(
           child: Text(
             identity.label,
@@ -200,6 +219,239 @@ class AssistantHeader extends StatelessWidget {
       },
     );
   }
+}
+
+enum AssistantAvatarMood { idle, listening, thinking, speaking, error }
+
+enum AssistantAvatarReactionType { skip, cancel, stop, send, error }
+
+@immutable
+class AssistantAvatarReaction {
+  const AssistantAvatarReaction(this.type, this.id);
+
+  final AssistantAvatarReactionType type;
+  final int id;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AssistantAvatarReaction && other.type == type && other.id == id;
+
+  @override
+  int get hashCode => Object.hash(type, id);
+}
+
+/// 助手头像：字母头像 + 状态环 + 一次性短反应，不画完整人脸。
+///
+/// 头像不是装饰按钮：点击查看当前助手的只读配置。状态环只消费真实
+/// `inputLevel`（监听时），短反应只在命令真正生效后播放一次；减少动效时
+/// 保持静态，不引入无限循环动画。
+class AssistantAvatar extends StatefulWidget {
+  const AssistantAvatar({
+    super.key,
+    required this.initial,
+    required this.mood,
+    this.reaction,
+    this.level,
+    this.onTap,
+    this.semanticLabel,
+    this.size = 36,
+  });
+
+  final String initial;
+  final AssistantAvatarMood mood;
+  final AssistantAvatarReaction? reaction;
+  final ValueListenable<double>? level;
+  final VoidCallback? onTap;
+  final String? semanticLabel;
+  final double size;
+
+  @override
+  State<AssistantAvatar> createState() => _AssistantAvatarState();
+}
+
+class _AssistantAvatarState extends State<AssistantAvatar>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _reactionController = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 320),
+    value: 1,
+  );
+  bool _reduceMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion) {
+      _reactionController
+        ..stop()
+        ..value = 1;
+    }
+  }
+
+  @override
+  void didUpdateWidget(AssistantAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.reaction;
+    if (next != null && next.id != oldWidget.reaction?.id) {
+      if (_reduceMotion) {
+        _reactionController.value = 1;
+      } else {
+        _reactionController.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _reactionController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final (background, foreground) = switch (widget.mood) {
+      AssistantAvatarMood.idle => (
+        scheme.surfaceContainerHighest,
+        scheme.onSurfaceVariant,
+      ),
+      AssistantAvatarMood.error => (
+        scheme.errorContainer,
+        scheme.onErrorContainer,
+      ),
+      _ => (scheme.primaryContainer, scheme.onPrimaryContainer),
+    };
+    final accent = switch (widget.mood) {
+      AssistantAvatarMood.idle => scheme.outline,
+      AssistantAvatarMood.error => scheme.error,
+      _ => scheme.primary,
+    };
+    final level = widget.level;
+
+    Widget visual(double inputLevel) {
+      final normalized = inputLevel.clamp(0.0, 1.0);
+      final listening = widget.mood == AssistantAvatarMood.listening;
+      final ringAlpha = listening ? .35 + .5 * normalized : .45;
+      final ringWidth = listening ? 2.0 + 2.0 * normalized : 2.0;
+      return Container(
+        width: widget.size,
+        height: widget.size,
+        decoration: BoxDecoration(
+          color: background,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: accent.withValues(alpha: ringAlpha),
+            width: ringWidth,
+          ),
+          boxShadow: listening && normalized > .02
+              ? [
+                  BoxShadow(
+                    color: accent.withValues(alpha: .18 * normalized),
+                    blurRadius: 8 + 8 * normalized,
+                  ),
+                ]
+              : null,
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          widget.initial,
+          maxLines: 1,
+          style: theme.textTheme.titleMedium?.copyWith(
+            color: foreground,
+            fontWeight: FontWeight.w600,
+            height: 1,
+          ),
+        ),
+      );
+    }
+
+    final content =
+        level != null && widget.mood == AssistantAvatarMood.listening
+        ? ValueListenableBuilder<double>(
+            valueListenable: level,
+            builder: (_, value, _) => visual(value),
+          )
+        : visual(0);
+    final reaction = widget.reaction;
+    final animated = AnimatedBuilder(
+      animation: _reactionController,
+      child: content,
+      builder: (context, child) {
+        if (reaction == null || _reduceMotion) return child!;
+        final t = Curves.easeOutCubic.transform(_reactionController.value);
+        final motion = _avatarMotion(reaction.type, t);
+        return Transform.translate(
+          offset: Offset(motion.dx, motion.dy),
+          child: Transform.rotate(
+            angle: motion.rotation,
+            child: Transform.scale(scale: motion.scale, child: child),
+          ),
+        );
+      },
+    );
+    final target = SizedBox(
+      width: 48,
+      height: 48,
+      child: Center(child: RepaintBoundary(child: animated)),
+    );
+    final label = widget.semanticLabel ?? widget.initial;
+    if (widget.onTap == null) {
+      return Semantics(label: label, child: target);
+    }
+    return Tooltip(
+      message: '查看助手配置',
+      child: Semantics(
+        button: true,
+        label: label,
+        excludeSemantics: true,
+        child: Material(
+          color: Colors.transparent,
+          child: InkResponse(onTap: widget.onTap, radius: 24, child: target),
+        ),
+      ),
+    );
+  }
+}
+
+({double dx, double dy, double rotation, double scale}) _avatarMotion(
+  AssistantAvatarReactionType type,
+  double t,
+) {
+  final envelope = math.sin(math.pi * t);
+  return switch (type) {
+    AssistantAvatarReactionType.skip => (
+      dx: 7 * envelope,
+      dy: 0,
+      rotation: 0,
+      scale: 1 + .03 * envelope,
+    ),
+    AssistantAvatarReactionType.cancel => (
+      dx: 0,
+      dy: 0,
+      rotation: .12 * math.sin(2 * math.pi * t) * (1 - t),
+      scale: 1,
+    ),
+    AssistantAvatarReactionType.stop => (
+      dx: 0,
+      dy: 1.5 * envelope,
+      rotation: 0,
+      scale: 1 - .07 * envelope,
+    ),
+    AssistantAvatarReactionType.send => (
+      dx: 0,
+      dy: -5 * envelope,
+      rotation: 0,
+      scale: 1 + .04 * envelope,
+    ),
+    AssistantAvatarReactionType.error => (
+      dx: 5 * math.sin(3 * math.pi * t) * (1 - t),
+      dy: 0,
+      rotation: 0,
+      scale: 1,
+    ),
+  };
 }
 
 /// 麦克风输入波形：只消费平台归一化后的音量，不接触原始音频。

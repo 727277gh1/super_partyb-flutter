@@ -42,10 +42,14 @@ class AssistantPage extends QuickCaptureHost {
     super.createVoiceReplyPlayer,
     super.screenAwake,
     super.agentNameOf,
+    this.loadAgent,
   });
 
   /// 由桌面宿主在悬浮模式下注入。展开时保留本页的草稿和语音会话。
   final VoidCallback? onExpand;
+
+  /// 读取当前助手的安全配置（只读弹层用）；null 表示宿主未接入。
+  final HandsFreeAgentLoader? loadAgent;
 
   @override
   State<AssistantPage> createState() => _AssistantPageState();
@@ -59,6 +63,10 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
 
   /// 底部大输入框默认折叠为语音坞；只有需要核对/编辑草稿时才展开。
   bool _composerExpanded = false;
+
+  /// 头像短反应：id 每次递增，同一事件不重复播放。
+  AssistantAvatarReaction? _avatarReaction;
+  int _avatarReactionSeq = 0;
 
   @override
   void dispose() {
@@ -86,9 +94,18 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
   @override
   void _onHandsFreeSubmitted() {
     _focusNode.unfocus();
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.send);
     if (mounted && _composerExpanded) {
       setState(() => _composerExpanded = false);
     }
+  }
+
+  @override
+  void _onHandsFreeAvatarReaction(AssistantAvatarReactionType type) {
+    if (!mounted) return;
+    setState(() {
+      _avatarReaction = AssistantAvatarReaction(type, ++_avatarReactionSeq);
+    });
   }
 
   void _expandComposer() {
@@ -111,6 +128,44 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
       VoiceActivationPhase.enrolling => true,
       _ => false,
     };
+  }
+
+  AssistantAvatarMood get _avatarMood {
+    final voice = widget.voiceActivation;
+    if (voice?.phase == VoiceActivationPhase.error ||
+        _hint?.kind == HintKind.error) {
+      return AssistantAvatarMood.error;
+    }
+    if (_handsFreeStage == ReplyPlaybackStage.playing || _isReplyPlaying) {
+      return AssistantAvatarMood.speaking;
+    }
+    if (_currentReply.loading ||
+        _handsFreeStage == ReplyPlaybackStage.waiting ||
+        _decideBusy ||
+        _editBusy ||
+        _continuousStarting ||
+        _continuousSession.isProcessing ||
+        voice?.phase == VoiceActivationPhase.transcribing) {
+      return AssistantAvatarMood.thinking;
+    }
+    if (_waveformActive || _continuousActive) {
+      return AssistantAvatarMood.listening;
+    }
+    return AssistantAvatarMood.idle;
+  }
+
+  Future<void> _showAgentInfo() async {
+    final identity = _currentIdentity;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => AssistantAgentInfoSheet(
+        identity: identity,
+        loadAgent: widget.loadAgent,
+      ),
+    );
   }
 
   @override
@@ -254,6 +309,10 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
     return AssistantHeader(
       compact: compact,
       identity: _currentIdentity,
+      avatarMood: _avatarMood,
+      avatarReaction: _avatarReaction,
+      avatarLevel: widget.voiceActivation?.inputLevel,
+      onAvatarTap: _showAgentInfo,
       status: status,
       statusIcon: icon,
       statusColor: error
@@ -662,7 +721,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
           if (_currentReply.loading)
             AssistantThinking(
               label: '最新一轮 · $waitingLabel',
-              onStop: _stopVoiceReplyWaiting,
+              onStop: _stopWaitingFromUi,
             )
           else if (_currentReply.hint case final latestHint?)
             Text(
@@ -720,7 +779,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
           AssistantThinking(
             label: waitingLabel,
             showLabel: !activeSteps,
-            onStop: _stopVoiceReplyWaiting,
+            onStop: _stopWaitingFromUi,
             onMute: _currentReply.autoPlay && !_hasPlayer
                 ? _revokeAutoplayThisRound
                 : null,
@@ -937,4 +996,353 @@ class _TranscriptionWaitState extends State<_TranscriptionWait> {
       ),
     ],
   );
+}
+
+/// 当前助手的只读配置弹层。
+///
+/// 只展示安全字段：名称、分组、描述、执行器、模型、声音方案、技能与标签。
+/// `provider_config` / `env` / `content_md` 可能含凭据引用或内部提示词，
+/// 不进入界面；配置真源仍在服务端 Agent 记录。
+class AssistantAgentInfoSheet extends StatefulWidget {
+  const AssistantAgentInfoSheet({
+    super.key,
+    required this.identity,
+    this.loadAgent,
+  });
+
+  final AssistantIdentity identity;
+  final HandsFreeAgentLoader? loadAgent;
+
+  @override
+  State<AssistantAgentInfoSheet> createState() =>
+      _AssistantAgentInfoSheetState();
+}
+
+class _AssistantAgentInfoSheetState extends State<AssistantAgentInfoSheet> {
+  Future<Agent?>? _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+  }
+
+  Future<Agent?>? _load() {
+    final id = widget.identity.agentId;
+    final loader = widget.loadAgent;
+    if (id.isEmpty || loader == null) return null;
+    return loader(id);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final maxHeight = MediaQuery.sizeOf(context).height * .72;
+    return SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 560),
+            child: SingleChildScrollView(
+              key: const ValueKey('hands-free-agent-sheet'),
+              padding: const EdgeInsets.fromLTRB(
+                SpbSpacing.lg,
+                0,
+                SpbSpacing.lg,
+                SpbSpacing.lg,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      AssistantAvatar(
+                        initial: widget.identity.initial,
+                        mood: AssistantAvatarMood.idle,
+                        semanticLabel: widget.identity.label,
+                      ),
+                      const SizedBox(width: SpbSpacing.sm),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              widget.identity.label,
+                              key: const ValueKey(
+                                'hands-free-agent-sheet-name',
+                              ),
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (widget.identity.subtitle.isNotEmpty)
+                              Text(
+                                widget.identity.subtitle,
+                                key: const ValueKey(
+                                  'hands-free-agent-sheet-group',
+                                ),
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('hands-free-agent-sheet-close'),
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: SpbSpacing.md),
+                  if (widget.identity.agentId.isEmpty)
+                    _sheetNotice(
+                      context,
+                      key: const ValueKey('hands-free-agent-sheet-auto'),
+                      title: '自动路由',
+                      text: '尚未确定执行助手。发送第一条消息后由服务端判定本轮助手，这里会显示已确定的配置。',
+                    )
+                  else if (widget.loadAgent == null)
+                    _sheetNotice(
+                      context,
+                      key: const ValueKey('hands-free-agent-sheet-unwired'),
+                      title: '未接入助手配置查询',
+                      text: '当前入口没有注入配置查询；仍可继续对话。',
+                    )
+                  else
+                    FutureBuilder<Agent?>(
+                      future: _future,
+                      builder: (context, snapshot) {
+                        if (snapshot.connectionState != ConnectionState.done) {
+                          return const Padding(
+                            key: ValueKey('hands-free-agent-sheet-loading'),
+                            padding: EdgeInsets.all(SpbSpacing.lg),
+                            child: Center(child: CircularProgressIndicator()),
+                          );
+                        }
+                        if (snapshot.hasError) {
+                          return _sheetNotice(
+                            context,
+                            key: const ValueKey('hands-free-agent-sheet-error'),
+                            title: '无法读取助手配置',
+                            text: '请稍后重试；当前仍可继续对话。',
+                          );
+                        }
+                        final agent = snapshot.data;
+                        if (agent == null) {
+                          return _sheetNotice(
+                            context,
+                            key: const ValueKey(
+                              'hands-free-agent-sheet-missing',
+                            ),
+                            title: '未找到助手配置',
+                            text: '该助手可能已归档或不可用；当前仍可继续对话。',
+                          );
+                        }
+                        return _agentBody(context, agent);
+                      },
+                    ),
+                  const SizedBox(height: SpbSpacing.md),
+                  Text(
+                    '只读信息；本轮助手由服务端判定。',
+                    style: SpbType.listMeta(theme.textTheme)
+                        ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _agentBody(BuildContext context, Agent agent) {
+    final theme = Theme.of(context);
+    final model = [
+      agent.modelTier.trim(),
+      agent.defaultModelId.trim(),
+    ].where((part) => part.isNotEmpty).join(' · ');
+    final description = agent.description.trim();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (description.isNotEmpty)
+          _sheetField(
+            context,
+            label: '说明',
+            value: description,
+            valueKey: const ValueKey('hands-free-agent-sheet-description'),
+          ),
+        _sheetField(
+          context,
+          label: '执行器',
+          value: agent.providerType.trim().isEmpty
+              ? '未配置'
+              : agent.providerType.trim(),
+          valueKey: const ValueKey('hands-free-agent-sheet-provider'),
+        ),
+        _sheetField(
+          context,
+          label: '模型',
+          value: model.isEmpty ? '未配置' : model,
+          valueKey: const ValueKey('hands-free-agent-sheet-model'),
+        ),
+        _sheetField(
+          context,
+          label: '声音方案',
+          value: agent.ttsProfileId.trim().isEmpty
+              ? '沿用默认音色'
+              : agent.ttsProfileId.trim(),
+          valueKey: const ValueKey('hands-free-agent-sheet-tts'),
+        ),
+        if (agent.groupName.trim().isNotEmpty)
+          _sheetField(context, label: '分组', value: agent.groupName.trim()),
+        if (agent.status.trim().isNotEmpty)
+          _sheetField(
+            context,
+            label: '状态',
+            value: agent.isActive ? '启用' : agent.status.trim(),
+          ),
+        if (agent.skills.isNotEmpty)
+          _sheetTags(
+            context,
+            label: '技能',
+            values: agent.skills,
+            key: const ValueKey('hands-free-agent-sheet-skills'),
+          ),
+        if (agent.tags.isNotEmpty)
+          _sheetTags(
+            context,
+            label: '标签',
+            values: agent.tags,
+            key: const ValueKey('hands-free-agent-sheet-tags'),
+          ),
+        if (description.isEmpty &&
+            agent.providerType.trim().isEmpty &&
+            model.isEmpty &&
+            agent.ttsProfileId.trim().isEmpty &&
+            agent.skills.isEmpty &&
+            agent.tags.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: SpbSpacing.sm),
+            child: Text(
+              '该助手没有可展示的配置项。',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _sheetField(
+    BuildContext context, {
+    required String label,
+    required String value,
+    Key? valueKey,
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: SpbType.listMeta(theme.textTheme)
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: SpbSpacing.xxs),
+          Text(value, key: valueKey, style: theme.textTheme.bodyMedium),
+        ],
+      ),
+    );
+  }
+
+  Widget _sheetTags(
+    BuildContext context, {
+    required String label,
+    required List<String> values,
+    Key? key,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Padding(
+      key: key,
+      padding: const EdgeInsets.only(bottom: SpbSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: SpbType.listMeta(theme.textTheme)
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: SpbSpacing.xxs),
+          Wrap(
+            spacing: SpbSpacing.xs,
+            runSpacing: SpbSpacing.xs,
+            children: [
+              for (final value in values)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: SpbSpacing.sm,
+                    vertical: SpbSpacing.xxs,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: SpbRadius.inputAll,
+                  ),
+                  child: Text(
+                    value,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sheetNotice(
+    BuildContext context, {
+    required Key key,
+    required String title,
+    required String text,
+  }) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Container(
+      key: key,
+      padding: const EdgeInsets.all(SpbSpacing.md),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: SpbRadius.cardAll,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: theme.textTheme.titleSmall),
+          const SizedBox(height: SpbSpacing.xxs),
+          Text(
+            text,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
