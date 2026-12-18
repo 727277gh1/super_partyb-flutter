@@ -208,7 +208,12 @@ class DesktopIntegration {
 
     // 已在目标路由时跳过：`go` 到同一路径会重建页面，清掉用户正在编辑的
     // 表单草稿（悬浮窗里正打了一半的字会消失）。
-    if (_router.state.uri.path == target) {
+    final samePage = _router.state.uri.path == target;
+    // 手动打开或展开后的助手仍在同一路由，但窗口可能已收进托盘。
+    final needsOverlay =
+        role == WindowRole.quickCapture &&
+        _overlay?.isOverlayModeActive == false;
+    if (samePage && !needsOverlay) {
       if (handsFree) onHandsFreeWake?.call();
       SpbLog.debug('已在目标路由，跳过导航', {'path': target});
       return;
@@ -216,8 +221,12 @@ class DesktopIntegration {
 
     // 切换前先处理窗口形态：进入悬浮模式要在**导航前**完成，否则会先看到
     // 全尺寸的主窗口闪一下再缩成悬浮窗。
-    if (role == WindowRole.quickCapture && !handsFree) {
-      await _enterOverlayWindow();
+    if (role == WindowRole.quickCapture) {
+      await _enterOverlayWindow(
+        handsFree
+            ? WindowSpec.handsFree
+            : WindowSpec.quickCaptureWithAttachments,
+      );
     } else {
       // 从悬浮窗切到其他页面：还原窗口（否则设置页会挤在 720 宽的小窗里）。
       // 未处于悬浮模式时是空操作。
@@ -235,11 +244,11 @@ class DesktopIntegration {
     // 看「导航有没有发生、去了哪里」。导航是低频操作，不会刷屏。
     SpbLog.info('桌面能力触发导航', {'role': role.name, 'path': target});
     if (handsFree) onHandsFreeWake?.call();
-    _router.go(target);
+    if (!samePage) _router.go(target);
 
     // 显示放在导航**之后**：这样用户看到的第一帧就是悬浮页本身，而不是
     // 「主界面被压成小窗」的中间态（见 [_revealOverlayWindow]）。
-    if (role == WindowRole.quickCapture && !handsFree) {
+    if (role == WindowRole.quickCapture) {
       await _revealOverlayWindow();
     }
   }
@@ -259,7 +268,7 @@ class DesktopIntegration {
         : null;
   }
 
-  Future<void> _enterOverlayWindow() async {
+  Future<void> _enterOverlayWindow(WindowSpec spec) async {
     final overlay = _overlay;
     if (overlay == null) {
       // 平台不支持窗口形态切换（移动端/测试桩）：退化为「只是导航」。
@@ -269,9 +278,7 @@ class DesktopIntegration {
     // 幂等判断交给实现方（它有唯一真相，见 isOverlayModeActive 的文档）。
     if (overlay.isOverlayModeActive) return;
 
-    final ok = await overlay.enterOverlayMode(
-      WindowSpec.quickCaptureWithAttachments,
-    );
+    final ok = await overlay.enterOverlayMode(spec);
     if (!ok) {
       // 失败时实现方已**回滚**窗口属性（见 `enterOverlayMode`），故这里
       // 只剩下「没有悬浮效果」。仍继续导航：页面本身可以输入，用户至少
@@ -325,6 +332,8 @@ class DesktopIntegration {
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) => finish());
+    // 展开后在同一路由重新唤起时没有 go() 驱动绘制。
+    WidgetsBinding.instance.ensureVisualUpdate();
     timer = Timer(timeout, finish);
     return done.future;
   }

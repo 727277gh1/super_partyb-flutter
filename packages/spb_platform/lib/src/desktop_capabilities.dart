@@ -101,6 +101,19 @@ class WindowSpec {
     resizable: false,
   );
 
+  /// 桌面免手对话复用助手页。固定视口，长回复在页面内滚动。
+  static const handsFree = WindowSpec(
+    role: WindowRole.quickCapture,
+    title: '助手',
+    width: 420,
+    height: 640,
+    minWidth: 320,
+    minHeight: 320,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+  );
+
   /// 设置窗配置（单实例，固定尺寸）。
   static const settings = WindowSpec(
     role: WindowRole.settings,

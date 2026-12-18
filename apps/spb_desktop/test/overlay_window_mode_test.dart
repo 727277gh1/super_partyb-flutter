@@ -93,6 +93,46 @@ void main() {
 
   int indexOfMethod(String name) => methodNames().indexOf(name);
 
+  group('免手助手悬浮窗', () {
+    test('托盘唤起在工作区居中，显示后不受快速输入高度影响，关闭恢复隐藏', () async {
+      wasVisible = false;
+      final caps = PlatformDesktopCapabilities();
+      const spec = WindowSpec.handsFree;
+      expect(spec.alwaysOnTop, isTrue);
+      expect(spec.skipTaskbar, isTrue);
+      final rect = await caps.computeQuickCaptureGeometry(spec);
+      expect((rect!.width, rect.height), (420.0, 640.0));
+      expect((rect.x, rect.y), (750.0, 200.0));
+      expect(await caps.enterOverlayMode(spec), isTrue);
+      expect(methodNames(), isNot(contains('show')));
+      await caps.revealOverlayMode();
+      expect(methodNames(), containsAllInOrder(['hide', 'show', 'focus']));
+      calls.clear();
+      await caps.fitOverlayContentHeight(132);
+      expect(calls, isEmpty);
+      await caps.exitOverlayMode();
+      expect(methodNames(), containsAllInOrder(['hide', 'setBounds']));
+      expect(methodNames(), isNot(contains('show')));
+    });
+
+    test('小屏按可用工作区缩短助手窗并计入顶部系统栏', () async {
+      messenger.setMockMethodCallHandler(_screenRetrieverChannel, (call) async {
+        return <String, Object?>{
+          'id': 'display-1',
+          'name': 'test',
+          'size': <String, Object?>{'width': 1024.0, 'height': 600.0},
+          'visiblePosition': <String, Object?>{'dx': 0.0, 'dy': 24.0},
+          'visibleSize': <String, Object?>{'width': 1024.0, 'height': 560.0},
+          'scaleFactor': 1.0,
+        };
+      });
+      final caps = PlatformDesktopCapabilities();
+      final rect = await caps.computeQuickCaptureGeometry(WindowSpec.handsFree);
+      expect((rect!.width, rect.height), (420.0, 560.0));
+      expect((rect.x, rect.y), (302.0, 24.0));
+    });
+  });
+
   group('外部输入目标捕获', () {
     test('捕获发生在导航或任何窗口显示之前', () async {
       messenger.setMockMethodCallHandler(ExternalTextInput.channel, (

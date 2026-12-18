@@ -447,7 +447,7 @@ void main() {
       expect(find.text('overlay'), findsOneWidget);
     });
 
-    testWidgets('偏好开启时 quickCapture → /hands-free，且不进入悬浮窗', (tester) async {
+    testWidgets('免手偏好下以竖向悬浮窗唤起助手，再唤起保留页面', (tester) async {
       final caps = _WiringCapabilities();
       final router = _testRouter();
       addTearDown(router.dispose);
@@ -465,13 +465,29 @@ void main() {
 
       expect(router.state.uri.path, SpbRoutes.handsFree);
       expect(find.text('handsFree'), findsOneWidget);
-      expect(caps.enteredSpecs, isEmpty);
+      expect(caps.enteredSpecs, [WindowSpec.handsFree]);
+      expect(caps.revealCalls, 1);
       expect(wakeRequests, 1);
       final state = tester.element(find.text('handsFree'));
       caps.showCallback!(WindowRole.quickCapture);
       await tester.pumpAndSettle();
       expect(wakeRequests, 2, reason: '同路由仍通知原页接管，不重复导航');
       expect(tester.element(find.text('handsFree')), same(state));
+      expect(caps.enteredSpecs, hasLength(1));
+
+      // 展开后可能又被隐藏。再次唤起必须显示，但不能清空会话。
+      await caps.exitOverlayMode(showMainWindow: true);
+      caps.showCallback!(WindowRole.quickCapture);
+      await tester.pumpAndSettle();
+      expect(caps.enteredSpecs, [WindowSpec.handsFree, WindowSpec.handsFree]);
+      expect(caps.revealCalls, 2);
+      expect(wakeRequests, 3);
+      expect(tester.element(find.text('handsFree')), same(state));
+
+      caps.hideCallback!(WindowRole.quickCapture);
+      await tester.pumpAndSettle();
+      expect(caps.exitShowMainWindow, [true, false]);
+      expect(caps.isOverlayModeActive, isFalse);
     });
 
     testWidgets('settings → /settings', (tester) async {

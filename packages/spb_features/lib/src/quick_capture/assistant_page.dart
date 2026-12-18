@@ -8,6 +8,7 @@ class AssistantPage extends QuickCaptureHost {
     super.dragDrop,
     super.onContentHeight,
     super.onClose,
+    this.onExpand,
     super.hintText,
     super.autofocus,
     super.showKeyboardHints,
@@ -42,6 +43,9 @@ class AssistantPage extends QuickCaptureHost {
     super.screenAwake,
     super.agentNameOf,
   });
+
+  /// 由桌面宿主在悬浮模式下注入。展开时保留本页的草稿和语音会话。
+  final VoidCallback? onExpand;
 
   @override
   State<AssistantPage> createState() => _AssistantPageState();
@@ -226,6 +230,7 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
               }
             },
       onEndCapture: active && canToggle ? () => _stopContinuousMode() : null,
+      onExpand: widget.onExpand,
       onClose: _handleSystemBack,
     );
   }

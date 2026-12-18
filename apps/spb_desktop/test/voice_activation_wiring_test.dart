@@ -303,6 +303,56 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('免手悬浮窗展开不重建助手、不丢草稿、不重复开麦', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(420, 640);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final audio = _Audio();
+    final voice = VoiceActivationController(
+      source: audio,
+      loadTemplates: () async => null,
+      saveTemplates: (_) async {},
+      transcribe: (_) async => '',
+      onWake: () async {},
+    );
+    addTearDown(voice.dispose);
+    final caps = _OverlayWakeCaps();
+    final harness = await pumpApp(
+      tester,
+      capabilities: caps,
+      voiceActivation: voice,
+    );
+    await harness.container
+        .read(voiceSendPreferencesProvider.notifier)
+        .setHandsFreeWakeEnabled(true);
+    await caps.showWindow(WindowRole.quickCapture);
+    await tester.pumpAndSettle();
+    expect(caps.isOverlayModeActive, isTrue);
+    expect(audio.starts, 1);
+    final page = tester.state(find.byType(AssistantPage));
+    final input = find.byKey(const ValueKey('overlay-input'));
+    await tester.enterText(input, '保留这条草稿');
+    await tester.tap(find.byKey(const ValueKey('hands-free-more')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('hands-free-expand')));
+    await tester.pumpAndSettle();
+    expect(caps.isOverlayModeActive, isFalse);
+    expect(caps.restoredMainWindow, isTrue);
+    tester.view.physicalSize = const Size(1180, 800);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.byType(AssistantPage)), const Size(1180, 800));
+    expect(tester.state(find.byType(AssistantPage)), same(page));
+    expect(tester.widget<TextField>(input).controller!.text, '保留这条草稿');
+    expect(audio.starts, 1);
+    expect(
+      tester.widget<AssistantPage>(find.byType(AssistantPage)).onExpand,
+      isNull,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('桌面生产免手路由再唤醒接管在途转写，同页保稿并继续交 Jev', (tester) async {
     final audio = _Audio();
     final voice = VoiceActivationController(

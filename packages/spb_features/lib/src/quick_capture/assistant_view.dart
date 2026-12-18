@@ -67,6 +67,7 @@ class AssistantHeader extends StatelessWidget {
     required this.onToggleCapture,
     required this.onClose,
     this.onEndCapture,
+    this.onExpand,
     this.compact = false,
   });
 
@@ -77,6 +78,7 @@ class AssistantHeader extends StatelessWidget {
   final String action;
   final VoidCallback? onToggleCapture;
   final VoidCallback? onEndCapture;
+  final VoidCallback? onExpand;
   final VoidCallback onClose;
   final bool compact;
 
@@ -156,15 +158,23 @@ class AssistantHeader extends StatelessWidget {
                 ),
               ),
             ),
-            if (onEndCapture != null)
+            if (onEndCapture != null || onExpand != null)
               // PopupMenuButton 会压入新路由，触发页面的离页停麦逻辑。
               MenuAnchor(
                 menuChildren: [
-                  MenuItemButton(
-                    key: const ValueKey('hands-free-end-capture'),
-                    onPressed: onEndCapture,
-                    child: const Text('结束听写'),
-                  ),
+                  if (onExpand != null)
+                    MenuItemButton(
+                      key: const ValueKey('hands-free-expand'),
+                      onPressed: onExpand,
+                      leadingIcon: const Icon(Icons.open_in_full),
+                      child: const Text('展开到主窗口'),
+                    ),
+                  if (onEndCapture != null)
+                    MenuItemButton(
+                      key: const ValueKey('hands-free-end-capture'),
+                      onPressed: onEndCapture,
+                      child: const Text('结束听写'),
+                    ),
                 ],
                 builder: (context, menu, _) => IconButton(
                   key: const ValueKey('hands-free-more'),

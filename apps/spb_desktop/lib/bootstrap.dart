@@ -111,13 +111,16 @@ class PlatformDesktopCapabilities
 
   @override
   Future<void> hideForTextInsertion() async {
+    _insertionSpec = _overlaySpec ?? WindowSpec.quickCaptureWithAttachments;
     await exitOverlayMode();
     await windowManager.hide();
   }
 
+  WindowSpec _insertionSpec = WindowSpec.quickCaptureWithAttachments;
+
   @override
   Future<void> restoreAfterTextInsertionFailure() async {
-    await enterOverlayMode(WindowSpec.quickCaptureWithAttachments);
+    await enterOverlayMode(_insertionSpec);
     await revealOverlayMode();
   }
 
@@ -959,6 +962,20 @@ class PlatformDesktopCapabilities
   Future<WindowGeometry?> computeQuickCaptureGeometry(WindowSpec spec) async {
     try {
       final display = await screenRetriever.getPrimaryDisplay();
+      // 竖窗沿用快速输入的 28% 顶距会在小屏上截掉输入区。
+      if (spec == WindowSpec.handsFree) {
+        final area = display.visibleSize ?? display.size;
+        final origin = display.visiblePosition ?? Offset.zero;
+        final width = area.width.clamp(1.0, spec.width);
+        final height = area.height.clamp(1.0, spec.height);
+        return WindowGeometry(
+          role: spec.role,
+          x: origin.dx + (area.width - width) / 2,
+          y: origin.dy + (area.height - height) / 2,
+          width: width,
+          height: height,
+        );
+      }
       final size = display.size;
       final (x, y) = QuickCapturePlacement.compute(
         screenWidth: size.width,
@@ -990,6 +1007,7 @@ class PlatformDesktopCapabilities
   /// 快照本身就是「是否已保存」的证据：有快照 = 处于悬浮模式。用单独的 bool
   /// 会多一个可能与快照不一致的状态（bool=true 但快照为 null → 还原时无数据）。
   WindowGeometry? _preOverlayBounds;
+  WindowSpec? _overlaySpec;
   bool _preOverlayAlwaysOnTop = false;
   bool _preOverlaySkipTaskbar = false;
   bool _preOverlayResizable = true;
@@ -1075,6 +1093,7 @@ class PlatformDesktopCapabilities
       // 得把值自己记在字段里）。
       // 快照完整之后才置位：`isOverlayModeActive` 的判据必须等价于
       // 「有可用的快照」（见该 getter 的文档）。
+      _overlaySpec = spec;
       _preOverlayBounds = WindowGeometry(
         role: WindowRole.main,
         x: bounds.left,
@@ -1103,9 +1122,12 @@ class PlatformDesktopCapabilities
         OverlayWindowAttribute.minimumSize,
         () => windowManager.setMinimumSize(const Size(1, 1)),
       );
+      final geometry = await computeQuickCaptureGeometry(spec);
       await _applyOverlayStep(
         OverlayWindowAttribute.size,
-        () => windowManager.setSize(Size(spec.width, spec.height)),
+        () => windowManager.setSize(
+          Size(geometry?.width ?? spec.width, geometry?.height ?? spec.height),
+        ),
       );
       await _applyOverlayStep(
         OverlayWindowAttribute.resizable,
@@ -1120,8 +1142,7 @@ class PlatformDesktopCapabilities
         () => windowManager.setSkipTaskbar(spec.skipTaskbar),
       );
 
-      // 定位到鼠标所在显示器（多屏场景），失败则居中。
-      final geometry = await computeQuickCaptureGeometry(spec);
+      // 取不到工作区时由窗口管理器居中。
       await _applyOverlayStep(OverlayWindowAttribute.position, () async {
         if (geometry != null) {
           await windowManager.setPosition(Offset(geometry.x, geometry.y));
@@ -1254,6 +1275,7 @@ class PlatformDesktopCapabilities
     _overlayApplied.clear();
     _overlayStep = null;
     _preOverlayBounds = null;
+    _overlaySpec = null;
     _overlayFitHeight = null;
 
     if (failed.isEmpty) {
@@ -1276,7 +1298,9 @@ class PlatformDesktopCapabilities
   Future<void> fitOverlayContentHeight(double contentHeight) async {
     // 不在悬浮模式（平台不支持形态切换、或只做了导航）：窗口属于主界面，
     // 不能按悬浮输入框的内容去改大小。
-    if (_preOverlayBounds == null) return;
+    if (_preOverlayBounds == null || _overlaySpec == WindowSpec.handsFree) {
+      return;
+    }
 
     try {
       final (chrome, currentSize) = await _measureWindowChrome();
@@ -1373,6 +1397,7 @@ class PlatformDesktopCapabilities
         showMainWindow || (_preOverlayWasVisible && !_preOverlayWasMinimized);
 
     _preOverlayBounds = null;
+    _overlaySpec = null;
     _overlayApplied.clear();
     _overlayStep = null;
     _overlayFitHeight = null;

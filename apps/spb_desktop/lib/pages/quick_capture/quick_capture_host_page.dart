@@ -46,9 +46,8 @@ void _fitOverlayWindow(WidgetRef ref, double contentHeight) {
 /// 全局悬浮输入窗（带附件）。
 ///
 /// 桌面端没有多窗口（见 `bootstrap.dart` 的类文档）：按 `Alt+Space` 时主窗口
-/// **临时变身**成 720×宽度的小置顶窗并导航到这里（`OverlayWindowController`），
-/// 退出时还原。高度不是固定的——本页把内容高度上报给能力层，由它把窗口贴合
-/// 到内容（见 [OverlayQuickCapturePage.onContentHeight]）。
+/// 临时切换为置顶窗，退出时还原。普通快速输入按内容贴合高度，免手助手
+/// 使用竖向窗口，长对话在页面内滚动。
 ///
 /// ## 为什么用 enqueue 而非 quick-capture
 ///
@@ -80,23 +79,19 @@ class QuickCaptureHostPage extends ConsumerWidget {
 
     final foreground = ref.watch(appForegroundProvider);
     if (handsFree) {
+      // 展开只切换窗口形态。尺寸变化时重新判断是否显示展开菜单。
+      final canExpand =
+          MediaQuery.sizeOf(context).width < WindowSpec.main.minWidth &&
+          caps is OverlayWindowController &&
+          (caps as OverlayWindowController).isOverlayModeActive;
       return AssistantPage(
+        onExpand: canExpand
+            ? () => _exitOverlayWindow(ref, showMainWindow: true)
+            : null,
         fillController: fill,
         fillMode: host?.quickCaptureFillMode,
-        onOpenHandsFree: handsFree
-            ? null
-            : () {
-                _exitOverlayWindow(ref, showMainWindow: true);
-                if (context.canPop()) {
-                  context.pushReplacement(SpbRoutes.handsFree);
-                } else {
-                  context.go(SpbRoutes.handsFree);
-                }
-              },
         voiceActivation: ref.watch(voiceActivationProvider),
-        handsFreeWakeIntent: handsFree
-            ? ref.watch(handsFreeWakeIntentProvider)
-            : null,
+        handsFreeWakeIntent: ref.watch(handsFreeWakeIntentProvider),
         // 决策只产出候选：是否发送仍由页面/领域资格决定（V2 不自动发送）。
         voiceDecide: ref.watch(voiceDecisionApiProvider).decide,
         voiceEdit: ref.watch(voiceDraftEditApiProvider).edit,
@@ -165,21 +160,13 @@ class QuickCaptureHostPage extends ConsumerWidget {
         // 助手页标题里的 agent 名：服务端 group 列表不带名字，名称表在装配层。
         // 只在轮次绑定后才有 agent_id，未知名时页面显示中性的「助手」。
         agentNameOf: agentNames == null ? null : (id) => agentNames[id],
-        autoStartVoice: handsFree,
+        autoStartVoice: true,
         dragDrop: ref.watch(dragDropCapabilityProvider),
-        // 内容高度上报 → 把窗口高度贴合内容（否则固定高度会留一大片空白，
-        // 见 `OverlayQuickCapturePage.onContentHeight` 的说明）。
-        // 免手页是一般整屏路由，不把主窗口缩成悬浮形态。
-        onContentHeight: handsFree
-            ? null
-            : (height) => _fitOverlayWindow(ref, height),
-        // 桌面端有真键盘（`Alt+Space` 唤起就是为了「打字即发」），故显示
-        // 「Enter 提交 · Shift+Enter 换行 · Esc 清空」；移动端不传，见该参数的说明。
-        showKeyboardHints: !handsFree,
+        // 固定视口内滚动，不按回复长度调整窗口高度。
         onClose: () {
           // ## 为什么这里直接调能力接口，而不是经 DesktopIntegration
           //
-          // 悬浮模式把窗口改成了 720 宽的小置顶窗（见 `OverlayWindowController`）。
+          // 悬浮模式暂时改变了主窗口的尺寸和置顶状态。
           // 这条路径（Esc 清空后关窗 / 提交成功）**不经过** `showWindow`，故不会
           // 被 DesktopIntegration 自动还原——不还原的话窗口会一直保持悬浮尺寸
           // 置顶，用户回到主界面后窗口再也放不大。
@@ -285,10 +272,7 @@ class QuickCaptureHostPage extends ConsumerWidget {
       dragDrop: ref.watch(dragDropCapabilityProvider),
       // 内容高度上报 → 把窗口高度贴合内容（否则固定高度会留一大片空白，
       // 见 `OverlayQuickCapturePage.onContentHeight` 的说明）。
-      // 免手页是一般整屏路由，不把主窗口缩成悬浮形态。
-      onContentHeight: handsFree
-          ? null
-          : (height) => _fitOverlayWindow(ref, height),
+      onContentHeight: (height) => _fitOverlayWindow(ref, height),
       // 桌面端有真键盘（`Alt+Space` 唤起就是为了「打字即发」），故显示
       // 「Enter 提交 · Shift+Enter 换行 · Esc 清空」；移动端不传，见该参数的说明。
       showKeyboardHints: !handsFree,
