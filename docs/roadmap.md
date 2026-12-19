@@ -34,6 +34,7 @@
 - [x] 改写失败与重说/跳过解卡：`discardFailed()` 放弃失败改写要求，重说/跳过/放弃改写都一并解除门控；失败无 diff 时也给可见的「放弃改写」按钮；domain 与 quick_capture 自动化通过，见 [§6.125 §11.33](design-decisions/hands-free-quick-chat.md#1133-改写失败与重说跳过不再互相卡住)。
 - [x] 改写合并为一次 LLM 调用并抑制噪声累加：`resolve_action` 在 `edit` 时内联返回完整改写草稿，客户端整段替换；提示词与 Jev 证据阻止噪声/指令被 `append`；客户端校验/现算 diff，过滤纯语气词与重复句；两端自动化通过，见 [§6.125 §11.34](design-decisions/hands-free-quick-chat.md#1134-改写合并为一次-llm-调用并抑制噪声累加)。
 - [x] 助手页固定状态提示的系统语音播报：`spb_platform` 新增 `SystemTts`（移动端通道 / 桌面进程），偏好 `handsFreeStatusTtsEnabled` 默认关闭，只念三句固定提示并抑制外放窗口内的转写；平台、features、两端装配测试通过，**真机引擎/中文语音包/音频焦点与窗口时长待验收**，见 [§6.125 §11.41](design-decisions/hands-free-quick-chat.md#1141-助手页固定状态提示的系统语音播报)。
+- [x] 助手页反馈图标化与头像拟人反应：`Hint` 支持图标/短标签（助手页显示短标签，完整文案保留语义与 tooltip），头像 reaction 扩到回复到达/需要重说/重试/重录；错误与发送门控保持全文；自动化通过，**真机观感/读屏待验收**，见 [§6.125 §11.42](design-decisions/hands-free-quick-chat.md#1142-助手页反馈图标化与头像拟人反应)。
 - [ ] 免手语音真机验收：真实音频意图准确率/否定词漏识别、后台/锁屏/耳机/来电/麦克风抢占、免手完成率与操作次数；状态提示系统语音的真机可用性随本项验收，不把无头测试或调试构建当作通过。
 
 - [x] 工作概览首页：桌面和移动端按[低保真交互原型](prototypes/work-overview/README.md)接入待确认、任务与交付物的实际接口，见 [§6.120](design-decisions/architecture.md)。

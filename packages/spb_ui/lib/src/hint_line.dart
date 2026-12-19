@@ -16,10 +16,16 @@ enum HintKind { info, warn, error }
 /// 上提前本仓库有两份**逐字节相同**的私有实现（悬浮输入窗 / 快速提交页），
 /// 各 98 字节——这是本次上提里唯一真正的重复代码。
 class Hint {
-  const Hint(this.text, this.kind);
+  const Hint(this.text, this.kind, {this.icon, this.shortLabel});
 
   final String text;
   final HintKind kind;
+
+  /// 可选的具体图标；null 时由渲染组件按 [kind] 选默认图标。
+  final IconData? icon;
+
+  /// 助手页用的紧凑标签；完整语义仍由 [text] 承担。
+  final String? shortLabel;
 }
 
 /// 内联提示行：图标 + 省略文本，颜色随 [HintKind] 变化。
@@ -57,11 +63,12 @@ class HintLine extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
 
-    final (IconData icon, Color color) = switch (hint.kind) {
+    final (IconData defaultIcon, Color color) = switch (hint.kind) {
       HintKind.info => (Icons.check_circle_outline, scheme.tertiary),
       HintKind.warn => (Icons.info_outline, scheme.secondary),
       HintKind.error => (Icons.error_outline, scheme.error),
     };
+    final icon = hint.icon ?? defaultIcon;
 
     return Semantics(
       // 整行播报（见类文档）：`excludeSemantics` 让图标不单独成一个节点。

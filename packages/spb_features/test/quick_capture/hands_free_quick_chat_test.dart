@@ -674,6 +674,17 @@ void main() {
     final retry = find.byKey(const ValueKey('hands-free-transcription-retry'));
     expect(retry, findsOneWidget);
     await tester.tap(retry);
+    await tester.pump();
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.retry,
+      reason: '重试转写后头像给一次重试反应',
+    );
     await tester.pumpAndSettle();
     expect(uploads, hasLength(2));
     expect(uploads.last.bytes, orderedEquals(uploads.first.bytes));
@@ -709,6 +720,17 @@ void main() {
     );
     await tester.tap(
       find.byKey(const ValueKey('hands-free-rerecord-utterance')),
+    );
+    await tester.pump();
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.rerecord,
+      reason: '重说这一句后头像给一次重录反应',
     );
     await tester.pumpAndSettle();
     expect(uploads, hasLength(1), reason: '重说不是重发同一段音频');
@@ -944,7 +966,8 @@ void main() {
 
     expect(draftText(tester), '三点开会', reason: '取消不得改动或清空草稿');
     expect(voice.continuousMode, isFalse, reason: '明确取消应关闭连续会话');
-    expect(find.textContaining('已取消本次语音输入'), findsOneWidget);
+    expect(find.text('已取消语音输入'), findsOneWidget);
+    expect(find.byTooltip('已取消本次语音输入，草稿已保留'), findsOneWidget);
     expect(submit.calls, isEmpty, reason: '取消不是发送授权');
   });
 
@@ -2571,6 +2594,16 @@ void main() {
     await pumpFrames(tester);
     await speak(tester, '刚才那个');
     expect(tts.spoken, ['没听清，请再说一次']);
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.needsRepeat,
+      reason: '进入重输时头像给一次需要重说的反应',
+    );
     expect(draftText(tester), '明天开会');
     // 提示语音外放窗口里采到的句子是我们自己念的提示，不能写进草稿。
     _deliverTranscript(voice, '没听清，请再说一次');

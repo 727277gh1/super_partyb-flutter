@@ -223,7 +223,17 @@ class AssistantHeader extends StatelessWidget {
 
 enum AssistantAvatarMood { idle, listening, thinking, speaking, error }
 
-enum AssistantAvatarReactionType { skip, cancel, stop, send, error }
+enum AssistantAvatarReactionType {
+  skip,
+  cancel,
+  stop,
+  send,
+  error,
+  replyArrived,
+  needsRepeat,
+  retry,
+  rerecord,
+}
 
 @immutable
 class AssistantAvatarReaction {
@@ -450,6 +460,30 @@ class _AssistantAvatarState extends State<AssistantAvatar>
       dy: 0,
       rotation: 0,
       scale: 1,
+    ),
+    AssistantAvatarReactionType.replyArrived => (
+      dx: 0,
+      dy: -3 * envelope,
+      rotation: 0,
+      scale: 1 + .05 * envelope,
+    ),
+    AssistantAvatarReactionType.needsRepeat => (
+      dx: 0,
+      dy: 0,
+      rotation: -.12 * envelope,
+      scale: 1,
+    ),
+    AssistantAvatarReactionType.retry => (
+      dx: 0,
+      dy: -2 * math.sin(2 * math.pi * t),
+      rotation: .08 * math.sin(2 * math.pi * t),
+      scale: 1,
+    ),
+    AssistantAvatarReactionType.rerecord => (
+      dx: -4 * envelope,
+      dy: 0,
+      rotation: 0,
+      scale: 1 - .03 * envelope,
     ),
   };
 }

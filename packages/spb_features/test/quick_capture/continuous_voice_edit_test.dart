@@ -533,7 +533,8 @@ void main() {
     expect(decide.calls, 1, reason: '本地动作不进入决策');
     expect(edit.calls, 0, reason: '撤销不请求改写端点');
     expect(draftText(tester), '明天下午三点开会。');
-    expect(find.text('已撤销这次改写'), findsOneWidget);
+    expect(find.text('已撤销改写'), findsOneWidget);
+    expect(find.byTooltip('已撤销这次改写'), findsOneWidget);
     expect(submitEnabled(tester), isTrue);
     await stopVoice(tester);
   });

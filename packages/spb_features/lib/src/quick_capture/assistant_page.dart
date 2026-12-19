@@ -570,11 +570,23 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
             _decisions.hasUnresolved);
     final children = <Widget>[
       if (_dragging)
-        Text(
-          '松开即可添加文件',
-          key: const ValueKey('hands-free-dragging'),
-          style: Theme.of(context).textTheme.titleMedium
-              ?.copyWith(color: Theme.of(context).colorScheme.primary),
+        Row(
+          children: [
+            Icon(
+              Icons.file_download_outlined,
+              size: 20,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(width: SpbSpacing.xs),
+            Expanded(
+              child: Text(
+                '松开即可添加文件',
+                key: const ValueKey('hands-free-dragging'),
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(color: Theme.of(context).colorScheme.primary),
+              ),
+            ),
+          ],
         ),
       if (_localVoiceParseNotice case final notice?)
         Semantics(
@@ -610,26 +622,43 @@ class _AssistantPageState extends _QuickCaptureCore<AssistantPage> {
         )
       else if (heard.isNotEmpty &&
           !_controller.text.trimRight().endsWith(heard))
-        Text(
-          '刚听到：$heard',
-          key: const ValueKey('hands-free-heard'),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
+        Row(
+          children: [
+            Icon(
+              Icons.hearing,
+              size: 18,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: SpbSpacing.xs),
+            Expanded(
+              child: Text(
+                '刚听到：$heard',
+                key: const ValueKey('hands-free-heard'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
         ),
       if (retry)
         Wrap(
           children: [
-            TextButton(
+            TextButton.icon(
               key: const ValueKey('hands-free-transcription-retry'),
-              onPressed: _busy || _fillBusy ? null : voice!.retryTranscription,
-              child: const Text('重试转写'),
+              onPressed: _busy || _fillBusy ? null : _retryTranscriptionFromUi,
+              icon: const Icon(Icons.refresh),
+              label: const Text('重试转写'),
             ),
-            TextButton(
+            TextButton.icon(
               key: const ValueKey('hands-free-rerecord-utterance'),
               onPressed: _busy || _fillBusy
                   ? null
-                  : () => _discardTranscription(pending),
-              child: const Text('重说这一句'),
+                  : () => _discardTranscription(
+                      pending,
+                      reaction: AssistantAvatarReactionType.rerecord,
+                    ),
+              icon: const Icon(Icons.mic),
+              label: const Text('重说这一句'),
             ),
           ],
         ),
@@ -933,11 +962,20 @@ class _HandsFreeNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final (color, icon) = switch (hint.kind) {
+    final (color, defaultIcon) = switch (hint.kind) {
       HintKind.error => (scheme.error, Icons.error_outline),
       HintKind.warn => (scheme.tertiary, Icons.warning_amber_outlined),
       HintKind.info => (scheme.onSurfaceVariant, Icons.info_outline),
     };
+    final icon = hint.icon ?? defaultIcon;
+    final label = hint.shortLabel ?? hint.text;
+    final text = Text(
+      label,
+      key: const ValueKey('hands-free-feedback'),
+      maxLines: 3,
+      overflow: TextOverflow.ellipsis,
+      style: theme.textTheme.bodyMedium?.copyWith(color: color),
+    );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -946,13 +984,11 @@ class _HandsFreeNotice extends StatelessWidget {
         Expanded(
           child: Semantics(
             liveRegion: true,
-            child: Text(
-              hint.text,
-              key: const ValueKey('hands-free-feedback'),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium?.copyWith(color: color),
-            ),
+            label: hint.text,
+            excludeSemantics: true,
+            child: hint.shortLabel == null
+                ? text
+                : Tooltip(message: hint.text, child: text),
           ),
         ),
       ],
@@ -987,10 +1023,21 @@ class _TranscriptionWaitState extends State<_TranscriptionWait> {
     alignment: WrapAlignment.spaceBetween,
     crossAxisAlignment: WrapCrossAlignment.center,
     children: [
-      Text(
-        _timer.tick == 0 ? '正在转写…' : '转写已等 ${_timer.tick} 秒',
-        semanticsLabel: '正在转写',
-        style: Theme.of(context).textTheme.bodyMedium,
+      Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: SpbSpacing.xs,
+        children: [
+          Icon(
+            Icons.hourglass_top,
+            size: 18,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+          Text(
+            _timer.tick == 0 ? '正在转写…' : '转写已等 ${_timer.tick} 秒',
+            semanticsLabel: '正在转写',
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ],
       ),
       TextButton(
         key: const ValueKey('hands-free-cancel-transcription'),

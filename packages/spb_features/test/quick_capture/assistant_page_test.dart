@@ -338,6 +338,36 @@ void main() {
     expect(find.text('季度复盘'), findsWidgets);
   });
 
+  testWidgets('发送与回复到达分别触发头像短反应', (tester) async {
+    createVoice();
+    final hold = Completer<QuickCaptureVoiceReplyResult>();
+    await tester.pumpWidget(build(result: knownResult, hold: hold));
+    await pumpFrames(tester);
+    await send(tester);
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.send,
+      reason: '发送成功先给一次发送反应',
+    );
+    hold.complete(knownResult);
+    await pumpFrames(tester);
+    expect(
+      tester
+          .widget<AssistantAvatar>(
+            find.byKey(const ValueKey('hands-free-agent-avatar')),
+          )
+          .reaction
+          ?.type,
+      AssistantAvatarReactionType.replyArrived,
+      reason: '首段回复到达后换成到达反应',
+    );
+  });
+
   testWidgets('点击头像展示当前助手只读配置，不渲染凭据或提示词', (tester) async {
     createVoice();
     Agent? requested;
@@ -377,8 +407,8 @@ void main() {
           )
           .reaction
           ?.type,
-      AssistantAvatarReactionType.send,
-      reason: '发送成功后头像应给一次短反应',
+      AssistantAvatarReactionType.replyArrived,
+      reason: '回复到达后头像应给一次短反应',
     );
 
     await tester.tap(find.byKey(const ValueKey('hands-free-agent-avatar')));

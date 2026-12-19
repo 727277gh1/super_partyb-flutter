@@ -211,7 +211,8 @@ void main() {
     expect(find.text('a.txt'), findsOneWidget);
     expect(find.text('c.txt'), findsOneWidget);
     expect(find.text('本地识别：移除附件：第 2 个「b.txt」'), findsOneWidget);
-    expect(find.text('已移除附件：b.txt'), findsOneWidget);
+    expect(find.text('已移除附件'), findsOneWidget);
+    expect(find.byTooltip('已移除附件：b.txt'), findsOneWidget);
     expect(decide.calls, 0, reason: '本地动作不请求决策');
     expect(draftText(tester), '明天下午三点开会。');
     await stopVoice(tester);
@@ -254,7 +255,8 @@ void main() {
     expect(find.text('本地识别：移除附件：第 2 个「b.txt」'), findsOneWidget);
     expect(find.text('b.txt'), findsNothing);
     expect(find.text('a.txt'), findsOneWidget);
-    expect(find.text('已移除附件：b.txt'), findsOneWidget);
+    expect(find.text('已移除附件'), findsOneWidget);
+    expect(find.byTooltip('已移除附件：b.txt'), findsOneWidget);
     expect(decide.calls, 1, reason: '确认在本地处理，不再次请求决策');
     expect(draftText(tester), '明天下午三点开会。');
     await stopVoice(tester);
@@ -302,7 +304,8 @@ void main() {
     expect(find.text('b.txt'), findsNothing);
     expect(find.text('a.txt'), findsOneWidget);
     expect(find.text('c.txt'), findsOneWidget);
-    expect(find.text('已移除附件：b.txt'), findsOneWidget);
+    expect(find.text('已移除附件'), findsOneWidget);
+    expect(find.byTooltip('已移除附件：b.txt'), findsOneWidget);
     expect(draftText(tester), '明天下午三点开会。');
     await stopVoice(tester);
   });
@@ -365,7 +368,8 @@ void main() {
     await speak(tester, '撤销上一句');
 
     expect(draftText(tester), '明天下午三点开会。');
-    expect(find.text('已撤销上一句语音追加'), findsWidgets);
+    expect(find.text('已撤销'), findsWidgets);
+    expect(find.byTooltip('已撤销上一句语音追加'), findsOneWidget);
     expect(decide.calls, 1, reason: '本地动作不请求决策');
     await stopVoice(tester);
   });

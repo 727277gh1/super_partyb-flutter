@@ -1195,7 +1195,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           session.discardUtterance(token);
           voice.acknowledgeTranscript(voice.transcriptRevision);
           _decisions.skip();
-          setState(() => _hint = const Hint('已跳过这句，草稿未变', HintKind.info));
+          setState(
+            () => _hint = const Hint(
+              '已跳过这句，草稿未变',
+              HintKind.info,
+              icon: Icons.skip_next,
+              shortLabel: '已跳过',
+            ),
+          );
           return;
         }
         // 说了「重录」之后的下一句是替换文本：它不进正文，也不请求决策。
@@ -1206,8 +1213,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           if (replacement.applied) {
             _syncDraftFromSession();
             setState(
-              () =>
-                  _hint = Hint('已用重录替换「${replacement.target}」', HintKind.info),
+              () => _hint = Hint(
+                '已用重录替换「${replacement.target}」',
+                HintKind.info,
+                icon: Icons.mic,
+                shortLabel: '已重录替换',
+              ),
             );
           } else {
             setState(
@@ -1513,7 +1524,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     if (_busy || _fillBusy) {
-      setState(() => _hint = const Hint('正在发送，请稍候…', HintKind.info));
+      setState(
+        () => _hint = const Hint(
+          '正在发送，请稍候…',
+          HintKind.info,
+          icon: Icons.send,
+          shortLabel: '正在发送',
+        ),
+      );
       return;
     }
     if (voice.busy) {
@@ -1896,7 +1914,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _pendingVoiceAction = null;
         _pendingVoiceConfirmation = null;
         _localVoiceParseNotice = '$source识别：取消选择';
-        _hint = const Hint('已取消选择', HintKind.info);
+        _hint = const Hint('已取消选择', HintKind.info, icon: Icons.cancel_outlined);
       case VoiceActionNotMatched():
         break;
     }
@@ -1973,14 +1991,24 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       case VoiceUiAction.replyMuteOnce:
         _revokeAutoplayThisRound();
       case VoiceUiAction.historyReturnLatest:
-        _hint = const Hint('已回到最新', HintKind.info);
+        _hint = const Hint('已回到最新', HintKind.info, icon: Icons.south);
         unawaited(_selectTurnFromHistory(null));
       case VoiceUiAction.historyExpand:
         _historyExpanded = true;
-        _hint = const Hint('已展开更早的对话', HintKind.info);
+        _hint = const Hint(
+          '已展开更早的对话',
+          HintKind.info,
+          icon: Icons.expand_more,
+          shortLabel: '已展开',
+        );
       case VoiceUiAction.historyCollapse:
         _historyExpanded = false;
-        _hint = const Hint('已收起更早的对话', HintKind.info);
+        _hint = const Hint(
+          '已收起更早的对话',
+          HintKind.info,
+          icon: Icons.expand_less,
+          shortLabel: '已收起',
+        );
       case VoiceUiAction.historySelect:
         if (entity == null) return;
         HandsFreeTurn? turn;
@@ -1994,7 +2022,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           _hint = const Hint('这条对话已变化，请重新说一次', HintKind.warn);
           return;
         }
-        _hint = Hint('正在查看第 ${entity.ordinal} 条历史对话', HintKind.info);
+        _hint = Hint(
+          '正在查看第 ${entity.ordinal} 条历史对话',
+          HintKind.info,
+          icon: Icons.history,
+          shortLabel: '正在查看历史',
+        );
         unawaited(_selectTurnFromHistory(turn));
       case VoiceUiAction.editUndo:
         _undoEdit();
@@ -2003,12 +2036,12 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         if (instruction == null) return;
         unawaited(_runDraftEdit(instruction: instruction));
       case VoiceUiAction.transcriptionRetry:
-        final voice = widget.voiceActivation;
-        if (voice?.canRetry != true) return;
-        _hint = const Hint('正在重试转写', HintKind.info);
-        unawaited(voice!.retryTranscription());
+        _retryTranscriptionFromUi();
       case VoiceUiAction.utteranceRerecord:
-        _discardTranscription(_continuousSession.pendingToken);
+        _discardTranscription(
+          _continuousSession.pendingToken,
+          reaction: AssistantAvatarReactionType.rerecord,
+        );
       case VoiceUiAction.draftUndo:
         _undoVoiceAppend();
       case VoiceUiAction.attachmentRemove:
@@ -2025,13 +2058,28 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           return;
         }
         _attachments.removeAt(index);
-        _hint = Hint('已移除附件：${entity.label}', HintKind.info);
+        _hint = Hint(
+          '已移除附件：${entity.label}',
+          HintKind.info,
+          icon: Icons.attach_file,
+          shortLabel: '已移除附件',
+        );
       case VoiceUiAction.attachmentExpand:
         _attachments.setExpanded(true);
-        _hint = const Hint('已展开全部附件', HintKind.info);
+        _hint = const Hint(
+          '已展开全部附件',
+          HintKind.info,
+          icon: Icons.expand_more,
+          shortLabel: '已展开附件',
+        );
       case VoiceUiAction.attachmentCollapse:
         _attachments.setExpanded(false);
-        _hint = const Hint('已收起附件', HintKind.info);
+        _hint = const Hint(
+          '已收起附件',
+          HintKind.info,
+          icon: Icons.expand_less,
+          shortLabel: '已收起附件',
+        );
     }
   }
 
@@ -2058,7 +2106,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       return;
     }
     if (_busy || _fillBusy) {
-      setState(() => _hint = const Hint('正在发送，请稍候…', HintKind.info));
+      setState(
+        () => _hint = const Hint(
+          '正在发送，请稍候…',
+          HintKind.info,
+          icon: Icons.send,
+          shortLabel: '正在发送',
+        ),
+      );
       return;
     }
     if (_continuousActive) return;
@@ -2212,11 +2267,25 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   /// 撤销上一句仍可撤销的语音追加。
   void _undoVoiceAppend() {
     if (!_continuousSession.undo()) {
-      setState(() => _hint = const Hint('暂无可撤销的语音追加', HintKind.info));
+      setState(
+        () => _hint = const Hint(
+          '暂无可撤销的语音追加',
+          HintKind.info,
+          icon: Icons.undo,
+          shortLabel: '无可撤销',
+        ),
+      );
       return;
     }
     _syncDraftFromSession();
-    setState(() => _hint = const Hint('已撤销上一句语音追加', HintKind.info));
+    setState(
+      () => _hint = const Hint(
+        '已撤销上一句语音追加',
+        HintKind.info,
+        icon: Icons.undo,
+        shortLabel: '已撤销',
+      ),
+    );
   }
 
   void _startVoiceDecision() {
@@ -2299,7 +2368,11 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
           _pendingVoiceAction = null;
           _pendingVoiceConfirmation = null;
           _localVoiceParseNotice = '远端识别：取消选择';
-          _hint = const Hint('已取消选择', HintKind.info);
+          _hint = const Hint(
+            '已取消选择',
+            HintKind.info,
+            icon: Icons.cancel_outlined,
+          );
         case VoiceActionNotMatched():
           _pendingVoiceAction = null;
           _pendingVoiceConfirmation = null;
@@ -2366,25 +2439,42 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     switch (applied.effect) {
       case VoiceDecisionEffect.appended:
         _syncDraftFromSession();
-        _hint = Hint('已追加：${applied.detail}', HintKind.info);
+        _hint = Hint(
+          '已追加：${applied.detail}',
+          HintKind.info,
+          icon: Icons.playlist_add,
+          shortLabel: '已追加',
+        );
       case VoiceDecisionEffect.edited:
         _syncDraftFromSession();
-        _hint = Hint(
-          _editSession.lastChanges.isEmpty ? '未产生改动，草稿不变' : '已改写草稿；可撤销或继续编辑',
-          HintKind.info,
-        );
+        _hint = _editHint(changed: _editSession.lastChanges.isNotEmpty);
         if (_editSession.lastChanges.isNotEmpty) _onHandsFreeDraftReview();
       case VoiceDecisionEffect.duplicate:
-        _hint = const Hint('与上一句重复，未重复追加', HintKind.info);
+        _hint = const Hint(
+          '与上一句重复，未重复追加',
+          HintKind.info,
+          icon: Icons.copy_all,
+          shortLabel: '与上一句重复',
+        );
       case VoiceDecisionEffect.stale:
         _hint = Hint(applied.detail ?? '这句结果已过期，草稿未变', HintKind.warn);
       case VoiceDecisionEffect.noStaged:
         _hint = const Hint('这句语音已结束，未写入草稿', HintKind.warn);
       case VoiceDecisionEffect.undone:
         _syncDraftFromSession();
-        _hint = const Hint('已撤销上一句语音追加', HintKind.info);
+        _hint = const Hint(
+          '已撤销上一句语音追加',
+          HintKind.info,
+          icon: Icons.undo,
+          shortLabel: '已撤销',
+        );
       case VoiceDecisionEffect.nothingToUndo:
-        _hint = const Hint('没有可撤销的语音追加', HintKind.info);
+        _hint = const Hint(
+          '没有可撤销的语音追加',
+          HintKind.info,
+          icon: Icons.undo,
+          shortLabel: '无可撤销',
+        );
       case VoiceDecisionEffect.cancel:
         return _applyCancel();
       case VoiceDecisionEffect.promptSend:
@@ -2492,7 +2582,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     }
     if (!mounted || epoch != _voiceActionEpoch || _syncAccountScope()) return;
     _onHandsFreeAvatarReaction(AssistantAvatarReactionType.cancel);
-    setState(() => _hint = const Hint('已取消本次语音输入，草稿已保留', HintKind.info));
+    setState(
+      () => _hint = const Hint(
+        '已取消本次语音输入，草稿已保留',
+        HintKind.info,
+        icon: Icons.cancel_outlined,
+        shortLabel: '已取消语音输入',
+      ),
+    );
   }
 
   /// 固定失败文案（不拼接上游消息，避免把 provider 细节展示给用户）。
@@ -2565,10 +2662,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _decisions.clearReentry();
         _syncDraftFromSession();
         setState(
-          () => _hint = Hint(
-            _editSession.lastChanges.isEmpty ? '未产生改动，草稿不变' : '已改写草稿；可撤销或继续编辑',
-            HintKind.info,
-          ),
+          () => _hint = _editHint(changed: _editSession.lastChanges.isNotEmpty),
         );
         if (_editSession.lastChanges.isNotEmpty) _onHandsFreeDraftReview();
         return true;
@@ -2619,7 +2713,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     final undone = _editSession.undoLastEdit();
     final discarded = _editSession.discardFailed();
     if (!undone && !discarded) {
-      setState(() => _hint = const Hint('没有可撤销的改写', HintKind.info));
+      setState(
+        () => _hint = const Hint(
+          '没有可撤销的改写',
+          HintKind.info,
+          icon: Icons.undo,
+          shortLabel: '无可撤销改写',
+        ),
+      );
       return;
     }
     // 改写失败留下的 serviceFailure 重输与失败要求是同一句：放弃改写时
@@ -2636,6 +2737,8 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
             ? '已撤销这次改写'
             : '已放弃未执行的改写，草稿未变',
         HintKind.info,
+        icon: Icons.undo,
+        shortLabel: undone ? '已撤销改写' : '已放弃改写',
       ),
     );
   }
@@ -3423,7 +3526,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     // 与 `_handleCancel` 的判断一致，但这里要给出**可见**反馈——「按了返回
     // 没反应」是最难排查的一种表现。
     if (_busy) {
-      setState(() => _hint = const Hint('正在发送，请稍候…', HintKind.info));
+      setState(
+        () => _hint = const Hint(
+          '正在发送，请稍候…',
+          HintKind.info,
+          icon: Icons.send,
+          shortLabel: '正在发送',
+        ),
+      );
       return;
     }
 
@@ -3577,8 +3687,10 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
   }
 
   /// 取消转写与失败后重说都要释放本句。只取消采集会让领域会话还在等旧结果。
-  /// 取消转写与失败后重说都要释放本句。只取消采集会让领域会话还在等旧结果。
-  void _discardTranscription(VoiceUtteranceToken? pending) {
+  void _discardTranscription(
+    VoiceUtteranceToken? pending, {
+    AssistantAvatarReactionType reaction = AssistantAvatarReactionType.cancel,
+  }) {
     final voice = widget.voiceActivation;
     if (voice == null ||
         _busy ||
@@ -3592,7 +3704,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     if (pending != null) _continuousSession.discardUtterance(pending);
     final keepListening = voice.continuousMode;
     _logHandsFree('丢掉录音重说');
-    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.cancel);
+    _onHandsFreeAvatarReaction(reaction);
     voice.cancelRecording();
     setState(
       () => _hint = Hint(
@@ -3601,6 +3713,28 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
       ),
     );
   }
+
+  void _retryTranscriptionFromUi() {
+    final voice = widget.voiceActivation;
+    if (voice?.canRetry != true) return;
+    _onHandsFreeAvatarReaction(AssistantAvatarReactionType.retry);
+    setState(
+      () => _hint = const Hint(
+        '正在重试转写',
+        HintKind.info,
+        icon: Icons.refresh,
+        shortLabel: '正在重试',
+      ),
+    );
+    unawaited(voice!.retryTranscription());
+  }
+
+  Hint _editHint({required bool changed}) => Hint(
+    changed ? '已改写草稿；可撤销或继续编辑' : '未产生改动，草稿不变',
+    HintKind.info,
+    icon: Icons.edit,
+    shortLabel: changed ? '已改写' : '无改动',
+  );
 
   /// 回复还在播放时关窗，先确认：关闭会直接切断正在听的语音。
   ///
@@ -3810,7 +3944,14 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
     _logHandsFree('跳过没听清的一句');
     _onHandsFreeAvatarReaction(AssistantAvatarReactionType.skip);
     _decisions.skip();
-    setState(() => _hint = const Hint('已跳过没听清的那句，草稿未变；可以重新说一次', HintKind.info));
+    setState(
+      () => _hint = const Hint(
+        '已跳过没听清的那句，草稿未变；可以重新说一次',
+        HintKind.info,
+        icon: Icons.skip_next,
+        shortLabel: '已跳过',
+      ),
+    );
   }
 
   /// 免手页的非视觉提示：不同事件给不同的触觉强度、系统提示音与（开启偏好后）
@@ -3828,6 +3969,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         _announceStatus('已发送，正在等待回复');
         _speakCue('已发送，正在等待回复');
       case _HandsFreeCue.replyArrived:
+        _onHandsFreeAvatarReaction(AssistantAvatarReactionType.replyArrived);
         unawaited(HapticFeedback.mediumImpact());
         unawaited(_playCueSound(urgent: true));
         _announceStatus('回复已到达');
@@ -3835,6 +3977,7 @@ abstract class _QuickCaptureCore<T extends QuickCaptureHost> extends State<T>
         // 不再叠一句提示，也避免两个通道抢音频焦点。
         if (!_ttsEnabled) _speakCue('回复已到达');
       case _HandsFreeCue.needsRepeat:
+        _onHandsFreeAvatarReaction(AssistantAvatarReactionType.needsRepeat);
         unawaited(HapticFeedback.heavyImpact());
         unawaited(_playCueSound(urgent: true));
         _announceStatus('没听清，请再说一次');
