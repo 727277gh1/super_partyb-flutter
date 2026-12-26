@@ -1,0 +1,5 @@
+中文口令模型来自 pkufool / k2-fsa 的 WenetSpeech Zipformer，使用 Apache License 2.0。
+上游模型：https://modelscope.cn/models/pkufool/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01
+移动端导出：https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile.tar.bz2
+归档 SHA256：b812a043aef628a6915f89cb9a94e55f8e87e89ff904b516f822d7e0a3e6de2b
+使用原始文件内容，仅缩短文件名。模型升级时同步更新本地缓存目录版本。

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小组件元数据（2×1）。
+
+  ## 尺寸
+
+  `minWidth`/`minHeight` 用启动器的格宽公式 `70n - 30`：2 格 = 110dp，
+  1 格 = 40dp。写成 110/40 表示「默认 2×1，允许缩到 1×1」。
+
+  ## updatePeriodMillis 必须是 0
+
+  非 0 时 AlarmManager 会**定期唤醒设备**刷这个点击目标——内容从不变化，
+  纯属耗电。AppWidgetProvider 的 `onUpdate` 由启动器（安装、加组件、应用
+  更新）触发，静态点击目标不需要周期刷新。
+
+  ## 没有 previewImage / description
+
+  `previewImage` 需要位图，而本应用只有自适应图标（XML），API 26+ 上会用
+  错图；`android:description` 是 API 31+ 属性。两者都会让老系统或 lint 出现
+  无意义告警。Android 12+ 的组件选择器会自己用 `initialLayout` 渲染预览，
+  所以只保留可靠字段。
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:initialLayout="@layout/widget_voice_command"
+    android:minHeight="40dp"
+    android:minResizeHeight="40dp"
+    android:minResizeWidth="110dp"
+    android:minWidth="110dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />
