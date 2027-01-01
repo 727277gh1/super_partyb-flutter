@@ -1,0 +1,23 @@
+<resources>
+    <!--
+      长按应用图标出现的「语音输入」快捷方式文案。
+
+      必须是字符串资源：Android 的静态快捷方式（res/xml/shortcuts.xml）只接受
+      资源引用，直接写文字会让 ShortcutManager 在解析时丢弃整条快捷方式，
+      而桌面上表现为「长按没有这一项」——无任何日志。
+    -->
+    <string name="shortcut_voice_short">语音输入</string>
+    <string name="shortcut_voice_long">打开快速输入并开始录音</string>
+    <string name="shortcut_voice_disabled">语音输入快捷方式不可用</string>
+
+    <!--
+      桌面小组件的名称与文案。
+
+      `widget_voice_name` 是组件选择器/系统设置里显示的名字，`widget_voice_*
+      _title/_hint` 是组件自身渲染的两行字（见 res/layout/widget_voice_command.xml）。
+      用资源而不是在布局里写死文字，是为了将来换文案不用动 RemoteViews。
+    -->
+    <string name="widget_voice_name">语音输入</string>
+    <string name="widget_voice_title">语音输入</string>
+    <string name="widget_voice_hint">点一下就说</string>
+</resources>

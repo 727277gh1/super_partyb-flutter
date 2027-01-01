@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  桌面小组件（2×1）：「语音输入」。
+
+  ## 为什么整块只有一个点击目标
+
+  小组件的作用是「少点两下」。点击必须一步进入录音（深链
+  `partyb://voice/command` → 主 Activity → 输入页 → 直接开麦），所以不给
+  「设置」「更多」之类的次级入口：每次点击都应该是录音，没有第二种语义。
+
+  ## RemoteViews 的布局约束
+
+  只能是 RemoteViews 支持的 ViewGroup/View（FrameLayout、LinearLayout、
+  TextView、ImageView…），**不能**用 ConstraintLayout、自定义控件、`?attr`
+  主题色（RemoteViews 在宿主进程 inflate，解析不到本应用的属性主题）。
+  故颜色一律写字面值，图标用 vector（API 24+ 可直接 inflate）。
+
+  ## id 为什么必须与 Kotlin 一致
+
+  `R.id.widget_voice_root` 是 `setOnClickPendingIntent` 的挂载点。改名而没
+  同步 Kotlin 时是**静默失败**：小组件正常显示，点了没有任何反应。
+  由 `test/android_shortcut_test.dart` 守卫。
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_voice_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_voice_background"
+    android:padding="10dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/widget_voice_icon"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:contentDescription="@string/widget_voice_title"
+            android:src="@drawable/ic_voice_input" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_voice_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="@string/widget_voice_title"
+                android:textColor="#FFFFFFFF"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_voice_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:maxLines="1"
+                android:text="@string/widget_voice_hint"
+                android:textColor="#B3FFFFFF"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

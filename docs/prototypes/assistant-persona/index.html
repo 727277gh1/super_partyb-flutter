@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>气泡勾勾 · 助手形象与状态原型</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="prototype.js" defer></script>
+  </head>
+  <body>
+    <header class="page-header">
+      <div>
+        <p class="eyebrow">Super PartyB · 个人助手</p>
+        <h1>气泡勾勾 <span>形象与状态原型</span></h1>
+        <p class="lead">
+          以成蹊产品 logo 的气泡轮廓为原型，验证 16 个主阶段、累积式星环动画、修饰位、尺寸分档与通话页布局；
+          对勾只在 turn 完成时出现。
+          <strong>静态设计评审稿，未接入 Flutter。</strong>
+        </p>
+      </div>
+      <div class="header-controls" aria-label="原型控制">
+        <button id="accumulate-demo" class="button" type="button">累积演示</button>
+        <button id="theme-toggle" class="button" type="button" aria-pressed="false">深色预览</button>
+        <button id="motion-toggle" class="button" type="button" aria-pressed="false">减少动效</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero panel" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="section-kicker">01 · 角色定稿方向</p>
+          <h2 id="hero-title">气泡是身体，对勾是 turn 完成徽记</h2>
+          <p>
+            圆润气泡 + 左下尾巴承担“存在感”，胶囊眼和极简嘴表达注意力；青绿对勾不再常驻脸部，
+            只在本轮 turn 完成时作为外圈左上角徽记出现。星环属于固定主体：几何、倾角、线宽、
+            颜色与 Agent 角标全程不变，状态只改变环上的动画层；气泡主体、高光、眼睛、嘴巴分别保留局部微动。
+          </p>
+          <p>
+            采用累积式动画：识别/理解/发送从星环背面右侧发出状态球传向 Agent；等待/思考从 Agent
+            沿前景弧发出品牌青思考球，工具执行沿同一方向发出暖橙工具球，并用暖橙节点显示真实步骤。快速切换只
+            累积去重（同类球不重复、已出发的球不重置），进入回复/播报时立即清空队列，切换为
+            Agent → 客户端的流动信息流（沿前景弧传输）。
+          </p>
+          <div class="hero-state-picker">
+            <label for="hero-state">当前状态</label>
+            <select id="hero-state"></select>
+          </div>
+          <div id="hero-state-meta" class="state-meta"></div>
+          <div class="hero-notes">
+            <span><b>36dp</b> 角色徽章</span>
+            <span><b>48dp</b> 简化表情</span>
+            <span><b>64/72dp</b> 完整团子</span>
+            <span><b>96dp</b> 通话主区</span>
+          </div>
+          <ul class="ring-legend" aria-label="星环状态语义">
+            <li><i class="legend-token inbound"></i>输入球：识别/理解/发送 → Agent（右侧背面）</li>
+            <li><i class="legend-token"></i>思考球：Agent → 星环前景弧（品牌青）</li>
+            <li><i class="legend-token tooling"></i>工具球：Agent → 星环前景弧（暖橙）</li>
+            <li><i class="legend-node hollow"></i>工具步骤：待执行</li>
+            <li><i class="legend-node filled"></i>工具步骤：执行中</li>
+            <li><i class="legend-node warm"></i>暖橙对勾：工具步骤完成</li>
+            <li><i class="legend-glyph">?</i>问号：需要你确认/选择</li>
+            <li><i class="legend-glyph">✓</i>对勾：本轮已完成</li>
+            <li><i class="legend-flow"></i>流动点：Agent → 客户端（前景弧）</li>
+          </ul>
+        </div>
+        <div class="hero-visual" aria-live="polite">
+          <div id="hero-mascot" class="mascot-stage"></div>
+          <div class="hero-caption">
+            <strong id="hero-caption-title">正在听</strong>
+            <span id="hero-caption-sub">说完停一下，先核对草稿</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="sizes-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">02 · 尺寸分档</p>
+            <h2 id="sizes-title">同一角色，四档复杂度</h2>
+          </div>
+          <p class="section-note">小尺寸不画五官、不启用外圈细节；64dp 起显示外圈节点/徽记与 Agent 角标；96dp 承担通话主区。</p>
+        </div>
+        <div id="size-row" class="size-row"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="states-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">03 · 状态画廊</p>
+            <h2 id="states-title">16 个主阶段</h2>
+          </div>
+          <p class="section-note">点击任意卡片，主视觉与通话页同步切换。输入类阶段用“右侧背面 → Agent”的状态球，不再堆叠空心圆；工具步骤节点只保留在执行工具阶段，思考/工具球快速切换时累积去重。</p>
+        </div>
+        <div id="state-grid" class="state-grid"></div>
+      </section>
+
+      <section class="panel phone-section" aria-labelledby="phone-title">
+        <div class="phone-copy">
+          <p class="section-kicker">04 · 通话页示意</p>
+          <h2 id="phone-title">现有布局能不能放下？</h2>
+          <p>
+            当前助手页已经预留了 48 / 64 / 72 / 96dp 四档头像、2.2 倍外置柔光、主状态文案、
+            步骤摘要、详情开关和底部 dock。原型按同一结构放入气泡勾勾，检查视觉重心与信息密度。
+          </p>
+          <div class="phone-controls">
+            <label for="phone-state">切换状态</label>
+            <select id="phone-state"></select>
+            <label for="phone-modifier">叠加修饰位</label>
+            <select id="phone-modifier">
+              <option value="">无</option>
+              <option value="muted">muted · 播报中已关麦</option>
+              <option value="needsConfirmation">needsConfirmation · 待确认</option>
+              <option value="needsChoice">needsChoice · 待选择</option>
+              <option value="historyReview">historyReview · 回看历史</option>
+              <option value="partialTts">partialTts · 语音部分可用</option>
+              <option value="turnCompleted">turnCompleted · 本轮已完成（对勾）</option>
+            </select>
+          </div>
+          <div class="existing-compare">
+            <h3>现有实现对照</h3>
+            <div class="compare-row">
+              <div class="compare-item">
+                <div class="current-avatar">P</div>
+                <div>
+                  <strong>当前 AssistantAvatar</strong>
+                  <span>字母圆头像 + 状态环 + 7 个 mood</span>
+                </div>
+              </div>
+              <div class="compare-item">
+                <div id="compare-mascot" class="compare-mascot"></div>
+                <div>
+                  <strong>目标气泡勾勾</strong>
+                  <span>同一 96dp 槽位可放，但需新绘制与状态映射</span>
+                </div>
+              </div>
+            </div>
+            <ul class="compare-notes">
+              <li>现有布局能保留头像盒尺寸、柔光不占布局、底部 dock 与主文案层级。</li>
+              <li>现有 <code>AssistantAvatar</code> 只有首字母与 7 个 mood，无法直接表达 16 阶段、眼睛/尾巴/外圈节点、信息流、完成徽记与 Agent 角标。</li>
+              <li>现有测试直接读取 <code>Container</code> 的 <code>BoxDecoration</code> 校验状态环宽度；替换为自绘时要保留外环容器或同步调整测试。</li>
+            </ul>
+          </div>
+        </div>
+        <div class="phone-wrap">
+          <div class="phone-frame" aria-label="助手通话页示意">
+            <div class="phone-statusbar">
+              <span>9:41</span>
+              <span class="phone-dots">●●●</span>
+            </div>
+            <div id="phone-screen" class="phone-screen"></div>
+          </div>
+          <p class="phone-caption">390 × 844 视口示意 · 非 Flutter 截图</p>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="rules-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">05 · 评审边界</p>
+            <h2 id="rules-title">这版原型在验证什么</h2>
+          </div>
+        </div>
+        <div class="rules-grid">
+          <article>
+            <h3>已覆盖</h3>
+            <ul>
+              <li>16 个主阶段的默认表情、输入球/思考球/工具球、工具节点、问号/对勾/信息流与主文案。</li>
+              <li>累积式动画：快速切换去重累积，进入输出流立即清空队列；可点“累积演示”。</li>
+              <li>36/48/64/72/96dp 四档尺寸与 Agent 角标位置；小尺寸不启用外圈细节。</li>
+              <li>通话页的头像、状态、详情开关、dock 与确认/错误分支。</li>
+              <li>深浅色、减少动效、320dp 窄屏和大字号的基础适配。</li>
+            </ul>
+          </article>
+          <article>
+            <h3>尚未覆盖</h3>
+            <ul>
+              <li>真实音量驱动、TTS 播放进度和工具步骤事件；原型中的状态球用 SVG 动画模拟累积时序。</li>
+              <li>Flutter 的精确布局、读屏与 golden 验证。</li>
+              <li>完整修饰位组合与所有转场时序。</li>
+              <li>最终插画精度：当前为 SVG/CSS 设计稿，不是生产资源。</li>
+            </ul>
+          </article>
+          <article>
+            <h3>结论先行</h3>
+            <p>
+              96dp 主区能展示完整角色；72dp 仍可读；64dp 需要减少细节；48dp 以下必须切徽章。
+              现有页面骨架可复用，但头像组件需要从“字母圆 + 状态环”升级为“角色绘制 + 状态派生 + 角标”。
+            </p>
+          </article>
+        </div>
+      </section>
+    </main>
+
+    <footer class="page-footer">
+      <span>原型文件：docs/prototypes/assistant-persona/</span>
+      <span>设计规格：docs/design-decisions/assistant-persona.md</span>
+    </footer>
+  </body>
+</html>

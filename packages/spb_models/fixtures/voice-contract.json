@@ -1,0 +1,67 @@
+{
+  "schema_version": 0,
+  "status": "candidate",
+  "source": "super_partyb/apps/go-api/docs/voice-contract-proposal.md",
+  "note": "仅合成数据，路由尚未实现；由 packages/spb_models/test/voice_contract_test.dart 校验。",
+  "decision_request": {
+    "session_id": "session-demo-1",
+    "utterance_id": "utterance-demo-2",
+    "base_revision": 7,
+    "draft_text": "明天下午三点开会。",
+    "latest_text": "改成四点",
+    "allowed_intents": [
+      "append",
+      "edit",
+      "send",
+      "rerecord",
+      "cancel",
+      "undo",
+      "unknown"
+    ],
+    "clarification": {
+      "candidate_id": "candidate-demo-1",
+      "source_utterance_id": "utterance-demo-1",
+      "base_revision": 6,
+      "allowed_replies": ["adopt", "discard", "retry", "rerecord"]
+    }
+  },
+  "decision_response": {
+    "session_id": "session-demo-1",
+    "utterance_id": "utterance-demo-2",
+    "base_revision": 7,
+    "decision_id": "decision-demo-2",
+    "candidates": [
+      {"intent": "append", "score": 0.08},
+      {"intent": "edit", "score": 0.88},
+      {"intent": "send", "score": 0.01},
+      {"intent": "rerecord", "score": 0.01},
+      {"intent": "cancel", "score": 0.005},
+      {"intent": "undo", "score": 0.005},
+      {"intent": "unknown", "score": 0.01}
+    ],
+    "margin": 0.8,
+    "concentration": 0.72,
+    "negated_or_conditional": "no",
+    "compound_or_ambiguous": "no",
+    "requires_clarification": false,
+    "model_version": "mock-jev-v0",
+    "policy_version": "voice-demo-v0"
+  },
+  "draft_edit_request": {
+    "session_id": "session-demo-1",
+    "utterance_id": "utterance-demo-2",
+    "base_revision": 7,
+    "original_text": "明天下午三点开会。",
+    "instruction": "改成四点"
+  },
+  "draft_edit_response": {
+    "session_id": "session-demo-1",
+    "utterance_id": "utterance-demo-2",
+    "base_revision": 7,
+    "result_text": "明天下午四点开会。",
+    "changes": [{"from": "三点", "to": "四点"}],
+    "warnings": [],
+    "model_version": "mock-edit-v0",
+    "policy_version": "voice-demo-v0"
+  }
+}

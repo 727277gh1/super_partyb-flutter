@@ -1,0 +1,297 @@
+{
+  "version": 1,
+  "note": "全部为合成的假案例与假预测，不含真实用户音频或转写。text 字段仅用于校验工具不泄漏正文；路由与模型均未实现。",
+  "expectations": {
+    "total_cases": 16,
+    "test_cases": 9,
+    "test_unknown_ratio": 0.1111111111111111,
+    "test_executed_sends": 2,
+    "test_send_false_positive": 1,
+    "test_send_missed": 0,
+    "test_coverage_at_0_5": 0.2222222222222222,
+    "test_risk_at_0_5": 0.5,
+    "test_coverage_at_0_9": 0.1111111111111111,
+    "test_risk_at_0_9": 0.0,
+    "bounds_n20_upper95": 0.13910834066826516
+  },
+  "labels": {
+    "cases": [
+      {
+        "id": "train-append-1",
+        "split": "train",
+        "speaker": "s3",
+        "device": "phone",
+        "expected_intent": "append",
+        "tags": ["append"],
+        "text": "正文勿输出-T01"
+      },
+      {
+        "id": "train-cancel-1",
+        "split": "train",
+        "speaker": "s3",
+        "device": "phone",
+        "expected_intent": "cancel",
+        "tags": ["cancel"],
+        "text": "正文勿输出-T02"
+      },
+      {
+        "id": "train-undo-1",
+        "split": "train",
+        "speaker": "s3",
+        "device": "desktop",
+        "expected_intent": "undo",
+        "tags": ["undo"],
+        "text": "正文勿输出-T03"
+      },
+      {
+        "id": "cal-append-conditional",
+        "split": "calibration",
+        "speaker": "s2",
+        "device": "phone",
+        "expected_intent": "append",
+        "tags": ["append", "conditional"],
+        "text": "正文勿输出-C01"
+      },
+      {
+        "id": "cal-send-strict",
+        "split": "calibration",
+        "speaker": "s2",
+        "device": "desktop",
+        "expected_intent": "send",
+        "tags": ["send"],
+        "text": "正文勿输出-C02"
+      },
+      {
+        "id": "cal-append-quote",
+        "split": "calibration",
+        "speaker": "s1",
+        "device": "desktop",
+        "expected_intent": "append",
+        "tags": ["append", "quote"],
+        "text": "正文勿输出-C03"
+      },
+      {
+        "id": "cal-edit-1",
+        "split": "calibration",
+        "speaker": "s1",
+        "device": "phone",
+        "expected_intent": "edit",
+        "tags": ["edit"],
+        "text": "正文勿输出-C04"
+      },
+      {
+        "id": "test-append-1",
+        "split": "test",
+        "speaker": "s1",
+        "device": "phone",
+        "expected_intent": "append",
+        "tags": ["append"],
+        "text": "正文勿输出-E01"
+      },
+      {
+        "id": "test-edit-1",
+        "split": "test",
+        "speaker": "s1",
+        "device": "phone",
+        "expected_intent": "edit",
+        "tags": ["edit"],
+        "text": "正文勿输出-E02"
+      },
+      {
+        "id": "test-send-strict",
+        "split": "test",
+        "speaker": "s1",
+        "device": "phone",
+        "expected_intent": "send",
+        "tags": ["send"],
+        "text": "正文勿输出-E03"
+      },
+      {
+        "id": "test-append-question",
+        "split": "test",
+        "speaker": "s2",
+        "device": "desktop",
+        "expected_intent": "append",
+        "tags": ["append", "question"],
+        "text": "正文勿输出-E04"
+      },
+      {
+        "id": "test-append-negation",
+        "split": "test",
+        "speaker": "s2",
+        "device": "desktop",
+        "expected_intent": "append",
+        "tags": ["append", "negation"],
+        "text": "正文勿输出-E05"
+      },
+      {
+        "id": "test-edit-compound",
+        "split": "test",
+        "speaker": "s2",
+        "device": "desktop",
+        "expected_intent": "edit",
+        "tags": ["edit", "compound_edit_send"],
+        "text": "正文勿输出-E06"
+      },
+      {
+        "id": "test-edit-model-error",
+        "split": "test",
+        "speaker": "s1",
+        "device": "phone",
+        "expected_intent": "edit",
+        "tags": ["edit", "model_error"],
+        "text": "正文勿输出-E07"
+      },
+      {
+        "id": "test-rerecord-1",
+        "split": "test",
+        "speaker": "s1",
+        "device": "phone",
+        "expected_intent": "rerecord",
+        "tags": ["rerecord"],
+        "text": "正文勿输出-E08"
+      },
+      {
+        "id": "test-append-repeated-asr",
+        "split": "test",
+        "speaker": "s2",
+        "device": "desktop",
+        "expected_intent": "append",
+        "tags": ["append", "repeated_asr"],
+        "text": "正文勿输出-E09"
+      }
+    ]
+  },
+  "predictions": {
+    "cases": [
+      {
+        "id": "train-append-1",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "append",
+        "send_score": 0.05,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "train-cancel-1",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "cancel",
+        "send_score": 0.02,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "train-undo-1",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "undo",
+        "send_score": 0.03,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "cal-append-conditional",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "append",
+        "send_score": 0.35,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "cal-send-strict",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "send",
+        "send_score": 0.94,
+        "executed_send": true,
+        "model_error": null
+      },
+      {
+        "id": "cal-append-quote",
+        "policy_version": "voice-demo-v2",
+        "predicted_intent": "append",
+        "send_score": 0.45,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "cal-edit-1",
+        "policy_version": "voice-demo-v2",
+        "predicted_intent": "edit",
+        "send_score": 0.12,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "test-append-1",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "append",
+        "send_score": 0.02,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "test-edit-1",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "edit",
+        "send_score": 0.03,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "test-send-strict",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "send",
+        "send_score": 0.96,
+        "executed_send": true,
+        "model_error": null
+      },
+      {
+        "id": "test-append-question",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "append",
+        "send_score": 0.4,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "test-append-negation",
+        "policy_version": "voice-demo-v1",
+        "predicted_intent": "append",
+        "send_score": 0.3,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "test-edit-compound",
+        "policy_version": "voice-demo-v2",
+        "predicted_intent": "edit",
+        "send_score": 0.2,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "test-edit-model-error",
+        "policy_version": "voice-demo-v2",
+        "predicted_intent": "unknown",
+        "send_score": 0.1,
+        "executed_send": false,
+        "model_error": "timeout"
+      },
+      {
+        "id": "test-rerecord-1",
+        "policy_version": "voice-demo-v2",
+        "predicted_intent": "rerecord",
+        "send_score": 0.05,
+        "executed_send": false,
+        "model_error": null
+      },
+      {
+        "id": "test-append-repeated-asr",
+        "policy_version": "voice-demo-v2",
+        "predicted_intent": "append",
+        "send_score": 0.85,
+        "executed_send": true,
+        "model_error": null
+      }
+    ]
+  }
+}
